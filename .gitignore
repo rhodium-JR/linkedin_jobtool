@@ -17,7 +17,7 @@ Output/
 Debugging/
 linkedin_profile/
 user_data/
-examples/
+
 
 # Generated/runtime files
 *.db
@@ -36,9 +36,3 @@ venv/
 
 # Local config not intended for sharing
 config.local.py
-examples/prompts/01_Filter_prompt.txt
-examples/prompts/02_Matching_prompt.txt
-examples/prompts/03_Master_CV_prompt.txt
-examples/prompts/04_Tailor_CV_prompt.txt
-examples/prompts/05_Cover_Letter_prompt.txt
-/examples
