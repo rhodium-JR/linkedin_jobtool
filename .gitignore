@@ -17,6 +17,7 @@ Output/
 Debugging/
 linkedin_profile/
 user_data/
+examples/
 
 # Generated/runtime files
 *.db
