@@ -3,15 +3,15 @@
 .env.*
 !.env.example
 
-# Personal files and configuration
-# searches/*
-# !searches/README.md
-# filters/*
-# !filters/README.md
-# prompts/*
-# !prompts/README.md
-# application_materials/*
-# !application_materials/README.md
+Personal files and configuration
+searches/*
+!searches/README.md
+filters/*
+!filters/README.md
+prompts/*
+!prompts/README.md
+application_materials/*
+!application_materials/README.md
 Applications/
 Output/
 Debugging/
