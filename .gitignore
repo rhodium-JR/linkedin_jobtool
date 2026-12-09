@@ -36,3 +36,5 @@ venv/
 
 # Local config not intended for sharing
 config.local.py
+maintenance/open_link.py
+maintenance/testing.py
