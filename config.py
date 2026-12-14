@@ -1,4 +1,4 @@
-"""Central paths and settings with local-first, public-example fallbacks."""
+""""Central paths and settings with local-first, public-example fallbacks."""
 from pathlib import Path
 import os
 
@@ -66,6 +66,6 @@ FILTERS_MODULE = load_personal_module(
     "job_basic_filters_config",
 )
 
-FILTER_MODEL = os.getenv("FILTER_MODEL", "gpt-5-mini")
-MATCHING_MODEL = os.getenv("MATCHING_MODEL", "gpt-5-mini")
-APPLICATION_MODEL = os.getenv("APPLICATION_MODEL", "gpt-5-mini")
+FILTER_MODEL = os.getenv("FILTER_MODEL", "gpt-6.1-terra")
+MATCHING_MODEL = os.getenv("MATCHING_MODEL", "gpt-6.1-terra")
+APPLICATION_MODEL = os.getenv("APPLICATION_MODEL", "gpt-6.1-terra")
