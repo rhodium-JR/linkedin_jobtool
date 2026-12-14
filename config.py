@@ -1,4 +1,4 @@
-""""Central paths and settings with local-first, public-example fallbacks."""
+"""Central paths and settings with local-first, public-example fallbacks."""
 from pathlib import Path
 import os
 
