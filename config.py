@@ -66,6 +66,13 @@ FILTERS_MODULE = load_personal_module(
     "job_basic_filters_config",
 )
 
-FILTER_MODEL = os.getenv("FILTER_MODEL", "gpt-6.1-terra")
-MATCHING_MODEL = os.getenv("MATCHING_MODEL", "gpt-6.1-terra")
-APPLICATION_MODEL = os.getenv("APPLICATION_MODEL", "gpt-6.1-terra")
+# Redirect the retired model ID, including values in existing .env files.
+def configured_model(setting_name):
+    model = os.getenv(setting_name, "gpt-6.1-terra")
+    if model == "gpt-5-mini":
+        return "gpt-6.1-terra"
+    return model
+
+FILTER_MODEL = configured_model("FILTER_MODEL")
+MATCHING_MODEL = configured_model("MATCHING_MODEL")
+APPLICATION_MODEL = configured_model("APPLICATION_MODEL")
