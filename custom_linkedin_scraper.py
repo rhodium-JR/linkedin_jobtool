@@ -283,7 +283,7 @@ class LinkedinScraper:
 
     # Remove repeated paragraphs while preserving first occurrences.
     def _deduplicate_description(self, description):
-        # Split on blank lines while retaining paragraph formatting.
+        # Split lines while retaining their original text.
         paragraphs = re.split(r"\n\s*\n", description.strip())
         seen = set()
         unique = []
