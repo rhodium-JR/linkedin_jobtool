@@ -8,10 +8,10 @@ The Phase 1 shell and database foundation are implemented. The scope remains int
 
 ## Implemented
 
-- `src/jobtool/data.py`: versioned canonical SQLite schema; strict application database identity/version/table/column/integrity/FK validation; read-only legacy inspection; source schema/type/date/field reports; separate LinkedIn ID, canonical URL, URL-derived ID aliases; mismatched-ID resolution; conservative fingerprints; staged import, comparison reports, idempotent row ledger with changed/removed detection, conflict decisions, assessment reconciliation, validated activation, backup and restore with active recovery copy.
-- Legacy schema was checked against declarations in `database.py`: shared scraped/screening columns in both `jobs` tables and seven matching columns on shortlist `jobs.db`. Import sources screening from `all_jobs.db` and matching from `jobs.db` only, deduplicating identical assessment payloads.
-- `src/jobtool/ui.py`: dark PySide6 shell, workflow readiness, jobs list, import dry-run review, conflict dialogs, candidate validation report, explicit activation acceptance, and background QThread operations for source inspection, staging/import, backup, activation, and restore.
-- `tests/test_data.py`: temporary-database tests for dry-run non-mutation, conflicts, idempotency, changed/removed records, master/shortlist reconciliation, identifiers/aliases, invalid schemas/fields, interrupted staging, invalid backup/candidate, restore recovery, and activation recovery.
+- `src/jobtool/data.py`: versioned canonical SQLite schema; strict application identity/version/table/column/integrity/FK validation; read-only legacy inspection; source schema/type/date/field reports; separate LinkedIn IDs, canonical URLs, and URL-derived IDs; explicit mismatch selection applied to stored job identity and aliases; collision table that preserves conflicting identifiers without merging or dropping them; conservative fingerprints; staged import, comparison reports, changed/removed source detection, explicit keep/replace, validated activation, backup and restore with active recovery copy.
+- Legacy schema was checked against declarations in `database.py`: shared scraped/screening columns in both `jobs` tables and seven matching columns on shortlist `jobs.db`. Screening is imported from `all_jobs.db` only; matching from `jobs.db` only. Distinct imported source observations are preserved even when result/status match; unchanged source rows are idempotently skipped by row ledger. Legacy declarations do not contain prompt/model identifiers, so these are left null rather than fabricated; `last_processed`/`matched_at`, source path, row ID, and source hash are retained.
+- `src/jobtool/ui.py`: dark PySide6 shell, workflow readiness, jobs list, import dry-run review, collision/conflict reporting, explicit activation acceptance, and background QThread operations. Closing during work prompts to wait; the active operation completes before shutdown, preventing thread destruction or concurrent DB replacement.
+- `tests/test_data.py` and `tests/test_ui_shutdown.py`: temporary DB and offscreen Qt tests for dry-run non-mutation, conflicts, idempotency, changed/removed records, master/shortlist reconciliation, both identifier mismatch choices, collisions/aliases, invalid schemas/fields, interrupted staging, invalid backup/candidate, restore recovery, activation recovery, distinct assessments, and close-while-worker-running behavior.
 - `.venv` is the only project Python environment; PySide6 and pytest are installed there. `README.md` and `CODEX_HANDOFF.md` describe use and status.
 
 ## Safety boundaries
@@ -22,8 +22,8 @@ Restore requires the application identity marker, supported schema version, requ
 
 ## Verification
 
-- `.venv\Scripts\python.exe -m pytest`: **15 passed** (after latest review; rerun before further release).
-- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed before the final test addition; rerun alongside the full suite.
+- `.venv\Scripts\python.exe -m pytest`: **19 passed**.
+- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed.
 - PySide6 offscreen shell smoke check: window created, readiness rendered, and six-column job list initialized.
 - No live LinkedIn/OpenAI activity. No Phase 2 work started.
 
@@ -31,7 +31,7 @@ Restore requires the application identity marker, supported schema version, requ
 
 - Migration reconciliation has only been exercised against synthetic copies shaped from declared schemas. Before any real import, obtain user-approved copies of representative databases and review dry-run reports, especially duplicate IDs, URL changes, mixed timestamps, and conflicted assessment states.
 - Source deletion is reported and ledger-marked; canonical records remain preserved. A full source provenance UI is future work.
-- The shell uses background QThreads for lengthy file/database operations but has no general task center or cancellation; those belong in Phase 2.
+- The shell uses background QThreads for lengthy file/database operations; cancellation is intentionally not offered for atomic import/backup/restore. Closing waits for the operation.
 - Add CI after reviewing available project hosting settings. Keep tests offline with fixtures and temporary databases.
 
 ## Privacy

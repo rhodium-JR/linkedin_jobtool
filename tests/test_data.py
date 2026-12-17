@@ -135,7 +135,26 @@ def test_shortlist_values_are_matching_only_and_master_screening_once(tmp_path):
         assert db.execute("SELECT rejected,processing_status FROM jobs").fetchone() == ('N','FILTERED')
 
 
-def test_identifiers_keep_id_and_url_and_mismatch_requires_choice(tmp_path):
+def test_identical_assessment_payloads_from_distinct_observations_are_preserved(tmp_path):
+    source,target=tmp_path/"all_jobs.db",tmp_path/"canonical.db"
+    row=("22","https://www.linkedin.com/jobs/view/22/","Scientist","Firm","Paris","desc","2025-01-01","2025-01-02",None)
+    legacy(source,[row])
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET rejected='N',processing_status='FILTERED',ai_decision='KEEP',last_processed='2025-01-03T10:00:00'"); db.commit()
+    import_sources([source],target)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET last_processed='2025-01-04T10:00:00'"); db.commit()
+    stage=tmp_path/"stage.db"
+    stage_import([source],target,stage,source_choices={f"{source.resolve()}::1":"replace"})
+    with closing(sqlite3.connect(stage)) as db:
+        runs=db.execute("SELECT run_at,source_db,source_row_id FROM screening_runs ORDER BY run_at").fetchall()
+        assert len(runs)==2
+        assert runs[0][0]!=runs[1][0]
+        assert all(run[1]==str(source.resolve()) and run[2]==1 for run in runs)
+
+
+@pytest.mark.parametrize("choice,expected_id,excluded_id", [("31","31",None), ("linkedin:32","32","31")])
+def test_identifiers_follow_explicit_mismatch_choice(tmp_path, choice, expected_id, excluded_id):
     source,target=tmp_path/"all_jobs.db",tmp_path/"canonical.db"
     row=("31","https://www.linkedin.com/jobs/view/32/","Engineer","Firm","Rome","description","2025-01-01","2025-01-02",None)
     legacy(source,[row])
@@ -144,11 +163,31 @@ def test_identifiers_keep_id_and_url_and_mismatch_requires_choice(tmp_path):
     choice_key=mismatch["identity"]+":linkedin_id_vs_url"
     with pytest.raises(ValueError,match="Mismatched ID"):
         import_sources([source],target,{})
-    import_sources([source],target,{choice_key:"31"})
+    import_sources([source],target,{choice_key:choice})
     with closing(sqlite3.connect(target)) as db:
         aliases=db.execute("SELECT kind,normalized FROM job_identifiers ORDER BY kind").fetchall()
-        assert ('linkedin_id','31') in aliases and ('url_job_id','32') in aliases
+        assert ('linkedin_id',expected_id) in aliases and ('url_job_id','32') in aliases
         assert ('url','https://www.linkedin.com/jobs/view/32/') in aliases
+        if excluded_id:
+            assert ('linkedin_id',excluded_id) not in aliases
+        assert db.execute("SELECT linkedin_id FROM jobs").fetchone()[0]==expected_id
+
+
+def test_identifier_collision_is_reported_and_preserved_not_ignored(tmp_path):
+    source,target=tmp_path/"all_jobs.db",tmp_path/"canonical.db"
+    row1=("1","https://www.linkedin.com/jobs/view/1/","One","Firm","A","description one","2025-01-01","2025-01-02",None)
+    row2=("2","https://www.linkedin.com/jobs/view/1/","Two","Other","B","description two","2025-01-01","2025-01-02",None)
+    legacy(source,[row1,row2])
+    report=inspect_sources([source])
+    mismatch=next(c for c in report["conflicts"] if c["field"]=="linkedin_id_vs_url")
+    result=import_sources([source],target,{mismatch["identity"]+":linkedin_id_vs_url":"2"})
+    assert len(result["identifier_collisions"])>=1
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]==2
+        assert db.execute("SELECT COUNT(*) FROM identifier_conflicts").fetchone()[0]==2
+        collisions=db.execute("SELECT kind,normalized FROM identifier_conflicts").fetchall()
+        assert ("url_job_id","1") in collisions
+        assert ("url","https://www.linkedin.com/jobs/view/1/") in collisions
 
 
 def test_invalid_record_types_and_dates_reported(tmp_path):

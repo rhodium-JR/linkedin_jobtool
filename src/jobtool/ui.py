@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self.show_readiness()
         self.refresh_jobs()
         self._threads = []
+        self._close_when_idle = False
 
     def run_background(self, label, work, success):
         self.task_status.setText(label)
@@ -107,10 +108,37 @@ class MainWindow(QMainWindow):
     def _task_succeeded(self, thread, result, callback):
         self._finish_task(thread)
         callback(result)
+        self._maybe_close_when_idle()
 
     def _task_failed(self, thread, error):
         self._finish_task(thread)
         QMessageBox.critical(self, "Operation failed", error)
+        self._maybe_close_when_idle()
+
+    def closeEvent(self, event):
+        active = [thread for thread in self._threads if thread.isRunning()]
+        if not active:
+            event.accept()
+            return
+        answer = QMessageBox.question(
+            self, "Operation in progress",
+            "A database or file operation is still running. Wait for it to finish, then close the application?\n\n"
+            "The operation will not be interrupted, and this window will remain open until it completes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._close_when_idle = True
+            self.task_status.setText("Closing after the current operation finishes…")
+        else:
+            self._close_when_idle = False
+        event.ignore()
+
+    def _maybe_close_when_idle(self):
+        if self._close_when_idle and not any(t.isRunning() for t in self._threads):
+            self._close_when_idle = False
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self.close)
 
     def _finish_task(self, thread):
         thread.quit()
@@ -203,7 +231,8 @@ class MainWindow(QMainWindow):
     def _accept_staging(self, staging, result):
         c = result["comparison"]
         summary = (f"Staging validation passed.\n\nActive jobs: {c['active_jobs']}\nStaged jobs: {c['staged_jobs']}\n"
-                   f"Imported source records: {result.get('imported', 0)}\nForeign-key and SQLite integrity checks passed.\n\nActivate this database?")
+                   f"Imported source records: {result.get('imported', 0)}\nIdentifier collisions preserved for review: {len(result.get('identifier_collisions', []))}\n"
+                   "Foreign-key and SQLite integrity checks passed.\n\nActivate this database?")
         acceptance = QMessageBox(self)
         acceptance.setWindowTitle("Accept migration")
         acceptance.setText(summary)

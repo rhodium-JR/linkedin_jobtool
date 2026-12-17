@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "LinkedInJobTool"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS job_identifiers (
  kind TEXT NOT NULL, value TEXT NOT NULL, normalized TEXT NOT NULL, source TEXT,
  first_seen TEXT, last_seen TEXT, UNIQUE(kind, normalized)
 );
+CREATE TABLE IF NOT EXISTS identifier_conflicts (
+ id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), existing_job_id INTEGER NOT NULL REFERENCES jobs(id),
+ kind TEXT NOT NULL, value TEXT NOT NULL, normalized TEXT NOT NULL, source TEXT,
+ source_row_id INTEGER, created_at TEXT NOT NULL, resolution TEXT
+);
 CREATE TABLE IF NOT EXISTS job_versions (
  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
  observed_at TEXT, description_hash TEXT, snapshot_json TEXT NOT NULL
@@ -40,14 +45,15 @@ CREATE TABLE IF NOT EXISTS job_versions (
 CREATE TABLE IF NOT EXISTS screening_runs (
  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
  run_at TEXT, prompt_hash TEXT, provider TEXT, model TEXT, input_version_id INTEGER,
- result_json TEXT, status TEXT, error TEXT
+ result_json TEXT, status TEXT, error TEXT, source_db TEXT, source_row_id INTEGER,
+ source_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS matching_runs (
  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
  run_at TEXT, prompt_hash TEXT, provider TEXT, model TEXT, input_version_id INTEGER,
  result_json TEXT, status TEXT, error TEXT,
  legacy_score INTEGER, legacy_level TEXT, legacy_strengths TEXT,
- legacy_gaps TEXT, legacy_reason TEXT
+ legacy_gaps TEXT, legacy_reason TEXT, source_db TEXT, source_row_id INTEGER, source_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS applications (
  id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
@@ -71,11 +77,16 @@ CREATE TABLE IF NOT EXISTS migration_ledger (
  source_hash TEXT NOT NULL, imported_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'imported',
  PRIMARY KEY(source_db, source_row_id)
 );
+CREATE TABLE IF NOT EXISTS assessment_import_ledger (
+ source_db TEXT NOT NULL, source_row_id INTEGER NOT NULL, source_hash TEXT NOT NULL,
+ assessment_type TEXT NOT NULL, imported_at TEXT NOT NULL,
+ PRIMARY KEY(source_db,source_row_id,source_hash,assessment_type)
+);
 """
 
-REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "job_versions",
+REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "identifier_conflicts", "job_versions",
                    "screening_runs", "matching_runs", "applications",
-                   "application_documents", "application_events", "migration_ledger"}
+                   "application_documents", "application_events", "migration_ledger", "assessment_import_ledger"}
 REQUIRED_COLUMNS = {
     "schema_version": {"version"}, "app_meta": {"key", "value"}, "jobs": {"id", "title", "linkedin_id", "url", "archived_at"},
     "job_identifiers": {"job_id", "kind", "normalized"}, "job_versions": {"job_id", "snapshot_json"},
@@ -125,6 +136,15 @@ def initialize(path: Path) -> None:
                 if "status" not in cols:
                     db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
                 db.execute("UPDATE schema_version SET version=2")
+                current = (2,)
+            if current[0] < 3:
+                for table in ("screening_runs", "matching_runs"):
+                    cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+                    for col, sql_type in (("source_db", "TEXT"), ("source_row_id", "INTEGER"), ("source_hash", "TEXT"),
+                                          ("provider", "TEXT"), ("model", "TEXT"), ("prompt_hash", "TEXT")):
+                        if col not in cols:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
+                db.execute("UPDATE schema_version SET version=3")
             db.executescript(SCHEMA)
             db.execute("INSERT OR IGNORE INTO app_meta VALUES('application_id','linkedin-job-tool')")
 
@@ -427,7 +447,7 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                         is_master = Path(path).name.casefold() == "all_jobs.db"
                         fields = {"title": row.get("title"), "company": row.get("company"), "location": row.get("location"),
                                   "country": row.get("country"), "date_text": row.get("date_text"), "description": row.get("description"),
-                                  "language": row.get("language")}
+                                  "language": row.get("language"), "linkedin_id": import_row.get("linkedin_id")}
                         updates = {k: v for k, v in fields.items() if v and (not existing[k] or is_master)}
                         for field in fields:
                             resolution = (resolutions or {}).get(f"{identity[0]}:{identity[1]}:{field}")
@@ -444,28 +464,42 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                         cur = dst.execute("""INSERT INTO jobs(linkedin_id,url,title,company,location,country,date_text,description,language,first_seen,last_seen,source_fingerprint,
                             rejected,rejection_point,rejection_reason,filter_reason,processing_status,prompted,ai_summary,ai_job_type,ai_decision)
                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                            row.get("linkedin_id"), row.get("link") or row.get("url"), row.get("title"), row.get("company"), row.get("location"),
+                            import_row.get("linkedin_id"), row.get("link") or row.get("url"), row.get("title"), row.get("company"), row.get("location"),
                             row.get("country"), row.get("date_text"), row.get("description"), row.get("language"), row.get("first_seen"), row.get("last_seen"), fingerprint(row),
                             row.get("rejected"), row.get("rejection_point"), row.get("rejection_reason"), row.get("filter_reason"), row.get("processing_status"), row.get("prompted"),
                             row.get("ai_summary"), row.get("ai_job_type"), row.get("ai_decision")))
                         job_id = cur.lastrowid
-                    for kind, value, normalized in _identifiers(row):
-                        dst.execute("INSERT OR IGNORE INTO job_identifiers(job_id,kind,value,normalized,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
-                                    (job_id, kind, value, normalized, source_key, row.get("first_seen"), row.get("last_seen")))
+                    for kind, value, normalized in _identifiers(import_row):
+                        owner = dst.execute("SELECT job_id FROM job_identifiers WHERE kind=? AND normalized=?", (kind, normalized)).fetchone()
+                        if owner and owner[0] != job_id:
+                            collision = {"kind":kind,"value":value,"normalized":normalized,"job_id":job_id,"existing_job_id":owner[0],"source":source_key,"source_row_id":row_id}
+                            report.setdefault("identifier_collisions", []).append(collision)
+                            dst.execute("INSERT INTO identifier_conflicts(job_id,existing_job_id,kind,value,normalized,source,source_row_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                                        (job_id,owner[0],kind,value,normalized,source_key,row_id,now))
+                        elif owner:
+                            dst.execute("UPDATE job_identifiers SET last_seen=COALESCE(?,last_seen), source=? WHERE kind=? AND normalized=?",
+                                        (row.get("last_seen"),source_key,kind,normalized))
+                        else:
+                            dst.execute("INSERT INTO job_identifiers(job_id,kind,value,normalized,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
+                                        (job_id, kind, value, normalized, source_key, row.get("first_seen"), row.get("last_seen")))
                     dst.execute("INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
                                 (job_id, row.get("last_seen") or now, hashlib.sha256((row.get("description") or "").encode()).hexdigest(), json.dumps(row, default=str)))
                     if Path(path).name.casefold() == "all_jobs.db" and any(row.get(k) is not None for k in ("rejected", "rejection_reason", "ai_decision", "processing_status")):
                         screening_json = json.dumps({k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None})
                         screening_status = row.get("processing_status") or "IMPORTED"
-                        if not dst.execute("SELECT 1 FROM screening_runs WHERE job_id=? AND result_json=? AND status=? LIMIT 1", (job_id,screening_json,screening_status)).fetchone():
-                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status) VALUES(?,?,?,?)",
-                                        (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status))
+                        already_recorded = dst.execute("SELECT 1 FROM assessment_import_ledger WHERE source_db=? AND source_row_id=? AND source_hash=? AND assessment_type='screening'", (source_key,row_id,digest)).fetchone()
+                        if not already_recorded:
+                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status,source_db,source_row_id,source_hash,provider,model,prompt_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                        (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status,source_key,row_id,digest,row.get("ai_provider"),row.get("ai_model"),row.get("ai_prompt_hash")))
+                            dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"screening",now))
                     if Path(path).name.casefold() == "jobs.db" and any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
                         matching_json = json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None})
                         matching_status = row.get("match_status") or "IMPORTED"
-                        if not dst.execute("SELECT 1 FROM matching_runs WHERE job_id=? AND result_json=? AND status=? LIMIT 1", (job_id,matching_json,matching_status)).fetchone():
-                            dst.execute("INSERT INTO matching_runs(job_id,run_at,result_json,status,legacy_score,legacy_level,legacy_strengths,legacy_gaps,legacy_reason) VALUES(?,?,?,?,?,?,?,?,?)",
-                                        (job_id,row.get("matched_at") or row.get("last_seen") or now,matching_json,matching_status,row.get("match_score"),row.get("match_level"),row.get("match_strengths"),row.get("match_gaps"),row.get("match_reason")))
+                        already_recorded = dst.execute("SELECT 1 FROM assessment_import_ledger WHERE source_db=? AND source_row_id=? AND source_hash=? AND assessment_type='matching'", (source_key,row_id,digest)).fetchone()
+                        if not already_recorded:
+                            dst.execute("INSERT INTO matching_runs(job_id,run_at,result_json,status,legacy_score,legacy_level,legacy_strengths,legacy_gaps,legacy_reason,source_db,source_row_id,source_hash,provider,model,prompt_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                        (job_id,row.get("matched_at") or row.get("last_seen") or now,matching_json,matching_status,row.get("match_score"),row.get("match_level"),row.get("match_strengths"),row.get("match_gaps"),row.get("match_reason"),source_key,row_id,digest,row.get("matching_provider"),row.get("matching_model"),row.get("matching_prompt_hash")))
+                            dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"matching",now))
                     dst.execute("INSERT INTO migration_ledger(source_db,source_row_id,job_id,source_hash,imported_at,status) VALUES(?,?,?,?,?,'imported') ON CONFLICT(source_db,source_row_id) DO UPDATE SET source_hash=excluded.source_hash,imported_at=excluded.imported_at,status=excluded.status", (source_key,row_id,job_id,digest,now))
                     processed += 1
                     if progress: progress(processed, total_rows, f"Imported row {row_id}")
