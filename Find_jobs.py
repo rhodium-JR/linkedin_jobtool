@@ -12,18 +12,17 @@ SCRIPTS = {
     "2": ("Scrape jobs", "scraper.py"),
     "3": ("Filter jobs", "Filter.py"),
     "4": ("Match jobs", "matching.py"),
-    "6": ("Make CV and cover letter", "Make_application.py"),
 }
 
 # Run one script using the active virtual environment.
-def run_script(script_name):
+def run_script(script_name, arguments=None):
     script_path = PROJECT_DIR / script_name
     if not script_path.exists():
         print(f"Script not found: {script_path}")
         return False
     print(f"\n{'=' * 40}\nRUNNING: {script_name}\n{'=' * 40}\n")
     result = subprocess.run(
-        [sys.executable, str(script_path)],
+        [sys.executable, str(script_path), *(arguments or [])],
         cwd=str(PROJECT_DIR),
     )
     if result.returncode:
@@ -87,7 +86,9 @@ def main():
         print("3 - Filter jobs")
         print("4 - Match jobs")
         print("5 - Debug / database maintenance")
-        print("6 - Make CV / cover letter")
+        print("6 - Generate CV and cover letter (full review)")
+        print("7 - Generate CV and cover letter (quick)")
+        print("8 - Finalise an annotated cover letter")
         print("0 - Exit")
         choice = input("\nSelect an option: ").strip()
 
@@ -100,6 +101,12 @@ def main():
             run_script(SCRIPTS[choice][1])
         elif choice == "5":
             debug_menu()
+        elif choice == "6":
+            run_script("application_pipeline.py")
+        elif choice == "7":
+            run_script("application_pipeline.py", ["--quick"])
+        elif choice == "8":
+            run_script("application_pipeline.py", ["--finalise"])
         else:
             print("Invalid selection.")
 
