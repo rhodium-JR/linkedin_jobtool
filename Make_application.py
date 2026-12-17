@@ -310,15 +310,15 @@ def comments_prompt():
 def build_candidate_context(comments, skills_evidence):
     parts = []
     if comments.strip():
-        parts.append("CANDIDATE COMMENTS / CORRECTIONS:\\n" + comments.strip())
+        parts.append("CANDIDATE COMMENTS / CORRECTIONS:\n" + comments.strip())
     if skills_evidence.strip():
         parts.append(
-            "TRANSFERABLE SKILLS EVIDENCE BANK (candidate factual evidence):\\n"
+            "TRANSFERABLE SKILLS EVIDENCE BANK (candidate factual evidence):\n"
             + skills_evidence.strip()
         )
     if not parts:
         return "No additional candidate context supplied."
-    return "\\n\\n".join(parts)
+    return "\n\n".join(parts)
 
 
 # Check permanent application resources before starting a workflow.
