@@ -19,6 +19,7 @@ from config import (
     APPLICATIONS_DIR,
     APPLICATION_MATERIALS_DIR,
     MASTER_CV_FILE,
+    TRANSFERABLE_SKILLS_FILE,
     COVER_LETTER_TEMPLATE_FILE,
     COVER_LETTER_EXAMPLES_FILE,
 )
@@ -305,6 +306,21 @@ def comments_prompt():
     return (answer or "").strip()
 
 
+# Combine optional comments with the candidate's documented skills evidence.
+def build_candidate_context(comments, skills_evidence):
+    parts = []
+    if comments.strip():
+        parts.append("CANDIDATE COMMENTS / CORRECTIONS:\\n" + comments.strip())
+    if skills_evidence.strip():
+        parts.append(
+            "TRANSFERABLE SKILLS EVIDENCE BANK (candidate factual evidence):\\n"
+            + skills_evidence.strip()
+        )
+    if not parts:
+        return "No additional candidate context supplied."
+    return "\\n\\n".join(parts)
+
+
 # Check permanent application resources before starting a workflow.
 def require_application_materials(*paths):
     missing = [path for path in paths if not path.is_file()]
@@ -431,7 +447,6 @@ def run_tailor_cv(client):
     folder = job_path.parent if save_beside_job else application_folder(title)
     print("\nSaving the tailored CV and notes.", flush=True)
     save_text(folder / f"{applicant_filename('CV')}.tex", revised)
-    save_text(folder / "Tailoring_Notes.txt", notes)
     print(f"\n[SUCCESS] Tailored CV saved in: {folder}", flush=True)
 
 # Ask the user to choose an existing cover-letter output folder.
@@ -457,8 +472,11 @@ def choose_output_folder(initial_dir=None):
 # Run the vacancy-specific cover-letter stage.
 def run_cover_letter(client):
     print("\n[1/6] Checking the permanent cover-letter resources.", flush=True)
-    materials = require_application_materials(COVER_LETTER_TEMPLATE_FILE)
+    materials = require_application_materials(
+        COVER_LETTER_TEMPLATE_FILE, TRANSFERABLE_SKILLS_FILE
+    )
     template = materials[COVER_LETTER_TEMPLATE_FILE.name]
+    skills_evidence = materials[TRANSFERABLE_SKILLS_FILE.name]
     examples = (
         read_text(COVER_LETTER_EXAMPLES_FILE)
         if COVER_LETTER_EXAMPLES_FILE.is_file()
@@ -501,7 +519,9 @@ def run_cover_letter(client):
             "CV": cv,
             "LATEX_TEMPLATE": template,
             "EXAMPLES": examples,
-            "COMMENTS": comments or "No additional applicant comments supplied.",
+            "COMMENTS": build_candidate_context(
+                comments, skills_evidence
+            ),
         },
     )
 
@@ -525,7 +545,6 @@ def run_cover_letter(client):
     # Validate and save the generated LaTeX and supporting files.
     letter = validate_latex(letter, "Cover letter")
     save_text(folder / f"{applicant_filename('Cover_Letter')}.tex", letter)
-    save_text(folder / "Application_Notes.txt", notes)
     save_text(folder / "Job_Description.txt", description)
     print(f"\n[SUCCESS] Cover letter saved in: {folder}")
 
@@ -538,9 +557,10 @@ def run_complete_application(client):
 
     # Check every permanent resource before starting API work.
     materials = require_application_materials(
-        MASTER_CV_FILE, COVER_LETTER_TEMPLATE_FILE
+        MASTER_CV_FILE, TRANSFERABLE_SKILLS_FILE, COVER_LETTER_TEMPLATE_FILE
     )
     master = materials[MASTER_CV_FILE.name]
+    skills_evidence = materials[TRANSFERABLE_SKILLS_FILE.name]
     template = materials[COVER_LETTER_TEMPLATE_FILE.name]
     examples = (
         read_text(COVER_LETTER_EXAMPLES_FILE)
@@ -596,7 +616,6 @@ def run_complete_application(client):
 
     # Save the CV before starting the cover-letter request.
     cv_output = save_text(folder / f"{applicant_filename('CV')}.tex", revised_cv)
-    save_text(folder / "Tailoring_Notes.txt", tailoring_notes)
     print(f"[SUCCESS] Tailored CV saved: {cv_output}", flush=True)
 
     # Build the cover-letter prompt using the newly tailored CV.
@@ -609,7 +628,9 @@ def run_complete_application(client):
             "CV": revised_cv,
             "LATEX_TEMPLATE": template,
             "EXAMPLES": examples,
-            "COMMENTS": comments_text,
+            "COMMENTS": build_candidate_context(
+                comments_text, skills_evidence
+            ),
         },
     )
     print(f"      Tailored CV supplied: {len(revised_cv):,} characters", flush=True)
@@ -635,7 +656,6 @@ def run_complete_application(client):
     # Save the cover letter and the shared job description.
     letter = validate_latex(letter, "Cover letter")
     save_text(folder / f"{applicant_filename('Cover_Letter')}.tex", letter)
-    save_text(folder / "Application_Notes.txt", letter_notes)
     save_text(folder / "Job_Description.txt", description)
 
     # Confirm both application documents are ready.
