@@ -196,7 +196,6 @@ def on_begin(data: EventBegin):
     )
 
 
-# Handle each scraped job.
 # Detect the dominant language across meaningful description paragraphs.
 def detect_description_language(description):
     # Split the description into non-empty paragraphs.
@@ -496,8 +495,8 @@ def on_data(data: EventData):
     print(f"[SAVED] {data.title} | {data.company or 'Unknown company'} | {linkedin_id} | {status}")
 
 
-# Handle scraper errors.
-def on_error(error):
+# Handle each scraped job.
+def on_data(data: EventData):
 
     # Print the scraper error.
     print(f'[SCRAPER ERROR] {error}')
