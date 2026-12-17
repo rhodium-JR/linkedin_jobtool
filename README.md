@@ -4,15 +4,24 @@ A local Python workflow for collecting job listings, filtering them, assessing s
 
 ## First-time setup
 
-1. Install Python 3.10+, Chrome and the dependencies with `pip install -r requirements.txt`.
-2. Run `python setup_local.py`.
-3. Add your OpenAI API key to the root `.env` file.
-4. Replace the working files created in `My_Profile/` with your own information. The public `.example` files are starter copies; your working files are Git-ignored.
-5. Run `python Find_jobs.py` to start the job-search workflow.
+1. Install Python 3.10+ and Chrome. Create the project-only virtual environment from an installed Python launcher/runtime: `py -3.12 -m venv .venv` (or replace `3.12` with an installed compatible version). This is the only setup command that uses the system Python; all subsequent Python and pip commands must use `.venv\Scripts\python.exe`.
+2. Install project dependencies with `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+3. Run `.venv\Scripts\python.exe setup_local.py`.
+4. Add your OpenAI API key to the root `.env` file.
+5. Replace the working files created in `My_Profile/` with your own information. The public `.example` files are starter copies; your working files are Git-ignored.
+6. Run `.venv\Scripts\python.exe Find_jobs.py` to start the job-search workflow.
+
+### Project Python environment
+
+The repository uses only `.venv/`; it is excluded from Git. In PowerShell, activate it with `\.venv\Scripts\Activate.ps1` if desired, but commands and scripts should still use the explicit interpreter path so they do not depend on shell activation or PATH. Install packages only with `.venv\Scripts\python.exe -m pip`. Run tests with `.venv\Scripts\python.exe -m pytest` (after installing the test dependencies). If `.venv` is missing, create it using an installed compatible Python 3.10+ runtime, then install requirements. Do not silently fall back to a global interpreter.
+
+Codex and other coding agents should follow the same rule from `AGENTS.md`. Codex desktop does not expose a documented project setting that forces every terminal command to a particular Python interpreter; project instructions are the reliable repository-level control. IDEs may additionally be pointed at `.venv\Scripts\python.exe` in their interpreter settings.
+
+For desktop development and tests, install `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`. Start the Phase 1 desktop shell with `.venv\Scripts\python.exe launch_jobtool.py`; run its tests with `.venv\Scripts\python.exe -m pytest`.
 
 ## Generate a tailored CV and cover letter
 
-From the `Find_jobs.py` menu, choose option 6 for the full application workflow or option 7 for quick generation. You can also run `python application_pipeline.py` for the full workflow or `python application_pipeline.py --quick` for quick generation. The pipeline uses the files in `My_Profile/`:
+From the `Find_jobs.py` menu, choose option 6 for the full application workflow or option 7 for quick generation. You can also run `.venv\Scripts\python.exe application_pipeline.py` for the full workflow or `.venv\Scripts\python.exe application_pipeline.py --quick` for quick generation. The pipeline uses the files in `My_Profile/`:
 
 - `Master_CV.tex`: your original factual CV.
 - `Transferable_Skills_Evidence_Bank.txt`: examples supporting your transferable skills.
@@ -22,7 +31,7 @@ From the `Find_jobs.py` menu, choose option 6 for the full application workflow 
 
 The script asks you to select a job-description `.txt` or `.md` file, choose an output folder and enter any vacancy-specific instructions. The full workflow runs the analysis, evidence, writing-style, feedback, strategy, CV-tailoring and cover-letter stages. An independent critic reviews **both the tailored CV and cover letter** before the cover letter is revised. Quick mode keeps the essential job analysis, candidate evidence, strategy, CV tailoring and cover-letter generation, but skips the separate writing-style and feedback analyses, independent critique and revision stages.
 
-Review `Tailored_CV.tex` and `Cover_Letter_For_Your_Review.tex` in the generated application folder. Add your own LaTeX comments to the cover letter. You can finalise it at any later time: choose option 8 in the `Find_jobs.py` menu, or run `python application_pipeline.py --finalise`, then select the annotated file to produce `Final_Cover_Letter.tex`. Finalisation is independent of generating a new application.
+Review `Tailored_CV.tex` and `Cover_Letter_For_Your_Review.tex` in the generated application folder. Add your own LaTeX comments to the cover letter. You can finalise it at any later time: choose option 8 in the `Find_jobs.py` menu, or run `.venv\Scripts\python.exe application_pipeline.py --finalise`, then select the annotated file to produce `Final_Cover_Letter.tex`. Finalisation is independent of generating a new application.
 
 The pipeline uses the configured `APPLICATION_MODEL` and requires a valid OpenAI API key in `.env`. It does not perform live employer web research; P01 only uses information supplied in the job description or by the user. Generated intermediate analyses are retained in the application folder for traceability.
 
@@ -47,7 +56,7 @@ Previous cover letters are optional. If none are available, leave `My_Profile/Pr
 
 ## Existing installations
 
-Run `python setup_local.py` after updating the repository. The setup process migrates legacy application materials into `My_Profile/` only when the new destination is absent. Existing personal files are never overwritten.
+Run `.venv\Scripts\python.exe setup_local.py` after updating the repository. The setup process migrates legacy application materials into `My_Profile/` only when the new destination is absent. Existing personal files are never overwritten.
 
 ## Privacy
 

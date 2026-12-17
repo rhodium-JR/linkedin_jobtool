@@ -1,39 +1,36 @@
 # CODEX Handoff
 
-_Reviewed: 2026-12-17_
+_Updated: 2026-12-17_
 
-## Direction
+## Current direction and Phase 1 status
 
-The project is being planned as a local-first Windows desktop application. The consolidated requirements and proposed architecture, data model, migration principles, risk assessment, and staged roadmap are in [DESKTOP_APP_SPEC.md](DESKTOP_APP_SPEC.md). No desktop functionality has been implemented as part of this planning work.
+The consolidated product requirements remain in [DESKTOP_APP_SPEC.md](DESKTOP_APP_SPEC.md). Phase 1 now has an initial PySide6 desktop shell, canonical local SQLite database, readiness summary, job list, legacy database dry-run/import workflow, and GUI backup/restore. This is foundation work only; scraping, filtering, matching, and application generation are not yet integrated into the new shell.
 
-## Verified current checkout
+## Phase 1 implementation
 
-- Python script application; terminal launcher in `Find_jobs.py`.
-- Selenium scraper split between orchestration/persistence in `scraper.py` and browser/extraction implementation in `custom_linkedin_scraper.py`.
-- `Filter.py` screens jobs; `matching.py` assesses accepted jobs; `application_pipeline.py` performs staged document generation.
-- `database.py` declares `Output/all_jobs.db` and `Output/jobs.db`, both with a `jobs` table; the latter also contains match columns. They are synchronized through separate operations, not one transaction.
-- Tkinter imports are in `application_pipeline.py` for file/folder dialogs and text input.
-- Configuration paths are project-relative in `config.py`; local settings/profile/data are stored under project folders, with `.env` support and optional `LINKEDIN_PROFILE_DIR`.
-- `setup_local.py` creates folders and copies/migrates files only when destinations are absent.
-- Updated spec now defines application-document version history, conservative job identity/deduplication, two-database reconciliation, and a dry-run/idempotent migration contract.
-- Requirements declare `openai`, `selenium`, `langdetect`, and `python-dotenv`; README names Python 3.10+ and Chrome.
-- No test directory, test configuration, or CI workflow was found in the inspected tree. `maintenance/testing.py` was not run.
-- The local `main` checkout reported in sync with `origin/main` and clean at audit time. No fetch or live service execution was performed in this planning task.
+- `src/jobtool/data.py`: schema version 1, repository connection management, legacy source inspection, identity/deduplication, conflict resolution, ledger-backed idempotent import, SQLite backup, and staged restore with pre-restore backup.
+- `src/jobtool/readiness.py`: limited per-workflow local checks. OpenAI key presence is reported as present/untested, not validated.
+- `src/jobtool/ui.py`, `launch_jobtool.py`: dark Qt Widgets shell, readiness panel, basic sortable job table, import, backup, and restore.
+- `tests/test_data.py`, `pyproject.toml`: Phase 1 automated migration and recovery tests.
+- `.venv/` already existed and is ignored by Git. Development commands must invoke `.venv\Scripts\python.exe` explicitly. PySide6 and pytest were installed in that environment.
 
-## Recommended next work
+## Migration and safety notes
 
-Phase 1 should deliver a working PySide6 shell with workflow readiness, a basic job list, a reviewed safe import, and GUI backup/restore. Automated tests begin in Phase 1. Exercise dry-run/import/rollback/idempotency and backup recovery against copies of representative real SQLite databases. Preserve source DBs untouched until successful validation and explicit user acceptance. User-selected data folders and any permanent deletion choices are handled explicitly in the UI; default lifecycle is archive/preserve. Keep GUI modules out of business services and do not perform live LinkedIn/API calls in routine tests.
+Legacy databases are read-only sources. The UI previews counts, duplicate groups, field conflicts, and possible matches; conflicting fields require a user-selected value. It makes integrity-checked copies before import and writes to the canonical DB with a ledger. Restore validates the backup, backs up the active DB, and replaces it only after staging validation. Sources remain untouched. Continue to test with representative real database copies before any user-approved data import.
 
-## Agreed data decisions
+Stable LinkedIn IDs/canonical URLs and exact fingerprints are used as automatic identities; likely matches based on title/company are warnings only. Historical screening/matching fields are imported as assessment records. Do not silently relax the conservative merge policy.
 
-- One canonical SQLite database; legacy two-database import retains source originals.
-- Stable internal job identity; prefer LinkedIn numeric ID, then canonical URL; use conservative exact fingerprints when identifiers are absent. Fuzzy matches are review candidates, never automatic merges. Reposts with new IDs remain distinct related vacancy episodes.
-- Screening/matching runs and job versions are historical records. Application history is independent of vacancy updates/archive. Multiple applications may refer to a vacancy; manual applications need no job link.
-- `application_documents` tracks CV/cover-letter/other file path, version, generation date/mode, and non-secret metadata. Files remain on disk; document versions may be linked from application events. Generation never marks submission.
-- OpenAI is the initial provider behind a small provider-independent interface; no multi-provider system planned now.
-- Application DB/settings/logs/backups live in per-user app data; candidate/generated files stay in user-selected locations; browser profile and credentials have separate protected locations. GUI backup/restore includes linked files only when selected and reports missing/excluded files.
-- Default is archive/preserve. Permanent deletion is an explicit user action and must not cascade into application/event/document history.
+## Verification
+
+- `.venv\Scripts\python.exe -m pytest`: 5 passing tests.
+- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed.
+- PySide6 offscreen window smoke check: opened with an empty database/job list.
+- No live LinkedIn/API calls were made; no existing project databases were imported or modified.
+
+## Next steps
+
+Review migration behavior with copies of representative user databases, improve source-row field validation/reporting if those schemas expose edge cases, and extend tests to cover larger duplicate/conflict matrices. Then add focused GUI tests. Phase 2 can introduce a task framework; only after that should scraper/filter/matching services be connected.
 
 ## Privacy
 
-Treat CVs, candidate prompts, feedback, generated documents, databases, logs, `.env`, API keys, and browser profiles as private. Preserve fictional example materials as examples only. Do not commit credentials or personal data. Keep application submission an explicit user-recorded action; document generation must never imply submission.
+Canonical DB, settings, logs, task history, and backups belong under per-user application data. Candidate documents/prompts and generated files remain user-selected files; browser data and credentials remain separately protected. Do not commit credentials, private data, generated applications, or runtime DB files. The fictional John Smith profile remains example material only.

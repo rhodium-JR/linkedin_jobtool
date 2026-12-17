@@ -45,11 +45,15 @@ This repository contains a local Python workflow for collecting LinkedIn job lis
 - Do not claim live LinkedIn or OpenAI integration tests have passed unless they were actually run.
 
 ## Setup and execution
-- Install dependencies with `python -m pip install -r requirements.txt`.
-- Initialise local folders and example profile files with `python setup_local.py`.
+- **Interpreter rule:** use only the repository `.venv\Scripts\python.exe` for Python, pip, tests, scripts, and development tools. Never use bare `python`, `py`, or global pip after `.venv` is established.
+- Create the environment once with an installed compatible runtime, for example `py -3.12 -m venv .venv` (this bootstrap is only used when `.venv` does not exist).
+- Install dependencies with `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+- Initialise local folders and example profile files with `.venv\Scripts\python.exe setup_local.py`.
 - Add a valid `OPENAI_API_KEY` to the root `.env` file.
-- Launch the interactive workflow with `python Find_jobs.py`.
-- Run the application pipeline with `python application_pipeline.py`, `python application_pipeline.py --quick`, or `python application_pipeline.py --finalise`.
+- Launch the interactive workflow with `.venv\Scripts\python.exe Find_jobs.py`.
+- Run the application pipeline with `.venv\Scripts\python.exe application_pipeline.py`, `.venv\Scripts\python.exe application_pipeline.py --quick`, or `.venv\Scripts\python.exe application_pipeline.py --finalise`.
+- Run automated tests with `.venv\Scripts\python.exe -m pytest`.
+- For Codex tasks, pass the explicit `.venv\Scripts\python.exe` path in every command. Desktop Codex has no repository setting documented here that guarantees automatic interpreter selection.
 
 ## Dependencies
 The declared runtime dependencies in `requirements.txt` are:
