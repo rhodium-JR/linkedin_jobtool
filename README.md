@@ -10,6 +10,22 @@ A local Python workflow for collecting job listings, filtering them, assessing s
 4. Replace the working files created in `My_Profile/` with your own information. The public `.example` files are starter copies; your working files are Git-ignored.
 5. Run `python Find_jobs.py` to start the job-search workflow.
 
+## Generate a tailored CV and cover letter
+
+Run `python application_pipeline.py` to generate both documents for one vacancy. The pipeline uses the files in `My_Profile/`:
+
+- `Master_CV.tex`: your original factual CV.
+- `Transferable_Skills_Evidence_Bank.txt`: examples supporting your transferable skills.
+- `Cover_Letter_Template.tex`: your LaTeX letter template.
+- `Previous_Cover_Letters/`: optional previous letters in plain-text `.txt` format.
+- `Feedback_Notes.txt`: optional recurring feedback and writing preferences. Copy the blank `Feedback_Notes.example.txt` starter and keep your working file private.
+
+The script asks you to select a job-description `.txt` or `.md` file, choose an output folder and enter any vacancy-specific instructions. It then runs the analysis, evidence, strategy, CV-tailoring and cover-letter stages. An independent critic reviews **both the tailored CV and cover letter** before the cover letter is revised.
+
+Review `Tailored_CV.tex` and `Cover_Letter_For_Your_Review.tex` in the generated application folder. Add your own LaTeX comments to the cover letter, then run `python application_pipeline.py --finalise` and select the annotated file to produce `Final_Cover_Letter.tex`.
+
+The pipeline uses the configured `APPLICATION_MODEL` and requires a valid OpenAI API key in `.env`. It does not perform live employer web research; P01 only uses information supplied in the job description or by the user. Generated intermediate analyses are retained in the application folder for traceability.
+
 ## Folder guide
 
 - `My_Profile/`: public `.example` starter files plus your local working CV, transferable-skills evidence, cover-letter template and optional previous letters. The working files are the normal application-generation inputs and are Git-ignored.
