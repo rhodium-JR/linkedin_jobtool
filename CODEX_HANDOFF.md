@@ -4,7 +4,9 @@ _Reviewed: 2026-12-17_
 
 ## Current state
 
-The checkout is `main` at `13e0e36` (`origin/main` at inspection); the working tree was clean before this documentation change. Phase 1 provides a PySide6 shell, readiness summary, canonical SQLite store, basic job table, staged legacy import, backup/restore, QThread execution for database/file operations, and 19 passing tests from the previous verified run. No original user database was read for this Phase 2 investigation. No application, schema, prompt, or personal-data changes were made.
+The checkout was `main` at `151bb90` before this Step 1 change (`origin/main` at inspection); the working tree was clean at task start. Phase 1 provides a PySide6 shell, readiness summary, canonical SQLite store, basic job table, staged legacy import, backup/restore, and QThread execution for database/file operations.
+
+Phase 2 Step 1 adds backend-only progress/cancellation contracts and a canonical SQLite job repository. No original user database was accessed. No legacy workflow, UI, prompt, schema, or personal-data changes were made.
 
 ## Backend execution map (verified source behavior)
 
@@ -27,6 +29,13 @@ Phase 1 canonical storage is in `src/jobtool/data.py`. It has `jobs`, `job_ident
 The old scripts cannot safely point `config.ALL_JOBS_DB`/`JOBS_DB` at the canonical file: table names overlap but columns and semantics differ, old code assumes one screening row and latest matching fields in the jobs table, and it synchronizes status between two files. Introduce canonical repositories/adapters and map outputs into append-only assessment runs; do not make a path substitution. The Phase 1 schema may need a reviewed, versioned extension for missing current fields before filtering/matching integration. Application generation is independent of databases and can be adapted with explicit parameters first.
 
 ## Recommended service and task boundary
+
+### Step 1 implementation
+
+- `src/jobtool/services/contracts.py` exposes immutable `ProgressEvent`, `TaskContext`, and `TaskCancelled`. The context accepts an optional event callback and cancellation predicate; absent hooks are no-ops. It validates progress counts and offers `raise_if_cancelled()` for cooperative checkpoints. It contains no Qt/Tkinter or external-service dependency.
+- `src/jobtool/services/jobs.py` exposes the `JobRepository` protocol, `SQLiteJobRepository`, `JobQuery`, `JobRecord`, `JobRepositoryError`, and `JobNotFoundError`. It validates the existing canonical DB at construction, retrieves by canonical `id`, lists with optional substring/status/archive/pagination filters, and creates/updates supported existing `jobs` columns. It uses `data.connect()` for per-operation connections and transactions and reads the canonical columns from SQLite metadata rather than maintaining a second schema field list.
+- The repository requires an existing initialized canonical database; it will not silently create one. It deliberately does not resolve duplicate job identities, update identifier aliases, or create job-version snapshots. Callers must do those operations through a future domain service because the current canonical data layer does not define a complete write policy for them.
+- `tests/test_services.py` covers contracts, create/get/update, filters, missing records, unsupported columns, rollback, and connection closure, using only temporary canonical DBs.
 
 Suggested incremental layout (keep the existing scripts during transition):
 
@@ -78,9 +87,12 @@ Each stage retains the terminal workflow until parity and acceptance. No phase s
 - `maintenance/refresh_databases.py` deletes/recreates DB files after backup; do not surface this as a normal task.
 - These findings are source inspection only. No live browser/API runs, no original DB reads, and no Phase 2 code changes were performed.
 
-## Verification/status from this investigation
+## Verification/status
 
-The repository root was clean and on `main` at the start. Source behavior above was traced statically in the current checkout. No tests or compilation were run for this documentation-only task. No user databases, private prompts/materials, or browser profile were accessed.
+- `.venv\Scripts\python.exe -m pytest`: **26 passed**.
+- `.venv\Scripts\python.exe -m compileall -q src/jobtool/services tests/test_services.py`: passed.
+- Existing legacy workflows, UI, canonical schema/migration version, and prompts were not modified. No private/runtime data or original database contents were accessed.
+- No live LinkedIn/OpenAI calls were made.
 
 ## Privacy
 
