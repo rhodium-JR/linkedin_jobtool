@@ -1,24 +1,30 @@
-"""Create root-level local folders and migrate old private files safely."""
+"""Create local folders and safely initialise the user profile."""
 from pathlib import Path
 import shutil
 
 ROOT = Path(__file__).resolve().parent
 EXAMPLES = ROOT / "examples"
+DEFAULT_PROFILE = ROOT / "defaults" / "example_profile"
+USER_PROFILE = ROOT / "My_Profile"
 LEGACY_PRIVATE = ROOT / "private"
+LEGACY_MATERIALS = ROOT / "application_materials"
 
-def copy_if_missing(source, destination):
-    # Preserve existing personal files.
+
+def copy_if_missing(source, destination, label="Created"):
+    """Copy one file only when the destination does not exist."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if source.exists() and not destination.exists():
+    if source.is_file() and not destination.exists():
         shutil.copy2(source, destination)
-        print(f"Created: {destination.relative_to(ROOT)}")
+        print(f"{label}: {destination.relative_to(ROOT)}")
+        return True
+    return False
+
 
 def copy_tree_missing(source, destination):
-    # Copy only files absent from the destination.
+    """Migrate files without replacing any existing destination."""
     if not source.exists():
         return
     for item in source.rglob("*"):
-        # Keep the original folder structure.
         relative = item.relative_to(source)
         target = destination / relative
         if item.is_dir():
@@ -28,21 +34,89 @@ def copy_tree_missing(source, destination):
             shutil.copy2(item, target)
             print(f"Migrated: {target.relative_to(ROOT)}")
 
+
+def initialise_profile():
+    """Migrate old resources, then restore missing starter files."""
+    USER_PROFILE.mkdir(parents=True, exist_ok=True)
+    previous = USER_PROFILE / "Previous_Cover_Letters"
+
+    # Preserve older personal materials before installing examples.
+    legacy_map = {
+        "Master_CV.tex": USER_PROFILE / "Master_CV.tex",
+        "Cover_Letter_Template.tex": USER_PROFILE / "Cover_Letter_Template.tex",
+        "Cover_Letter_Examples.txt": previous / "Previous_Cover_Letters.txt",
+    }
+    for old_name, destination in legacy_map.items():
+        copy_if_missing(LEGACY_MATERIALS / old_name, destination, "Migrated")
+
+    # Preserve older private-folder material where possible.
+    copy_tree_missing(LEGACY_PRIVATE / "application_materials", USER_PROFILE)
+
+    # Create the personal working copies from protected defaults.
+    profile_files = [
+        "Master_CV.tex",
+        "Transferable_Skills_Evidence_Bank.txt",
+        "Cover_Letter_Template.tex",
+    ]
+    restored = []
+    for relative in profile_files:
+        destination = USER_PROFILE / relative
+        source = DEFAULT_PROFILE / relative
+        if copy_if_missing(source, destination, "Restored"):
+            restored.append(relative)
+
+    # Recreate the optional previous-letter folder when missing.
+    previous.mkdir(parents=True, exist_ok=True)
+
+    # Warn about empty files without overwriting user content.
+    empty_files = [
+        relative for relative in profile_files
+        if (USER_PROFILE / relative).is_file()
+        and (USER_PROFILE / relative).stat().st_size == 0
+    ]
+
+    # Explain that starter examples must be replaced before real applications.
+    readme = USER_PROFILE / "README.txt"
+    if not readme.exists():
+        readme.write_text(
+            "YOUR PERSONAL APPLICATION PROFILE\n\n"
+            "Replace the John Smith example files with your own information. "
+            "John Smith is fictional; these files are examples only.\n\n"
+            "Master_CV.tex: your factual master CV in LaTeX.\n"
+            "Transferable_Skills_Evidence_Bank.txt: your skills and evidence.\n"
+            "Cover_Letter_Template.tex: your LaTeX letter layout.\n"
+            "Previous_Cover_Letters/: optional examples of your own letters.\n\n"
+            "Previous cover letters are optional. The tool must not treat "
+            "the fictional example profile as your real experience.\n",
+            encoding="utf-8",
+        )
+        print(f"Created: {readme.relative_to(ROOT)}")
+
+    if restored:
+        print("\\nWARNING: Example profile files were restored:")
+        for relative in restored:
+            print(f"  - {relative}")
+        print("Replace these John Smith examples before generating applications.")
+    if empty_files:
+        print("\\nWARNING: These profile files are empty and were left untouched:")
+        for relative in empty_files:
+            print(f"  - {relative}")
+
+
 def main():
-    # Create root-level folders for local data.
+    """Create the local runtime structure without overwriting user data."""
     folders = [
-        "searches", "filters", "prompts", "application_materials",
-        "Applications", "Output", "Debugging", "linkedin_profile",
+        "searches", "filters", "prompts", "Applications",
+        "Output", "Debugging", "linkedin_profile",
     ]
     for folder in folders:
         (ROOT / folder).mkdir(parents=True, exist_ok=True)
 
-    # Migrate old private folders without overwriting files.
+    # Migrate legacy private folders without overwriting files.
     migrations = [
         ("searches", "searches"),
         ("filters", "filters"),
         ("prompts", "prompts"),
-        ("application_materials", "application_materials"),
         ("applications", "Applications"),
         ("data/output", "Output"),
         ("data/debugging", "Debugging"),
@@ -50,14 +124,11 @@ def main():
     ]
     for old, new in migrations:
         copy_tree_missing(LEGACY_PRIVATE / old, ROOT / new)
-    # Preserve an existing private environment file.
-    copy_if_missing(LEGACY_PRIVATE / ".env", ROOT / ".env")
+    copy_if_missing(LEGACY_PRIVATE / ".env", ROOT / ".env", "Migrated")
 
-    # Copy example search and filter settings when absent.
+    # Install public search, filter and prompt starter files.
     copy_if_missing(EXAMPLES / "searches/Search_list.py", ROOT / "searches/Search_list.py")
     copy_if_missing(EXAMPLES / "filters/Basic_filters.py", ROOT / "filters/Basic_filters.py")
-
-    # Copy prompt templates and personal profile templates.
     prompt_names = [
         "01_Filter_prompt.txt", "02_Matching_prompt.txt",
         "03_Master_CV_prompt.txt", "04_Tailor_CV_prompt.txt",
@@ -67,19 +138,10 @@ def main():
     for name in prompt_names:
         copy_if_missing(EXAMPLES / "prompts" / name, ROOT / "prompts" / name)
 
-    # Copy application resources without replacing personal files.
-    materials = [
-        ("Master_CV.tex", "Master_CV.tex"),
-        ("Cover_Letter_Template.tex", "Cover_Letter_Template.tex"),
-        ("Cover_Letter_Examples.txt", "Cover_Letter_Examples.txt"),
-    ]
-    for source, target in materials:
-        copy_if_missing(
-            EXAMPLES / "application_materials" / source,
-            ROOT / "application_materials" / target,
-        )
+    # Initialise the new personal profile.
+    initialise_profile()
 
-    # Create a local API-key template if none exists.
+    # Create a local API-key template when absent.
     env = ROOT / ".env"
     if not env.exists():
         env.write_text(
@@ -88,7 +150,10 @@ def main():
             encoding="utf-8",
         )
         print(f"Created: {env.relative_to(ROOT)}")
-    print("Local setup complete. Edit root-level folders before running.")
+
+    print("\nLocal setup complete.")
+    print("Edit My_Profile before generating application documents.")
+
 
 if __name__ == "__main__":
     main()

@@ -196,7 +196,43 @@ def on_begin(data: EventBegin):
     )
 
 
-# Handle each scraped job.
+# Detect the dominant language across meaningful description paragraphs.
+def detect_description_language(description):
+    # Split the description into non-empty paragraphs.
+    paragraphs = [part.strip() for part in re.split(r"\n+", description) if part.strip()]
+    # Fall back to the full text for unformatted descriptions.
+    if len(paragraphs) < 2:
+        paragraphs = [description.strip()]
+    # Ignore very short fragments that produce unreliable detections.
+    paragraphs = [part for part in paragraphs if len(part) >= 35]
+    if not paragraphs:
+        return None
+    # Down-weight opening and closing boilerplate in longer descriptions.
+    weighted = []
+    for index, paragraph in enumerate(paragraphs):
+        try:
+            language = detect(paragraph)
+        except LangDetectException:
+            continue
+        weight = min(len(paragraph), 1200)
+        if len(paragraphs) >= 5 and index in (0, 1, len(paragraphs) - 1):
+            weight *= 0.25
+        elif len(paragraphs) >= 3 and index in (0, len(paragraphs) - 1):
+            weight *= 0.25
+        weighted.append((language, weight))
+    # Return no result when too little text was classifiable.
+    total = sum(weight for _, weight in weighted)
+    if total < 80:
+        return None
+    # Select the language with the greatest weighted share.
+    scores = {}
+    for language, weight in weighted:
+        scores[language] = scores.get(language, 0) + weight
+    language, score = max(scores.items(), key=lambda item: item[1])
+    # Require a clear majority to avoid mixed-language misclassification.
+    return language if score / total >= 0.55 else None
+
+
 def on_data(data: EventData):
 
     # Count every job returned by LinkedIn.
@@ -244,36 +280,15 @@ def on_data(data: EventData):
     language = None
     lang_det = 'N'
 
-    # Detect language when enough text is available.
-    if len(description.strip()) >= 50:
+    # Detect the dominant language across description paragraphs.
+    language = detect_description_language(description)
 
-        # Try to detect the description language.
-        try:
-
-            # Detect the description language.
-            language = detect(description)
-
-            # Mark English descriptions as valid.
-            if language == 'en':
-
-                # Mark the job as English.
-                lang_det = 'Y'
-
-                # Count English jobs.
-                run_stats['english'] += 1
-
-                # Count valid jobs for this country.
-                run_stats['countries'][CURRENT_COUNTRY]['valid'] += 1
-
-        # Handle language detection failures.
-        except LangDetectException:
-
-            # Count failed language detection.
-            run_stats['undetected'] += 1
-
-    else:
-
-        # Count descriptions that are too short.
+    # Count English jobs and country-valid results.
+    if language == 'en':
+        lang_det = 'Y'
+        run_stats['english'] += 1
+        run_stats['countries'][CURRENT_COUNTRY]['valid'] += 1
+    elif language is None:
         run_stats['undetected'] += 1
 
     # Print the language detection result.
@@ -644,8 +659,8 @@ scraper = LinkedinScraper(
     # Use the package's default Chrome options.
     chrome_options=None,
 
-    # Show the browser while scraping.
-    headless=False,
+    # Run headlessly unless login requires a visible browser.
+    headless=True,
 
     # Use one browser worker.
     max_workers=1,

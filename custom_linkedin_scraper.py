@@ -124,8 +124,8 @@ class LinkedinScraper:
         # Keep caller-supplied Chrome options when provided.
         self.chrome_options = chrome_options
 
-        # Force visible mode for manual login and reliable inspection.
-        self.headless = False
+        # Honour the caller's requested browser mode.
+        self.headless = bool(headless)
 
         # Keep one browser because one profile cannot be shared safely.
         self.max_workers = 1
@@ -176,8 +176,10 @@ class LinkedinScraper:
         # Reuse explicitly supplied options when available.
         options = self.chrome_options or Options()
 
-        # Keep the browser visible for manual authentication.
-        options.headless = False
+        # Apply headless mode unless manual login is required.
+        options.headless = self.headless
+        if self.headless:
+            options.add_argument('--headless=new')
 
         # Set the Chrome binary only when explicitly configured.
         if self.chrome_binary_location:
@@ -226,41 +228,73 @@ class LinkedinScraper:
         # Allow the browser to settle after launch.
         time.sleep(2)
 
-    # Wait for the user to sign in manually when necessary.
-    def _ensure_login(self):
-        # Check the current page without visiting the LinkedIn homepage.
+    # Wait for authentication and reopen visibly when headless login fails.
+    def _ensure_login(self, search_url=None):
+        # Identify LinkedIn authentication redirects.
+        auth_markers = ("/login", "/checkpoint/", "/authwall")
         current_url = self.driver.current_url.lower()
-        login_required = (
-            "/login" in current_url
-            or "/checkpoint/" in current_url
-            or "/authwall" in current_url
-        )
+        login_required = any(marker in current_url for marker in auth_markers)
 
-        # Ask for manual login only when LinkedIn requires it.
-        if login_required:
-            print("\nLinkedIn requires you to sign in.")
-            print("Please log in in the opened Chrome window.")
-            print("The scraper will continue once the jobs page is accessible.\n")
+        # Continue immediately when LinkedIn accepted the session.
+        if not login_required:
+            return
 
-            # Wait up to ten minutes for the user to complete login.
-            deadline = time.time() + 600
+        # Headless browsers cannot support interactive authentication.
+        if self.headless:
+            if not self.interactive_login:
+                raise TimeoutException(
+                    "LinkedIn authentication is required; interactive login is disabled."
+                )
 
-            # Check the browser until authentication succeeds or times out.
-            while time.time() < deadline:
-                current_url = self.driver.current_url.lower()
+            # Close headless Chrome before reusing its persistent profile.
+            self.driver.quit()
+            self.driver = None
+            self.headless = False
+            self._start_browser()
 
-                # Treat the absence of sign-in redirects as a successful login.
-                if not any(
-                    marker in current_url
-                    for marker in ("/login", "/checkpoint/", "/authwall")
-                ):
-                    return
+            # Return to the requested search after switching browser mode.
+            if search_url:
+                self.driver.get(search_url)
 
-                # Poll at a gentle interval.
-                time.sleep(2)
+        # Require explicit permission before waiting for manual login.
+        if not self.interactive_login:
+            raise TimeoutException(
+                "LinkedIn authentication is required; interactive login is disabled."
+            )
 
-            # Stop clearly if login did not complete.
-            raise TimeoutException("Timed out waiting for LinkedIn login.")
+        # Explain the visible login fallback to the user.
+        print("\nLinkedIn requires you to sign in.")
+        print("A visible Chrome window has been opened for login.")
+        print("Complete login; scraping will then resume.\n")
+
+        # Wait up to ten minutes for authentication to complete.
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            current_url = self.driver.current_url.lower()
+            if not any(marker in current_url for marker in auth_markers):
+                # Restore the original search after authentication completes.
+                if search_url and current_url.rstrip("/") != search_url.lower().rstrip("/"):
+                    self.driver.get(search_url)
+                return
+            time.sleep(2)
+
+        # Stop clearly if login did not complete.
+        raise TimeoutException("Timed out waiting for LinkedIn login.")
+
+    # Remove repeated lines while preserving first occurrences.
+    def _deduplicate_description(self, description):
+        # Split extracted text into individual lines.
+        paragraphs = re.split(r"\n+", description.strip())
+        seen = set()
+        unique = []
+        for paragraph in paragraphs:
+            # Normalise whitespace and case for duplicate comparison.
+            key = " ".join(paragraph.split()).casefold()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            unique.append(paragraph.strip())
+        return "\n".join(unique)
 
     # Read text from the first matching selector.
     def _text(self, parent, selectors):
@@ -660,6 +694,9 @@ class LinkedinScraper:
                         pass
             description = self._text(self.driver, description_selectors)
 
+        # Remove repeated text from nested or duplicated description elements.
+        description = self._deduplicate_description(description)
+
         # Retry company extraction after the detail pane has settled.
         if not company:
             company = self._text(self.driver, company_selectors)
@@ -712,7 +749,7 @@ class LinkedinScraper:
             self.driver.get(search_url)
 
             # Check authentication only if this search was redirected.
-            self._ensure_login()
+            self._ensure_login(search_url)
 
             # Wait for search results or a recognisable empty state.
             try:

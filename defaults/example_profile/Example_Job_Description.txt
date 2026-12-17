@@ -1,0 +1,78 @@
+BELL LABS LTD
+CAREERS | SCIENCE & APPLICATIONS
+
+FIELD APPLICATION SCIENTIST – X-RAY REFLECTOMETRY
+Holby City, United Kingdom | Full-time, permanent | Hybrid / customer-site based
+Salary: £42,000–£52,000 per annum, depending on experience
+Reference: BL-FA-026 | Posted: 17 December 2026 | Closing date: 23 January 2027
+
+ABOUT BELL LABS LTD
+
+Bell Labs Ltd is a fictional, privately held scientific-instrumentation company headquartered in Holby City. We design, integrate and support advanced X-ray metrology systems for research laboratories and industrial materials teams. Our work sits at the intersection of precision engineering, surface science and practical problem-solving: helping customers turn complex measurements into decisions they can trust.
+
+THE OPPORTUNITY
+
+We are looking for a curious, customer-minded Field Application Scientist to support our X-ray reflectometry (XRR) platform and related thin-film characterisation workflows. You will work closely with instrument engineers, product specialists and customers across the UK and Europe. This is a hands-on role for someone who enjoys explaining demanding science clearly, investigating unexpected data and helping laboratories get the best from sophisticated equipment.
+
+You will split your time between our Holby City applications laboratory, customer sites and remote support. The role includes planned travel, typically two to four days per month, with occasional longer trips.
+
+WHAT YOU'LL DO
+
+• Deliver instrument demonstrations, application evaluations and user training for X-ray reflectometers.
+• Help customers develop robust XRR measurement strategies for thin films, multilayers, coatings and interfaces.
+• Advise on experimental design, sample preparation, alignment, data quality and measurement limitations.
+• Interpret reflectivity curves and support fitting workflows to estimate thickness, density and interfacial or surface roughness.
+• Troubleshoot application-level issues, distinguish measurement artefacts from sample effects, and escalate hardware or software faults with clear evidence.
+• Produce concise application notes, training materials, customer reports and internal technical documentation.
+• Feed customer insights into product development, service and commercial teams.
+• Represent Bell Labs Ltd at technical meetings, workshops and selected conferences.
+• Maintain accurate records of customer interactions, instrument evaluations and follow-up actions.
+
+WHAT WE'RE LOOKING FOR
+
+Essential:
+• A BSc or higher degree in physics, materials science, chemistry, engineering or a closely related discipline.
+• Practical understanding of X-ray methods, with meaningful exposure to X-ray reflectometry or closely related thin-film characterisation.
+• Ability to explain experimental methods and technical results to audiences with different levels of expertise.
+• Confidence analysing scientific data and presenting conclusions with appropriate caveats.
+• Strong written communication, organisation and customer-service instincts.
+• Willingness to travel within the UK and Europe and to work independently at customer sites.
+• Full right to work in the UK and a valid driving licence, or a practical plan to meet customer-site travel requirements.
+
+Desirable:
+• PhD or equivalent research experience involving thin films, surfaces, interfaces or X-ray scattering.
+• Experience with XRR fitting packages, Python, MATLAB or comparable scientific-computing tools.
+• Familiarity with complementary methods such as X-ray diffraction, ellipsometry, AFM or XPS.
+• Experience delivering technical training, instrument demonstrations or customer-facing scientific support.
+• Knowledge of laboratory quality systems, risk assessments and safe working practices.
+
+THE PERSON
+
+You are scientifically rigorous without being precious about jargon. You enjoy the moment when a customer understands why a measurement behaved as it did. You are comfortable saying what the data can and cannot support, and you follow problems through rather than simply passing them on. You bring a collaborative approach, sound judgement and a genuine interest in helping people use complex instruments confidently.
+
+WHAT WE OFFER
+
+• Salary of £42,000–£52,000, reviewed annually.
+• 25 days' annual leave plus public holidays.
+• Company pension with employer contribution.
+• Private medical cover after probation.
+• Annual professional-development budget and paid technical training.
+• Flexible working arrangements when compatible with customer commitments.
+• Modern applications laboratory and access to current instrumentation.
+• Support for relevant professional memberships and conference attendance.
+
+LOCATION AND WORKING ARRANGEMENTS
+
+The role is based at Bell Labs Ltd's fictional applications centre in Holby City, with regular customer visits across the UK and occasional travel elsewhere in Europe. A typical week combines laboratory work, customer-facing activity and focused report writing. Reasonable adjustments can be discussed throughout the recruitment process.
+
+HOW TO APPLY
+
+Please submit a CV and a concise cover letter explaining your interest in X-ray reflectometry, your most relevant application experience and how you approach customer problem-solving. Applications should be sent to careers@bell-labs.example with the subject line “BL-FA-026 – Field Application Scientist”.
+
+Recruitment process: an initial video conversation, a technical discussion based on a short XRR case study, and a final interview with the applications and product teams. We aim to update all applicants within ten working days of each stage.
+
+EQUALITY, ACCESSIBILITY AND PRIVACY
+
+Bell Labs Ltd is a fictional organisation created for this sample advert. This advert is a fictional writing exercise; the vacancy, contact details, salary and benefits are not real. In a real recruitment process, we would welcome applications from people of all backgrounds and make reasonable adjustments where needed. Applicant information would be handled in accordance with applicable data-protection law.
+
+Bell Labs Ltd | Holby City | bell-labs.example
