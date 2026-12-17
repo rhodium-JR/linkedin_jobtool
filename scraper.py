@@ -200,7 +200,7 @@ def on_begin(data: EventBegin):
 # Detect the dominant language across meaningful description paragraphs.
 def detect_description_language(description):
     # Split the description into non-empty paragraphs.
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", description) if part.strip()]
+    paragraphs = [part.strip() for part in re.split(r"\n+", description) if part.strip()]
     # Fall back to the full text for unformatted descriptions.
     if len(paragraphs) < 2:
         paragraphs = [description.strip()]
@@ -216,8 +216,10 @@ def detect_description_language(description):
         except LangDetectException:
             continue
         weight = min(len(paragraph), 1200)
-        if len(paragraphs) >= 4 and index in (0, len(paragraphs) - 1):
-            weight *= 0.45
+        if len(paragraphs) >= 5 and index in (0, 1, len(paragraphs) - 1):
+            weight *= 0.25
+        elif len(paragraphs) >= 3 and index in (0, len(paragraphs) - 1):
+            weight *= 0.25
         weighted.append((language, weight))
     # Return no result when too little text was classifiable.
     total = sum(weight for _, weight in weighted)
