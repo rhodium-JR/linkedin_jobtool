@@ -272,6 +272,9 @@ class LinkedinScraper:
         while time.time() < deadline:
             current_url = self.driver.current_url.lower()
             if not any(marker in current_url for marker in auth_markers):
+                # Restore the original search after authentication completes.
+                if search_url and current_url.rstrip("/") != search_url.lower().rstrip("/"):
+                    self.driver.get(search_url)
                 return
             time.sleep(2)
 
