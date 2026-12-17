@@ -1,39 +1,87 @@
 # CODEX Handoff
 
-_Updated: 2026-12-17_
+_Reviewed: 2026-12-17_
 
-## Phase 1 status
+## Current state
 
-The Phase 1 shell and database foundation are implemented. The scope remains intentionally limited to configuration readiness, a basic job list, safe legacy import, and GUI backup/restore. Scraping, filtering, matching, generation, and Phase 2 task orchestration are not integrated.
+The checkout is `main` at `13e0e36` (`origin/main` at inspection); the working tree was clean before this documentation change. Phase 1 provides a PySide6 shell, readiness summary, canonical SQLite store, basic job table, staged legacy import, backup/restore, QThread execution for database/file operations, and 19 passing tests from the previous verified run. No original user database was read for this Phase 2 investigation. No application, schema, prompt, or personal-data changes were made.
 
-## Implemented
+## Backend execution map (verified source behavior)
 
-- `src/jobtool/data.py`: versioned canonical SQLite schema; strict application identity/version/table/column/integrity/FK validation; read-only legacy inspection; source schema/type/date/field reports; separate LinkedIn IDs, canonical URLs, and URL-derived IDs; explicit mismatch selection applied to stored job identity and aliases; collision table that preserves conflicting identifiers without merging or dropping them; conservative fingerprints; staged import, comparison reports, changed/removed source detection, explicit keep/replace, validated activation, backup and restore with active recovery copy.
-- Legacy schema was checked against declarations in `database.py`: shared scraped/screening columns in both `jobs` tables and seven matching columns on shortlist `jobs.db`. Screening is imported from `all_jobs.db` only; matching from `jobs.db` only. Distinct imported source observations are preserved even when result/status match; unchanged source rows are idempotently skipped by row ledger. Legacy declarations do not contain prompt/model identifiers, so these are left null rather than fabricated; `last_processed`/`matched_at`, source path, row ID, and source hash are retained.
-- `src/jobtool/ui.py`: dark PySide6 shell, workflow readiness, jobs list, import dry-run review, collision/conflict reporting, explicit activation acceptance, and background QThread operations. Closing during work prompts to wait; the active operation completes before shutdown, preventing thread destruction or concurrent DB replacement.
-- `tests/test_data.py` and `tests/test_ui_shutdown.py`: temporary DB and offscreen Qt tests for dry-run non-mutation, conflicts, idempotency, changed/removed records, master/shortlist reconciliation, both identifier mismatch choices, collisions/aliases, invalid schemas/fields, interrupted staging, invalid backup/candidate, restore recovery, activation recovery, distinct assessments, and close-while-worker-running behavior.
-- `.venv` is the only project Python environment; PySide6 and pytest are installed there. `README.md` and `CODEX_HANDOFF.md` describe use and status.
+| Workflow | Start, inputs and outputs | Data/storage | Progress, errors and integration status |
+|---|---|---|---|
+| Launcher/orchestration | `Find_jobs.py:main()` is an input-driven terminal menu. `run_script()` starts scripts with `subprocess.run([sys.executable, ...])`; `run_all()` runs scrape → filter → match sequentially and stops on a nonzero return. | Child scripts inherit project cwd/interpreter; no canonical DB abstraction passed in. | Terminal output and child return code only. Suitable as a temporary process boundary, but child operations still target the legacy databases, so directly launching it from the Phase 1 GUI would not integrate canonical data. Preserve this workflow. |
+| Scraping | `scraper.py` reads `SEARCH_LIST_MODULE.search_list()`; each entry supplies search name, country, URL. It configures one `LinkedinScraper`, runs each `Query` sequentially with limit 200, and persists callback `EventData`. `custom_linkedin_scraper.py:LinkedinScraper.run()` navigates, checks login, extracts cards/details, scrolls and paginates. | `scraper.py:on_data()` writes `Output/all_jobs.db`; description changes reset screening and remove the accepted row from `Output/jobs.db`. `database.py` helpers perform the cross-file updates. | `scraper.py` uses module globals for current search/country/page/counters/tracker. **Importing `scraper.py` executes the full scrape at module scope**: it initializes DBs, constructs a scraper, registers `atexit`, runs searches and writes statistics. It is not safe to import/call from Qt. The custom scraper class itself is synchronously callable and emits callbacks, but its Chrome driver must be single-owner. Login fallback can wait up to 600 seconds; sleeps and Selenium waits are blocking; no cancellation token exists. |
+| Basic/AI filtering | `Filter.py:main()` loads personal/example rules and prompts, fetches all master jobs, checks missing fields and deterministic filters, then calls AI for pending jobs. `analyse_job(job,prompt)` sends one job per sequential Responses API request and parses JSON. | Reads/writes master `jobs`; accepted jobs are copied to shortlist via `upsert_accepted_job`; rejected jobs are removed via helper. Writes summary to `LOG_FILE`. | Prints per-job state; catches screening/API exceptions per job and stores failure state. No callback/progress interface. `OpenAI()` is constructed at module import (so importing can fail before work begins if credentials are unavailable); client is module-global. The core filter functions are reusable, but `main()` couples querying, console output, API and legacy persistence. |
+| AI matching | `matching.py:main()` loads candidate evidence/prompt and reads accepted jobs not marked completed. `analyse_job()` calls Responses API sequentially; `save_match()` validates/records result. | Reads/writes shortlist `jobs` matching fields, and mirrors status/error to master `jobs`. Writes log summary. | Per-job prints, catches errors, writes status. Client is module-global and constructed at import. No timeout override, progress callback, cancellation, or canonical DB adapter. Functions are directly callable only with module import side effects and old DB semantics addressed. |
+| Application generation | `application_pipeline.py:main()` selects full, quick, or finalise mode. `build_application(client, quick)` reads profile files and prompt stages P01–P10, asks for job file/output directory/instructions, then calls OpenAI sequentially and writes intermediate JSON/LaTeX artifacts. Full mode preserves style/feedback analysis and critique/revision; quick mode skips those stages. `finalise_letter()` applies comments to annotated LaTeX. | No database interaction. Reads `My_Profile/` and `examples/application_pipeline/`; writes generated files under a selected folder below `Applications/`. | Prints stage start/save messages, but no structured progress or cancellation. OpenAI generation client uses a 900-second timeout in `main()`. `build_application` accepts a client but still opens Tkinter dialogs internally; `finalise_letter` does too. Extract I/O parameters and progress reporting before GUI invocation. |
+| Database | `database.py:initialise_databases()` creates `all_jobs.db` and `jobs.db`, each with `jobs`; latter adds seven matching columns. Helpers copy accepted records, delete them, and refresh seen metadata. | Legacy fields are described below. Connections are fresh, but `with connect_database(...)` uses sqlite's transaction context, which commits/rolls back but does not itself close the connection; explicit close/context wrapper is needed during refactor. | `maintenance/refresh_databases.py` can back up then recreate/delete files after terminal confirmation. Do not expose this destructive workflow as routine GUI operation. |
+| Configuration/setup/progress | `config.py` loads project `.env`, resolves project-relative folders, selects local settings or examples, dynamically loads search/filter Python modules, and picks model names. `setup_local.py` creates folders/copies missing profile/config examples without overwriting destinations. `progress_tracker.py` prints terminal progress and writes shared `Output/progress_history.json`. | Settings, profile, logs, databases, browser profile and generated documents currently sit in project folders (some paths can be overridden only for LinkedIn profile). | Search/filter config modules execute at load. Progress history read/modify/write is not synchronized and could race if multiple processes run. User-specific config and generated data must remain protected. |
 
-## Safety boundaries
+## Database integration findings
 
-No original user DB files were opened, imported, copied, overwritten, or modified during this review. Tests used generated temporary databases. Import reads selected source files read-only, writes a separate staging DB, validates it, presents a detailed report, and activates only after explicit user acceptance. Previous active canonical DB is retained in backup. Removed source rows are marked in the ledger and never delete canonical jobs. Changed source rows require explicit keep/replace. Reposts and fingerprint-only matches are not auto-merged.
+The source schema was verified from `database.py` declarations, not from user DB files. Both old `jobs` schemas share scraped fields (`link`, `title`, company/location/country/date, LinkedIn identifiers, company link, insights, description/language, seen timestamps/hash) and screening fields (rejection data, AI analysis fields, processing status/error, prompted). `jobs.db` adds `match_score`, `match_level`, strengths/gaps/reason/status and `matched_at`.
 
-Restore requires the application identity marker, supported schema version, required tables and columns, SQLite integrity, and foreign-key validation. It preserves the current active DB before replacement.
+Phase 1 canonical storage is in `src/jobtool/data.py`. It has `jobs`, `job_identifiers`, `job_versions`, `screening_runs`, `matching_runs`, `applications`, `application_documents`, `application_events`, migration/conflict ledgers, schema metadata. `jobs` currently carries only a subset of source fields and a few screening summary values. It lacks dedicated columns for `company_link`, `insights`, `LangDet`, complete filter/AI output (`ai_phd_requirement`, subject/seniority/experience/working-language/bin reason/AI reason), processing error/last processed, and some prompt/model/source metadata. Source snapshots in `job_versions.snapshot_json` preserve imported legacy rows, but they are not a substitute for indexed/current service fields.
 
-## Verification
+The old scripts cannot safely point `config.ALL_JOBS_DB`/`JOBS_DB` at the canonical file: table names overlap but columns and semantics differ, old code assumes one screening row and latest matching fields in the jobs table, and it synchronizes status between two files. Introduce canonical repositories/adapters and map outputs into append-only assessment runs; do not make a path substitution. The Phase 1 schema may need a reviewed, versioned extension for missing current fields before filtering/matching integration. Application generation is independent of databases and can be adapted with explicit parameters first.
 
-- `.venv\Scripts\python.exe -m pytest`: **19 passed**.
-- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed.
-- PySide6 offscreen shell smoke check: window created, readiness rendered, and six-column job list initialized.
-- No live LinkedIn/OpenAI activity. No Phase 2 work started.
+## Recommended service and task boundary
 
-## Known limitations and next work
+Suggested incremental layout (keep the existing scripts during transition):
 
-- Migration reconciliation has only been exercised against synthetic copies shaped from declared schemas. Before any real import, obtain user-approved copies of representative databases and review dry-run reports, especially duplicate IDs, URL changes, mixed timestamps, and conflicted assessment states.
-- Source deletion is reported and ledger-marked; canonical records remain preserved. A full source provenance UI is future work.
-- The shell uses background QThreads for lengthy file/database operations; cancellation is intentionally not offered for atomic import/backup/restore. Closing waits for the operation.
-- Add CI after reviewing available project hosting settings. Keep tests offline with fixtures and temporary databases.
+```text
+src/jobtool/
+  services/
+    contracts.py       # TaskContext, ProgressEvent, result/error types
+    jobs.py            # canonical JobRepository adapter
+    scraping.py        # orchestration/search configuration and writer
+    filtering.py       # basic rules + AI service
+    matching.py        # AI assessment service
+    applications.py    # UI-independent pipeline inputs/output/progress
+    tasks.py           # single-operation coordinator and task state
+  integrations/
+    linkedin.py        # owned Selenium session and callbacks
+    openai_provider.py # injected client, timeouts, response validation
+```
+
+Service methods should accept explicit configuration/repository/client and `TaskContext`, return typed summaries, and raise domain-level errors. `TaskContext` should expose `report_progress(stage,current,total,message)`, `is_cancel_requested()`, and a safe cancellation check; backend code must not import PySide6/Tkinter. Use thin Qt adapters to translate progress/result/error to signals. Do not duplicate prompt contents.
+
+## Background execution and concurrency policy
+
+- Start with a single active long-running workflow. Disable conflicting start/import/restore actions while it owns the DB or browser; sequential scrape → filter → match is the first supported batch.
+- **Scrape:** after extracting a callable child entry point, prefer `QProcess` initially to isolate Selenium/Chrome crashes and preserve UI responsiveness. Use structured JSON Lines progress/result messages on stdout and diagnostics on stderr. The child owns one Chrome driver and one search run; do not run two jobs against the same LinkedIn profile. Login fallback must be surfaced as a visible waiting state, not hidden behind a blocked console. Cancellation should request graceful driver shutdown then terminate/kill only after a bounded grace period. Test cleanup with mocked driver; no live LinkedIn tests.
+- **Filter/matching:** after service extraction, use one worker thread/process at a time; requests remain serial to avoid API bursts and conflicting status writes. Set explicit request timeout/retry behavior, validate structured results, persist each result promptly, and report per-job errors without losing completed work. Do not share SQLite connections across threads; repositories create/close connections per operation.
+- **Application generation:** after dialog inputs are collected in Qt, run the sequential prompt pipeline in a worker (QThread initially; QProcess if native-library crash isolation or forced cancellation is needed). Report current prompt stage; do not promise safe cancellation during an in-flight API call or file write. Preserve partial artifacts and report completion/failure stage.
+- **Database/backup/restore:** keep operations serialized. Existing Phase 1 QThread pattern is appropriate for potentially long copies/imports, with close waiting for completion. Never replace/restore while another operation holds the canonical DB.
+- Shared `progress_history.json`, global OpenAI clients and module-level scraper state are further reasons not to run current scripts concurrently. Add operation lock/coordinator before enabling multiple jobs.
+
+## Phase 2 integration roadmap
+
+1. **Service contract and canonical job repository adapter (first implementation task).** Add backend-only progress/cancellation/result types and a small repository protocol backed by Phase 1 canonical SQLite. Add tests using temporary DBs. This establishes the seam before legacy modules are changed. No UI or network integration yet.
+2. **Task coordinator and worker adapter.** Add one-active-task state, structured progress/result/error, shutdown behavior, and a mock task end-to-end in PySide6. Define JSONL contract for future scrape child process. Acceptance: UI stays responsive, receives ordered messages/errors, refuses conflicting tasks, and shutdown waits safely.
+3. **Scraper extraction and integration.** Move `scraper.py` top-level run into `main()`/callable orchestration with explicit search list, canonical writer, callbacks/context, and browser lifecycle. Keep `custom_linkedin_scraper.py` extraction logic initially. Run mock event fixtures and QProcess protocol tests; live scraping remains opt-in. Show results in canonical jobs table.
+4. **Filtering service.** Extract rule and AI orchestration from `Filter.py`; inject OpenAI client/config/prompts/repository; remove console-only control flow from service but retain CLI wrapper. Add canonical screening history/current summary mapping, mock API tests, status/error tests. Acceptance: a clicked/queued screening job creates reproducible run records without old DB synchronization.
+5. **Matching service.** Extract `matching.py` orchestration; inject client/profile/prompt/repository and retain CLI entry point. Store every successful/failed run with input job version and available model/prompt provenance. Test invalid JSON/scores, timeout and retry behavior with fake client.
+6. **Job database experience.** Replace the Phase 1 basic table with details/search/filter/sort and screening/matching history from canonical repositories; add archive/notes actions only where implemented and tested. Acceptance based on fixture DB and responsive queries.
+7. **Application generation integration.** Separate `build_application` into UI-independent inputs and stage runner; replace Tkinter with PySide6 dialogs in UI, preserve quick/full/finalise. Register each document version and event only after successful file creation. Test file outputs with a fake OpenAI client; never mark generated as submitted.
+8. **Application tracking and analytics.** Build on applications/events/documents schema; manual applications, lifecycle actions, and correctly denominated analytics. Test history survives job edits/archive and small denominators are shown honestly.
+
+Each stage retains the terminal workflow until parity and acceptance. No phase should execute live LinkedIn/API operations in ordinary tests. Before stages 3–5 write canonical data, review missing-field/schema evolution against the data model and add a non-destructive schema migration rather than reusing legacy SQL.
+
+## Risks/open findings
+
+- Importing `scraper.py` is an immediate side-effect risk; it must not be used as a library until guarded/refactored.
+- Selenium is synchronous, selector-sensitive, and can wait ten minutes for login. Single-profile ownership is mandatory; cancellation is only cooperative between blocking calls.
+- OpenAI client construction at import makes readiness/GUI imports credential-sensitive; lazy injection is needed. Filter/matching calls do not set explicit timeouts in their current code; application generation uses 900 seconds.
+- Legacy DBs are non-atomic and canonical schema is not yet a full field mapping. Two simultaneous apps/processes can contend on SQLite and progress history.
+- `maintenance/refresh_databases.py` deletes/recreates DB files after backup; do not surface this as a normal task.
+- These findings are source inspection only. No live browser/API runs, no original DB reads, and no Phase 2 code changes were performed.
+
+## Verification/status from this investigation
+
+The repository root was clean and on `main` at the start. Source behavior above was traced statically in the current checkout. No tests or compilation were run for this documentation-only task. No user databases, private prompts/materials, or browser profile were accessed.
 
 ## Privacy
 
-Canonical DB/settings/logs/backups belong under per-user app data. Candidate documents/prompts and generated files remain user-selected; browser data and credentials remain separate/protected. Never commit secrets, candidate data, generated applications, or runtime DBs. The John Smith profile is fictional example material only.
+Keep candidate documents, prompts, generated applications, credentials, local settings, browser profile, databases and logs local and ignored by Git. OpenAI requests may send selected candidate/job content externally only when the user requests that AI operation. The John Smith profile is fictional example material only.
