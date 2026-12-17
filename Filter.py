@@ -2,6 +2,8 @@
 import json
 import sqlite3
 import time
+import re
+import unicodedata
 from datetime import datetime
 from openai import OpenAI
 from config import (ALL_JOBS_DB, FILTER_MODEL, FILTER_PROMPT, LOG_FILE, FILTERS_MODULE,
@@ -26,56 +28,38 @@ def load_prompt():
         "{preferences}", preferences or "No candidate preferences supplied."
     )
 
+def normalise_filter_text(value):
+    # Apply Unicode compatibility normalisation and case folding.
+    value = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    # Treat punctuation and repeated whitespace consistently.
+    value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
+    return " ".join(value.split())
+
+
 def check_basic_filters(job):
-
-    # Get the job title.
-    title = (job['title'] or '').strip()
-
-    # Get the job description.
-    description = (job['description'] or '').strip()
-
-    # Get the job location.
-    location = (job['location'] or '').strip()
-
-    # Get the company name.
-    company = (job['company'] or '').strip()
-
-    # Check the title filters.
+    # Normalise each searchable job field once.
+    fields = {
+        "title": normalise_filter_text(job["title"]),
+        "description": normalise_filter_text(job["description"]),
+        "location": normalise_filter_text(job["location"]),
+        "company": normalise_filter_text(job["company"]),
+    }
+    # Check title filters using normalised phrase matching.
     for text, reason in TITLE_FILTERS:
-
-        # Check whether the filter string appears in the title.
-        if text.lower() in title.lower():
-
-            # Return the rejection reason.
+        if normalise_filter_text(text) in fields["title"]:
             return reason
-
-    # Check the description filters.
+    # Check description filters using normalised phrase matching.
     for text, reason in DESCRIPTION_FILTERS:
-
-        # Check whether the filter string appears in the description.
-        if text.lower() in description.lower():
-
-            # Return the rejection reason.
+        if normalise_filter_text(text) in fields["description"]:
             return reason
-
-    # Check the location filters.
+    # Check location filters using normalised phrase matching.
     for text, reason in LOCATION_FILTERS:
-
-        # Check whether the filter string appears in the location.
-        if text.lower() in location.lower():
-
-            # Return the rejection reason.
+        if normalise_filter_text(text) in fields["location"]:
             return reason
-
-    # Check the company filters.
+    # Check company filters using normalised phrase matching.
     for text, reason in COMPANY_FILTERS:
-
-        # Check whether the filter string appears in the company.
-        if text.lower() in company.lower():
-
-            # Return the rejection reason.
+        if normalise_filter_text(text) in fields["company"]:
             return reason
-
     # Return no reason when the job passes.
     return None
 
@@ -121,21 +105,20 @@ def update_master(linkedin_id, values):
             parameters,
         )
 
-# Process every job that has not completed screening.
+# Recheck basic filters for all jobs without repeating completed AI screening.
 def main():
     initialise_databases()
     prompt = load_prompt()
     with connect_database(ALL_JOBS_DB) as connection:
         jobs = connection.execute(
             """SELECT * FROM jobs
-               WHERE processing_status IN ('SCRAPED', 'FAILED_BASIC', 'FAILED_AI')
                ORDER BY first_seen"""
         ).fetchall()
 
-    print(f"Jobs awaiting filtering: {len(jobs)}")
+    print(f"Jobs checked against current basic filters: {len(jobs)}")
     tracker = ProgressTracker("Filtering", len(jobs), "job")
     counts = {"basic_rejected": 0, "ai_kept": 0, "ai_rejected": 0,
-              "skipped": 0, "errors": 0}
+              "skipped": 0, "errors": 0, "already_screened": 0}
 
     for number, job in enumerate(jobs, start=1):
         started = time.perf_counter()
@@ -183,6 +166,16 @@ def main():
             remove_accepted_job(linkedin_id)
             counts["basic_rejected"] += 1
             print(f"    BASIC REJECT: {basic_reason}")
+            continue
+
+        # Avoid repeating AI screening for previously completed jobs.
+        current_status = job_data.get("processing_status")
+        pending_statuses = {
+            "SCRAPED", "FAILED_BASIC", "FAILED_AI", "REJECTED_BASIC",
+            "BASIC_FILTERED",
+        }
+        if current_status not in pending_statuses:
+            counts["already_screened"] += 1
             continue
 
         # Record that basic filtering has passed.
