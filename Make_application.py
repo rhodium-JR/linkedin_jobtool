@@ -18,21 +18,13 @@ from config import (
     COVER_LETTER_PROMPT,
     APPLICATIONS_DIR,
     APPLICATION_MATERIALS_DIR,
-    EXAMPLES_DIR,
+    MASTER_CV_FILE,
+    COVER_LETTER_TEMPLATE_FILE,
+    COVER_LETTER_EXAMPLES_FILE,
 )
 
-# Store reusable CV and letter resources in this fixed folder.
-
-EXAMPLE_MATERIALS_DIR = EXAMPLES_DIR / "application_materials"
-MASTER_CV_FILE = APPLICATION_MATERIALS_DIR / "Master_CV.tex"
-if not MASTER_CV_FILE.exists():
-    MASTER_CV_FILE = EXAMPLE_MATERIALS_DIR / "dummy_cv.tex"
-COVER_LETTER_TEMPLATE_FILE = APPLICATION_MATERIALS_DIR / "Cover_Letter_Template.tex"
-if not COVER_LETTER_TEMPLATE_FILE.exists():
-    COVER_LETTER_TEMPLATE_FILE = EXAMPLE_MATERIALS_DIR / "dummy_cover_letter.tex"
-COVER_LETTER_EXAMPLES_FILE = APPLICATION_MATERIALS_DIR / "Cover_Letter_Examples.txt"
-if not COVER_LETTER_EXAMPLES_FILE.exists():
-    COVER_LETTER_EXAMPLES_FILE = EXAMPLE_MATERIALS_DIR / "Cover_Letter_Examples.txt"
+# Read application resources only from the user's working profile.
+# setup_local.py restores missing starter files from protected defaults.
 
 # Create one API client for the document-generation session.
 MODEL = APPLICATION_MODEL
