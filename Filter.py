@@ -1,4 +1,8 @@
-"""Apply basic and AI filtering to jobs in all_jobs.db."""
+"""Apply basic and AI filtering to jobs.
+
+This version keeps the existing repository interface and database workflow.
+Only phrase matching is tightened to avoid accidental substring matches.
+"""
 import json
 import sqlite3
 import time
@@ -28,76 +32,48 @@ def load_prompt():
         "{preferences}", preferences or "No candidate preferences supplied."
     )
 
+# Normalise Unicode, punctuation and whitespace for reliable matching.
 def normalise_filter_text(value):
-    # Apply Unicode compatibility normalisation and case folding.
     value = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    # Treat punctuation and repeated whitespace consistently.
     value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
     return " ".join(value.split())
 
+# Match a whole word or phrase, avoiding accidental partial matches.
+def matches_filter_phrase(field_text, phrase):
+    needle = normalise_filter_text(phrase)
+    if not needle:
+        return False
+    pattern = rf"(?<!\w){re.escape(needle)}(?!\w)"
+    return re.search(pattern, field_text, flags=re.UNICODE) is not None
 
+# Check each job field against its corresponding exclusion list.
 def check_basic_filters(job):
-    # Normalise each searchable job field once.
     fields = {
         "title": normalise_filter_text(job["title"]),
         "description": normalise_filter_text(job["description"]),
         "location": normalise_filter_text(job["location"]),
         "company": normalise_filter_text(job["company"]),
     }
-    # Check title filters using normalised phrase matching.
     for text, reason in TITLE_FILTERS:
-        needle = normalise_filter_text(text)
-        if needle and needle in fields["title"]:
+        if matches_filter_phrase(fields["title"], text):
             return reason
-    # Check description filters using normalised phrase matching.
     for text, reason in DESCRIPTION_FILTERS:
-        needle = normalise_filter_text(text)
-        if needle and needle in fields["description"]:
+        if matches_filter_phrase(fields["description"], text):
             return reason
-    # Check location filters using normalised phrase matching.
     for text, reason in LOCATION_FILTERS:
-        needle = normalise_filter_text(text)
-        if needle and needle in fields["location"]:
+        if matches_filter_phrase(fields["location"], text):
             return reason
-    # Check company filters using normalised phrase matching.
     for text, reason in COMPANY_FILTERS:
-        needle = normalise_filter_text(text)
-        if needle and needle in fields["company"]:
+        if matches_filter_phrase(fields["company"], text):
             return reason
-    # Return no reason when the job passes.
     return None
 
-
-# Save a job and its AI analysis to a database.
-
+# Send one job to the AI filter and parse its JSON response.
 def analyse_job(job, prompt):
-
-    # Insert the job title into the prompt.
-    job_prompt = prompt.replace(
-        '{title}',
-        job['title'] or ''
-    )
-
-    # Insert the job description into the prompt.
-    job_prompt = job_prompt.replace(
-        '{description}',
-        job['description'] or ''
-    )
-
-    # Send the job to the OpenAI API.
-    response = client.responses.create(
-        model=FILTER_MODEL,
-        input=job_prompt
-    )
-
-    # Extract the model's text response.
-    response_text = response.output_text.strip()
-
-    # Parse the response as JSON.
-    return json.loads(response_text)
-
-
-# Update the Prompted status in the source database.
+    job_prompt = prompt.replace("{title}", job["title"] or "")
+    job_prompt = job_prompt.replace("{description}", job["description"] or "")
+    response = client.responses.create(model=FILTER_MODEL, input=job_prompt)
+    return json.loads(response.output_text.strip())
 
 # Update the master record after each filtering outcome.
 def update_master(linkedin_id, values):
@@ -109,15 +85,12 @@ def update_master(linkedin_id, values):
             parameters,
         )
 
-# Recheck basic filters for all jobs without repeating completed AI screening.
+# Recheck basic filters without repeating completed AI screening.
 def main():
     initialise_databases()
     prompt = load_prompt()
     with connect_database(ALL_JOBS_DB) as connection:
-        jobs = connection.execute(
-            """SELECT * FROM jobs
-               ORDER BY first_seen"""
-        ).fetchall()
+        jobs = connection.execute("SELECT * FROM jobs ORDER BY first_seen").fetchall()
 
     print(f"Jobs checked against current basic filters: {len(jobs)}")
     tracker = ProgressTracker("Filtering", len(jobs), "job")
@@ -144,8 +117,6 @@ def main():
             if not description:
                 missing.append("description")
             missing_text = " and ".join(missing)
-
-            # Mark incomplete records until a later scrape supplies the data.
             update_master(linkedin_id, {
                 "processing_status": "SKIPPED_MISSING_DATA",
                 "processing_error": f"Missing {missing_text}",
@@ -154,7 +125,7 @@ def main():
             print(f"    SKIPPED: Missing {missing_text}")
             continue
 
-        # Apply inexpensive user-defined filters first.
+        # Apply inexpensive deterministic filters before any AI call.
         basic_reason = check_basic_filters(job)
         if basic_reason:
             update_master(linkedin_id, {
@@ -172,7 +143,6 @@ def main():
             print(f"    BASIC REJECT: {basic_reason}")
             continue
 
-        # Avoid repeating AI screening for previously completed jobs.
         current_status = job_data.get("processing_status")
         pending_statuses = {
             "SCRAPED", "FAILED_BASIC", "FAILED_AI", "REJECTED_BASIC",
@@ -182,7 +152,6 @@ def main():
             counts["already_screened"] += 1
             continue
 
-        # Record that basic filtering has passed.
         update_master(linkedin_id, {
             "processing_status": "BASIC_FILTERED",
             "rejected": "N",
@@ -191,7 +160,6 @@ def main():
             "filter_reason": None,
         })
 
-        # Request and validate the AI screening result.
         try:
             analysis = analyse_job(job, prompt)
             decision = analysis.get("decision")
@@ -207,7 +175,6 @@ def main():
             print(f"    AI ERROR: {error}")
             continue
 
-        # Save AI analysis and the final decision in the master database.
         now = datetime.now().isoformat(timespec="seconds")
         fields = {
             "ai_summary": analysis.get("summary"),
@@ -251,7 +218,6 @@ def main():
 
         print(f"    Time: {time.perf_counter() - started:.2f} s")
 
-    # Print and append a concise processing summary.
     tracker.finish()
     summary = (
         "\nFILTER SUMMARY\n"
