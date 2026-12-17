@@ -281,10 +281,10 @@ class LinkedinScraper:
         # Stop clearly if login did not complete.
         raise TimeoutException("Timed out waiting for LinkedIn login.")
 
-    # Remove repeated paragraphs while preserving first occurrences.
+    # Remove repeated lines while preserving first occurrences.
     def _deduplicate_description(self, description):
-        # Split lines while retaining their original text.
-        paragraphs = re.split(r"\n\s*\n", description.strip())
+        # Split extracted text into individual lines.
+        paragraphs = re.split(r"\n+", description.strip())
         seen = set()
         unique = []
         for paragraph in paragraphs:
@@ -294,7 +294,7 @@ class LinkedinScraper:
                 continue
             seen.add(key)
             unique.append(paragraph.strip())
-        return "\n\n".join(unique)
+        return "\n".join(unique)
 
     # Read text from the first matching selector.
     def _text(self, parent, selectors):
