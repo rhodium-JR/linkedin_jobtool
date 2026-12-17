@@ -1,19 +1,19 @@
 YOUR PERSONAL APPLICATION PROFILE
 
-Replace the John Smith example files with your own information.
-John Smith is fictional; these files are examples only.
+This folder contains public John Smith example files ending in .example.
+They are demonstrations and are not your personal documents.
 
-Master_CV.tex
-  Your factual master CV in LaTeX.
+Run python setup_local.py to create the working files:
+  Master_CV.tex
+  Transferable_Skills_Evidence_Bank.txt
+  Cover_Letter_Template.tex
+  Previous_Cover_Letters/Example_Letters.txt
 
-Transferable_Skills_Evidence_Bank.txt
-  Your skills and concrete evidence examples.
+Replace those working files with your own material. They are ignored
+by Git so your personal documents are not accidentally committed.
 
-Cover_Letter_Template.tex
-  Your LaTeX cover-letter layout.
+Previous cover letters are optional. If you have none, leave the
+Previous_Cover_Letters folder empty or keep the demonstration example
+until you have your own letters. The tool should handle no examples.
 
-Previous_Cover_Letters/
-  Optional examples of your own previous letters.
-
-Previous cover letters are optional. The tool must not treat the
-fictional example profile as your real experience.
+John Smith is fictional. Never use his credentials as your own.
