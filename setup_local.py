@@ -57,7 +57,6 @@ def initialise_profile():
         "Master_CV.tex",
         "Transferable_Skills_Evidence_Bank.txt",
         "Cover_Letter_Template.tex",
-        "Previous_Cover_Letters/Example_Letters.txt",
     ]
     restored = []
     for relative in profile_files:
