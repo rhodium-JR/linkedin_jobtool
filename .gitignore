@@ -3,21 +3,20 @@
 .env.*
 !.env.example
 
-Personal files and configuration
+# User-maintained local settings
 searches/*
 !searches/README.md
 filters/*
 !filters/README.md
 prompts/*
 !prompts/README.md
-application_materials/*
-!application_materials/README.md
+My_Profile/Personal_*
 Applications/
 Output/
 Debugging/
 linkedin_profile/
 user_data/
-
+application_materials/
 
 # Generated/runtime files
 *.db
