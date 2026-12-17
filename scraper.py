@@ -495,8 +495,8 @@ def on_data(data: EventData):
     print(f"[SAVED] {data.title} | {data.company or 'Unknown company'} | {linkedin_id} | {status}")
 
 
-# Handle each scraped job.
-def on_data(data: EventData):
+# Handle scraper errors.
+def on_error(error):
 
     # Print the scraper error.
     print(f'[SCRAPER ERROR] {error}')
