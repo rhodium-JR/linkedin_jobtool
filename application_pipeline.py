@@ -199,11 +199,13 @@ def build_application(client: OpenAI) -> Path:
                  "\n\nAPPLICATION_STRATEGY:\n" + json.dumps(p03_data, ensure_ascii=False) +
                  "\n\nCANDIDATE_WRITING_STYLE_PROFILE:\n" + json.dumps(p05_data, ensure_ascii=False) +
                  "\n\nCANDIDATE_FEEDBACK_PROFILE:\n" + json.dumps(p06_data, ensure_ascii=False) +
+                 "\n\nORIGINAL_CV_LATEX:\n" + profile["cv"] +
+                 "\n\nTAILORED_CV_LATEX:\n" + cv +
                  "\n\nDRAFT_COVER_LETTER_LATEX:\n" + initial_letter +
                  "\n\nORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"])
-    p08 = request(client, prompt("P08_Independent_Application_Critic.txt") + "\n\n" + p08_input, "P08 independent critique")
+    p08 = request(client, prompt("P08_Independent_Application_Critic.txt") + "\n\n" + p08_input, "P08 independent CV and cover-letter critique")
     p08_data = json_result(p08, "P08")
-    save(folder, "Cover_Letter_Critique.json", json.dumps(p08_data, ensure_ascii=False, indent=2))
+    save(folder, "Application_Critique.json", json.dumps(p08_data, ensure_ascii=False, indent=2))
 
     # P09 implements critique and current feedback into a review draft.
     p09_input = ("ORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"] +
