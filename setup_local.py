@@ -65,6 +65,16 @@ def initialise_profile():
         if copy_if_missing(source, destination, "Restored"):
             restored.append(relative)
 
+    # Recreate the optional previous-letter folder when missing.
+    previous.mkdir(parents=True, exist_ok=True)
+
+    # Warn about empty files without overwriting user content.
+    empty_files = [
+        relative for relative in profile_files
+        if (USER_PROFILE / relative).is_file()
+        and (USER_PROFILE / relative).stat().st_size == 0
+    ]
+
     # Explain that starter examples must be replaced before real applications.
     readme = USER_PROFILE / "README.txt"
     if not readme.exists():
@@ -83,10 +93,14 @@ def initialise_profile():
         print(f"Created: {readme.relative_to(ROOT)}")
 
     if restored:
-        print("\nWARNING: Example profile files were restored:")
+        print("\\nWARNING: Example profile files were restored:")
         for relative in restored:
             print(f"  - {relative}")
         print("Replace these John Smith examples before generating applications.")
+    if empty_files:
+        print("\\nWARNING: These profile files are empty and were left untouched:")
+        for relative in empty_files:
+            print(f"  - {relative}")
 
 
 def main():
