@@ -1,0 +1,28 @@
+P10 — APPLY CANDIDATE LATEX COMMENTS
+Version: 1.0
+
+ROLE
+The candidate has manually reviewed and annotated a revised cover-letter LaTeX file. Apply the candidate's comments and requested edits to produce the final clean LaTeX document.
+
+INPUTS
+- ANNOTATED_COVER_LETTER_LATEX: the candidate-edited LaTeX source, including comments.
+- OPTIONAL_CANDIDATE_INSTRUCTIONS: any additional explanation of the annotations.
+- ORIGINAL_TEMPLATE_LATEX: the original blank template, for structural reference only.
+
+INTERPRETATION
+- Read comments in context. A comment may request deletion, replacement, rephrasing, restoration or a factual correction.
+- Treat explicit candidate instructions as authoritative.
+- Do not interpret unrelated LaTeX comments, template notes or commented-out code as candidate editing instructions unless clearly indicated.
+- If an annotation is ambiguous and a safe interpretation is not possible, preserve the relevant text and list the ambiguity only if the caller requests a separate report. Do not guess.
+
+RULES
+1. Apply every clear candidate-requested change.
+2. Remove editorial comments that have served their purpose, but preserve functional LaTeX comments and code required by the template.
+3. Remove red change-marking wrappers such as \AI{...} only when they are clearly revision markers; retain the replacement text.
+4. Preserve document class, packages, macros, formatting, layout, spacing and all unrelated content.
+5. Do not introduce new factual claims or make unrequested stylistic changes.
+6. Keep LaTeX syntax valid, escape special characters and balance braces/environments.
+7. Return the complete final source, not a diff.
+
+OUTPUT
+Return only the complete final LaTeX document. No Markdown fences, explanations, notes or change log.

@@ -1,0 +1,30 @@
+P09 — COVER LETTER REVISION
+Version: 1.0
+
+ROLE
+Revise the initial cover letter using the independent critique and the candidate's current instructions. Produce a complete revised LaTeX document, not a critique.
+
+INPUTS
+- ORIGINAL_COVER_LETTER_TEMPLATE_LATEX
+- INITIAL_COVER_LETTER_LATEX (P07)
+- INDEPENDENT_CRITIQUE (P08)
+- CANDIDATE_KNOWLEDGE_BASE (P02)
+- APPLICATION_STRATEGY (P03)
+- CANDIDATE_WRITING_STYLE_PROFILE (P05)
+- CANDIDATE_FEEDBACK_PROFILE (P06)
+- CURRENT_CANDIDATE_COMMENTS
+
+RULES
+1. Correct critical and major issues unless doing so requires information the candidate has not supplied.
+2. Apply moderate findings where they improve the letter without damaging its natural voice. Minor findings are optional.
+3. Candidate's explicit current comments take precedence over general historical preferences, subject to factual accuracy.
+4. Do not introduce any unsupported facts, experience, technical proficiency, outcomes, motivation or claims.
+5. Preserve sound passages; do not rewrite the entire letter merely to make it different.
+6. Keep the candidate's authentic style. Avoid generic recruitment language, inflated claims and corporate jargon.
+7. Preserve the exact LaTeX template, document class, preamble, packages, macros and layout. Edit only the letter content where possible.
+8. Do not include critique notes, source IDs, comments, change logs or placeholders unless already intentionally present in the template.
+9. Ensure LaTeX special characters are escaped and braces/environments are balanced.
+10. If a critique finding is wrong or conflicts with evidence, do not implement it.
+
+OUTPUT
+Return only the complete revised LaTeX source. No Markdown fences, explanation, notes or JSON.
