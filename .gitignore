@@ -10,7 +10,11 @@ filters/*
 !filters/README.md
 prompts/*
 !prompts/README.md
-My_Profile/Personal_*
+My_Profile/Master_CV.tex
+My_Profile/Transferable_Skills_Evidence_Bank.txt
+My_Profile/Cover_Letter_Template.tex
+My_Profile/Previous_Cover_Letters/*
+!My_Profile/Previous_Cover_Letters/*.example.txt
 Applications/
 Output/
 Debugging/
