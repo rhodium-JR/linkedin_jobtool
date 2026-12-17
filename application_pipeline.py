@@ -107,7 +107,7 @@ def latex_result(raw: str, label: str) -> str:
     return text
 
 
-def build_application(client: OpenAI) -> Path:
+def build_application(client: OpenAI, quick: bool = False) -> Path:
     previous_letters = []
     letters_dir = MY_PROFILE_DIR / "Previous_Cover_Letters"
     if letters_dir.is_dir():
@@ -143,21 +143,24 @@ def build_application(client: OpenAI) -> Path:
     p02_data = json_result(p02, "P02")
     save(folder, "P02_Candidate_Knowledge_Base.json", json.dumps(p02_data, ensure_ascii=False, indent=2))
 
-    # P05 learns writing style only from actual historical letters.
-    if profile["letters"]:
+    # Full mode analyses writing style and historical feedback.
+    if not quick and profile["letters"]:
         p05 = request(client, prompt("P05.txt") + "\n\nHISTORICAL COVER LETTERS:\n" + profile["letters"], "P05 writing style")
         p05_data = json_result(p05, "P05")
     else:
         p05_data = {"metadata": {"profile_version": "1.0", "letters_analysed": [], "number_of_letters_analysed": 0},
-                    "writing_profile": {"overall_style": {"tone": "Natural, straightforward professional English; use the candidate feedback profile as primary guidance."}, "patterns_to_preserve": []}}
-    save(folder, "P05_Writing_Style_Profile.json", json.dumps(p05_data, ensure_ascii=False, indent=2))
+                    "writing_profile": {"overall_style": {"tone": "Natural, straightforward professional English; use candidate-provided instructions as guidance."}, "patterns_to_preserve": []}}
+    if not quick:
+        save(folder, "P05_Writing_Style_Profile.json", json.dumps(p05_data, ensure_ascii=False, indent=2))
 
-    # P06 turns explicit feedback into reusable preferences.
-    p06_input = profile["feedback"] or "No candidate feedback notes supplied."
-    p06 = request(client, prompt("P06_Feedback_Profile_Analyst.txt") + "\n\nCANDIDATE FEEDBACK:\n" + p06_input, "P06 feedback profile")
-    p06_data = json_result(p06, "P06")
-    save(folder, "P06_Feedback_Profile.json", json.dumps(p06_data, ensure_ascii=False, indent=2))
-
+    # Full mode analyses recurring candidate feedback.
+    if not quick:
+        p06_input = profile["feedback"] or "No candidate feedback notes supplied."
+        p06 = request(client, prompt("P06_Feedback_Profile_Analyst.txt") + "\n\nCANDIDATE FEEDBACK:\n" + p06_input, "P06 feedback profile")
+        p06_data = json_result(p06, "P06")
+        save(folder, "P06_Feedback_Profile.json", json.dumps(p06_data, ensure_ascii=False, indent=2))
+    else:
+        p06_data = {"metadata": {"profile_version": "quick-mode", "feedback_analysed": False}, "preferences": [], "explicit_constraints": []}
     # P03 combines role, evidence and style into an application strategy.
     p03_input = ("JOB DESCRIPTION AND EMPLOYER ANALYSIS:\n" + json.dumps(p01_data, ensure_ascii=False) +
                  "\n\nCANDIDATE KNOWLEDGE BASE:\n" + json.dumps(p02_data, ensure_ascii=False) +
@@ -192,36 +195,41 @@ def build_application(client: OpenAI) -> Path:
     initial_letter = latex_result(p07, "P07 initial cover letter")
     save(folder, "Initial_Cover_Letter.tex", initial_letter)
 
-    # P08 independently identifies weaknesses without rewriting.
-    p08_input = ("JOB_DESCRIPTION:\n" + job +
-                 "\n\nJOB_DESCRIPTION_AND_EMPLOYER_ANALYSIS:\n" + json.dumps(p01_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_KNOWLEDGE_BASE:\n" + json.dumps(p02_data, ensure_ascii=False) +
-                 "\n\nAPPLICATION_STRATEGY:\n" + json.dumps(p03_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_WRITING_STYLE_PROFILE:\n" + json.dumps(p05_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_FEEDBACK_PROFILE:\n" + json.dumps(p06_data, ensure_ascii=False) +
-                 "\n\nORIGINAL_CV_LATEX:\n" + profile["cv"] +
-                 "\n\nTAILORED_CV_LATEX:\n" + cv +
-                 "\n\nDRAFT_COVER_LETTER_LATEX:\n" + initial_letter +
-                 "\n\nORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"])
-    p08 = request(client, prompt("P08_Independent_Application_Critic.txt") + "\n\n" + p08_input, "P08 independent CV and cover-letter critique")
-    p08_data = json_result(p08, "P08")
-    save(folder, "Application_Critique.json", json.dumps(p08_data, ensure_ascii=False, indent=2))
+    if not quick:
+        # P08 independently identifies weaknesses without rewriting.
+        p08_input = ("JOB_DESCRIPTION:\n" + job +
+                     "\n\nJOB_DESCRIPTION_AND_EMPLOYER_ANALYSIS:\n" + json.dumps(p01_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_KNOWLEDGE_BASE:\n" + json.dumps(p02_data, ensure_ascii=False) +
+                     "\n\nAPPLICATION_STRATEGY:\n" + json.dumps(p03_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_WRITING_STYLE_PROFILE:\n" + json.dumps(p05_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_FEEDBACK_PROFILE:\n" + json.dumps(p06_data, ensure_ascii=False) +
+                     "\n\nORIGINAL_CV_LATEX:\n" + profile["cv"] +
+                     "\n\nTAILORED_CV_LATEX:\n" + cv +
+                     "\n\nDRAFT_COVER_LETTER_LATEX:\n" + initial_letter +
+                     "\n\nORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"])
+        p08 = request(client, prompt("P08_Independent_Application_Critic.txt") + "\n\n" + p08_input, "P08 independent CV and cover-letter critique")
+        p08_data = json_result(p08, "P08")
+        save(folder, "Application_Critique.json", json.dumps(p08_data, ensure_ascii=False, indent=2))
 
-    # P09 implements critique and current feedback into a review draft.
-    p09_input = ("ORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"] +
-                 "\n\nINITIAL_COVER_LETTER_LATEX:\n" + initial_letter +
-                 "\n\nINDEPENDENT_CRITIQUE:\n" + json.dumps(p08_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_KNOWLEDGE_BASE:\n" + json.dumps(p02_data, ensure_ascii=False) +
-                 "\n\nAPPLICATION_STRATEGY:\n" + json.dumps(p03_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_WRITING_STYLE_PROFILE:\n" + json.dumps(p05_data, ensure_ascii=False) +
-                 "\n\nCANDIDATE_FEEDBACK_PROFILE:\n" + json.dumps(p06_data, ensure_ascii=False) +
-                 "\n\nCURRENT_CANDIDATE_COMMENTS:\n" + (comments or "None supplied."))
-    p09 = request(client, prompt("P09_Cover_Letter_Revision.txt") + "\n\n" + p09_input, "P09 cover-letter revision")
-    revised_letter = latex_result(p09, "P09 revised cover letter")
-    save(folder, "Cover_Letter_For_Your_Review.tex", revised_letter)
-    print("\nDraft application complete.")
+        # P09 implements critique and current feedback into a review draft.
+        p09_input = ("ORIGINAL_COVER_LETTER_TEMPLATE_LATEX:\n" + profile["template"] +
+                     "\n\nINITIAL_COVER_LETTER_LATEX:\n" + initial_letter +
+                     "\n\nINDEPENDENT_CRITIQUE:\n" + json.dumps(p08_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_KNOWLEDGE_BASE:\n" + json.dumps(p02_data, ensure_ascii=False) +
+                     "\n\nAPPLICATION_STRATEGY:\n" + json.dumps(p03_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_WRITING_STYLE_PROFILE:\n" + json.dumps(p05_data, ensure_ascii=False) +
+                     "\n\nCANDIDATE_FEEDBACK_PROFILE:\n" + json.dumps(p06_data, ensure_ascii=False) +
+                     "\n\nCURRENT_CANDIDATE_COMMENTS:\n" + (comments or "None supplied."))
+        p09 = request(client, prompt("P09_Cover_Letter_Revision.txt") + "\n\n" + p09_input, "P09 cover-letter revision")
+        revised_letter = latex_result(p09, "P09 revised cover letter")
+        save(folder, "Cover_Letter_For_Your_Review.tex", revised_letter)
+
+    else:
+        # Quick mode leaves the generated cover letter ready for review.
+        save(folder, "Cover_Letter_For_Your_Review.tex", initial_letter)
+    print("\n" + ("Quick" if quick else "Full") + " application generation complete.")
     print("Review Tailored_CV.tex and Cover_Letter_For_Your_Review.tex.")
-    print("Annotate the cover-letter LaTeX with your requested edits, then run --finalise.")
+    print("You can run --finalise separately whenever your annotated letter is ready.")
     return folder
 
 
@@ -241,13 +249,15 @@ def finalise_letter(client) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Staged CV and cover-letter generator")
-    parser.add_argument("--finalise", action="store_true", help="Apply comments to an annotated cover letter")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--quick", action="store_true", help="Generate CV and cover letter without the review stages")
+    mode.add_argument("--finalise", action="store_true", help="Apply comments to an annotated cover letter")
     args = parser.parse_args()
     client = OpenAI(timeout=900)
     if args.finalise:
         finalise_letter(client)
     else:
-        build_application(client)
+        build_application(client, quick=args.quick)
     return 0
 
 
