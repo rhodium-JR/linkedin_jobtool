@@ -1,11 +1,12 @@
 import os
-import time
+import threading
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from jobtool.ui import MainWindow, TaskThread
+from jobtool.services.contracts import TaskContext
+from jobtool.ui import MainWindow
 
 
 class CloseEvent:
@@ -20,21 +21,30 @@ class CloseEvent:
         self.accepted = True
 
 
-def test_close_waits_for_background_thread(tmp_path, monkeypatch):
-    os.environ["LOCALAPPDATA"] = str(tmp_path / "appdata")
+def test_close_waits_for_coordinated_background_task(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
-    thread = TaskThread(lambda progress: time.sleep(0.15))
-    window._threads.append(thread)
-    thread.start()
+    started = threading.Event()
+    release = threading.Event()
+
+    def work(_context: TaskContext):
+        started.set()
+        assert release.wait(2)
+        return "finished"
+
+    window.run_background("Test operation", work, lambda _value: None)
+    assert started.wait(1)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     event = CloseEvent()
     window.closeEvent(event)
     assert event.ignored and not event.accepted
     assert window._close_when_idle
-    assert thread.isRunning()
-    thread.wait()
-    window._threads.remove(thread)
-    window._close_when_idle = False
+    assert len(window._threads) == 1
+    release.set()
+    window._threads[0].wait(2000)
+    app.processEvents()
+    assert not window._threads
+    assert not window.task_coordinator.is_active
     window.close()
     app.processEvents()

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar)
@@ -15,23 +16,10 @@ from .data import (activate_staging, backup_database, compare_import,
                    default_data_dir, initialize, inspect_sources, list_jobs,
                    restore_database, stage_import)
 from .readiness import readiness
-
-
-class TaskThread(QThread):
-    progress = Signal(int, int, str)
-    succeeded = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, function):
-        super().__init__()
-        self.function = function
-
-    def run(self):
-        try:
-            value = self.function(lambda current, total, text: self.progress.emit(current, total, text))
-            self.succeeded.emit(value)
-        except Exception as exc:
-            self.failed.emit(str(exc))
+from .qt_tasks import TaskWorker
+from .services.contracts import ProgressEvent, TaskContext
+from .services.jsonl_protocol import validate_jsonl_message
+from .services.tasks import TaskCoordinator, TaskResult, TaskState
 
 
 class MainWindow(QMainWindow):
@@ -41,6 +29,7 @@ class MainWindow(QMainWindow):
         self.resize(1040, 700)
         self.db_path = default_data_dir() / "jobtool.sqlite3"
         initialize(self.db_path)
+        self.task_coordinator = TaskCoordinator()
         root = QWidget()
         layout = QVBoxLayout(root)
         self.setCentralWidget(root)
@@ -65,6 +54,18 @@ class MainWindow(QMainWindow):
             button.clicked.connect(fn)
             buttons.addWidget(button)
         layout.addLayout(buttons)
+        demo_row = QHBoxLayout()
+        demo_row.addWidget(QLabel("Developer task demo"))
+        for label, fn in (("Success", self.demo_success), ("Failure", self.demo_failure),
+                          ("Cancellable", self.demo_cancellable)):
+            button = QPushButton(label)
+            button.clicked.connect(fn)
+            demo_row.addWidget(button)
+        self.cancel_task_button = QPushButton("Request demo cancellation")
+        self.cancel_task_button.setEnabled(False)
+        self.cancel_task_button.clicked.connect(self.request_demo_cancellation)
+        demo_row.addWidget(self.cancel_task_button)
+        layout.addLayout(demo_row)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Last seen", "LinkedIn ID", "URL"])
         self.table.setAlternatingRowColors(True)
@@ -82,37 +83,45 @@ class MainWindow(QMainWindow):
         """)
         self.show_readiness()
         self.refresh_jobs()
-        self._threads = []
+        self._threads: list[TaskWorker] = []
+        self._task_success_callbacks = {}
         self._close_when_idle = False
 
-    def run_background(self, label, work, success):
+    def run_background(self, label, work, success, *, cancellable=False):
         self.task_status.setText(label)
         self.progress_bar.setRange(0, 0)
         self._set_actions_enabled(False)
-        thread = TaskThread(work)
+        self.cancel_task_button.setEnabled(cancellable)
+
+        thread = TaskWorker(self.task_coordinator, label, work)
         self._threads.append(thread)
-        thread.progress.connect(self._progress)
-        thread.succeeded.connect(lambda result, t=thread: self._task_succeeded(t, result, success))
-        thread.failed.connect(lambda error, t=thread: self._task_failed(t, error))
+        self._task_success_callbacks[thread] = success
+        thread.progress.connect(self._progress_event)
+        thread.completed.connect(self._task_completed)
         thread.start()
 
     def _set_actions_enabled(self, enabled):
         for button in self.findChildren(QPushButton):
             button.setEnabled(enabled)
 
-    def _progress(self, current, total, text):
-        self.task_status.setText(text)
-        self.progress_bar.setRange(0, max(1, total))
-        self.progress_bar.setValue(min(current, max(1, total)))
+    def _progress_event(self, event: ProgressEvent):
+        self.task_status.setText(event.message or event.stage)
+        if event.total is None:
+            self.progress_bar.setRange(0, 0)
+        else:
+            maximum = max(1, event.total)
+            self.progress_bar.setRange(0, maximum)
+            self.progress_bar.setValue(min(event.current or 0, maximum))
 
-    def _task_succeeded(self, thread, result, callback):
+    def _task_completed(self, thread, result: TaskResult):
+        callback = self._task_success_callbacks.pop(thread)
         self._finish_task(thread)
-        callback(result)
-        self._maybe_close_when_idle()
-
-    def _task_failed(self, thread, error):
-        self._finish_task(thread)
-        QMessageBox.critical(self, "Operation failed", error)
+        if result.state is TaskState.SUCCEEDED:
+            callback(result.value)
+        elif result.state is TaskState.CANCELLED:
+            QMessageBox.information(self, "Task cancelled", "The task reached a safe cancellation point and stopped.")
+        else:
+            QMessageBox.critical(self, "Operation failed", f"{result.error_type or 'Error'}: {result.error_message or 'Unknown failure'}")
         self._maybe_close_when_idle()
 
     def closeEvent(self, event):
@@ -137,7 +146,6 @@ class MainWindow(QMainWindow):
     def _maybe_close_when_idle(self):
         if self._close_when_idle and not any(t.isRunning() for t in self._threads):
             self._close_when_idle = False
-            from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self.close)
 
     def _finish_task(self, thread):
@@ -149,6 +157,47 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.task_status.setText("Ready")
         self._set_actions_enabled(True)
+        self.cancel_task_button.setEnabled(False)
+
+    def request_demo_cancellation(self):
+        snapshot = self.task_coordinator.current
+        if snapshot and self.task_coordinator.request_cancellation(snapshot.task_id):
+            self.task_status.setText("Cancellation requested; waiting for the next safe checkpoint…")
+            self.cancel_task_button.setEnabled(False)
+
+    def demo_success(self):
+        def work(context: TaskContext):
+            for stage in ("Preparing", "Working"):
+                for current in range(1, 4):
+                    context.raise_if_cancelled()
+                    context.report_progress(stage, current, 3, f"{stage}: {current}/3")
+                    time.sleep(0.08)
+            context.report_progress("Finishing", message="Final step (total unknown)")
+            return {"demo": True, "outcome": "success"}
+        self.run_background("Developer demo task", work,
+                            lambda result: QMessageBox.information(self, "Demo complete", str(result)))
+
+    def demo_failure(self):
+        def work(context: TaskContext):
+            context.report_progress("Failure demo", 1, 2, "Running controlled failure demo")
+            time.sleep(0.08)
+            raise RuntimeError("Controlled developer demo failure")
+        self.run_background("Developer demo failure", work, lambda _result: None)
+
+    def demo_cancellable(self):
+        def work(context: TaskContext):
+            for current in range(1, 50):
+                context.raise_if_cancelled()
+                context.report_progress("Cancellable demo", current, None, f"Cancellable demo checkpoint {current}")
+                time.sleep(0.08)
+            return {"demo": True, "outcome": "completed without cancellation"}
+        self.run_background("Cancellable developer demo", work,
+                            lambda result: QMessageBox.information(self, "Demo complete", str(result)),
+                            cancellable=True)
+
+    def protocol_demo_message(self, line: str) -> dict:
+        """Validate one mock JSONL line; child-process I/O is not wired yet."""
+        return validate_jsonl_message(line)
 
     def show_readiness(self):
         lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]
@@ -175,7 +224,7 @@ class MainWindow(QMainWindow):
                 paths.append(Path(name))
         if not paths:
             return
-        self.run_background("Inspecting legacy databases…", lambda progress: compare_import(paths, self.db_path),
+        self.run_background("Inspecting legacy databases…", lambda _context: compare_import(paths, self.db_path),
                             lambda report: self._review_import(paths, report))
 
     def _review_import(self, paths, report):
@@ -218,11 +267,12 @@ class MainWindow(QMainWindow):
             return
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         staging = self.db_path.with_name(f"jobtool-staging-{stamp}.sqlite3")
-        def stage_work(progress):
+        def stage_work(context: TaskContext):
             backup_dir = default_data_dir() / "backups" / f"legacy-sources-{stamp}"
             for index, source in enumerate(paths):
                 backup_database(source, backup_dir / source.name)
-                progress(index + 1, len(paths), f"Backed up source {source.name}")
+                context.report_progress("Backing up sources", index + 1, len(paths), f"Backed up source {source.name}")
+            progress = lambda current, total, message: context.report_progress("Import", current, total, message)
             return stage_import(paths, self.db_path, staging, resolutions, source_choices, progress)
         self.run_background("Building and validating staging database…",
             stage_work,
@@ -243,7 +293,7 @@ class MainWindow(QMainWindow):
             return
         backup_dir = default_data_dir() / "backups"
         self.run_background("Activating validated database…",
-            lambda progress: activate_staging(staging, self.db_path, backup_dir),
+            lambda _context: activate_staging(staging, self.db_path, backup_dir),
             lambda prior: self._activation_done(staging, prior))
 
     def _activation_done(self, staging, prior):
@@ -256,7 +306,7 @@ class MainWindow(QMainWindow):
         name, _ = QFileDialog.getSaveFileName(self, "Save database backup", str(default), "SQLite database (*.sqlite3)")
         if not name:
             return
-        self.run_background("Creating and validating backup…", lambda progress: (backup_database(self.db_path, Path(name)), Path(name))[1],
+        self.run_background("Creating and validating backup…", lambda _context: (backup_database(self.db_path, Path(name)), Path(name))[1],
                             lambda result: QMessageBox.information(self, "Backup complete", f"Integrity-checked backup saved:\n{result}\n\nExternal document files are not included."))
 
     def restore(self):
@@ -265,7 +315,7 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "Confirm restore", "Restore replaces the active database after validation. The current database will first be saved alongside it. Continue?") != QMessageBox.StandardButton.Yes:
             return
-        self.run_background("Validating and restoring backup…", lambda progress: restore_database(Path(name), self.db_path),
+        self.run_background("Validating and restoring backup…", lambda _context: restore_database(Path(name), self.db_path),
                             lambda prior: self._restore_done(prior))
 
     def _restore_done(self, prior):

@@ -94,6 +94,16 @@ Each stage retains the terminal workflow until parity and acceptance. No phase s
 - Existing legacy workflows, UI, canonical schema/migration version, and prompts were not modified. No private/runtime data or original database contents were accessed.
 - No live LinkedIn/OpenAI calls were made.
 
+## Phase 2 Step 2 — task coordination (implementation)
+
+- `src/jobtool/services/tasks.py` provides a Qt/Tkinter-independent `TaskCoordinator`. It owns one active task, task ID/state, latest `ProgressEvent`, cooperative cancellation flag, and structured `TaskResult`. A concurrent `run()` is rejected with `TaskAlreadyRunning`; task exceptions, cancellation, and success become distinct results and release the active slot.
+- `src/jobtool/qt_tasks.py` is a thin `QThread` adapter. It forwards structured progress and completion through Qt signals; completion is connected to a bound `MainWindow` slot so UI updates execute on the GUI thread.
+- `src/jobtool/ui.py` routes legacy DB inspection/import, activation, backup and restore through that same coordinator. These operations remain non-cancellable; close continues to ask whether to wait and retains worker references until completion. Cancellation is demonstrated only in the harmless mock task, at its explicit checkpoints. A request is not an immediate stop while work is sleeping or blocked.
+- The temporary, visibly labelled developer demo provides known-total progress, unknown-total progress, controlled failure, success and cooperative cancellation. No scraper, filtering, matching, OpenAI or application-generation workflow is connected.
+- `src/jobtool/services/jsonl_protocol.py` defines validation for one JSONL object per stdout line: `progress` requires `type` and non-empty `stage`, with optional integer-or-null `current`/`total` and string-or-null `message`; `succeeded` requires `type` and may include `result`; `failed` requires `type` and an `error` object containing string `type` and `message`; `cancelled` requires `type` and may include a string `message`. Extra fields, malformed JSON, non-object JSON, bad types/counts and unknown message types are rejected. Child process/QProcess transport is not implemented. Ordinary console text is rejected as invalid JSON rather than treated as protocol data; future process integration must keep diagnostics on stderr.
+- Automated tests use coordinator mocks, Qt offscreen objects, and temporary local data only. No original user databases, browser, network service, candidate files or generated documents were accessed.
+- Verification for this step: `.venv\\Scripts\\python.exe -m pytest` — **44 passed**; `.venv\\Scripts\\python.exe -m compileall -q src tests launch_jobtool.py` — passed; offscreen `MainWindow` smoke test with a temporary `LOCALAPPDATA` — passed. `git diff --check` is run before commit.
+
 ## Privacy
 
 Keep candidate documents, prompts, generated applications, credentials, local settings, browser profile, databases and logs local and ignored by Git. OpenAI requests may send selected candidate/job content externally only when the user requests that AI operation. The John Smith profile is fictional example material only.
