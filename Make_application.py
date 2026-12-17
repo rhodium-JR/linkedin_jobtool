@@ -457,11 +457,13 @@ def choose_output_folder(initial_dir=None):
 # Run the vacancy-specific cover-letter stage.
 def run_cover_letter(client):
     print("\n[1/6] Checking the permanent cover-letter resources.", flush=True)
-    materials = require_application_materials(
-        COVER_LETTER_TEMPLATE_FILE, COVER_LETTER_EXAMPLES_FILE
-    )
+    materials = require_application_materials(COVER_LETTER_TEMPLATE_FILE)
     template = materials[COVER_LETTER_TEMPLATE_FILE.name]
-    examples = materials[COVER_LETTER_EXAMPLES_FILE.name]
+    examples = (
+        read_text(COVER_LETTER_EXAMPLES_FILE)
+        if COVER_LETTER_EXAMPLES_FILE.is_file()
+        else "No previous applicant-written cover letters supplied."
+    )
     print("      Template and examples detected.", flush=True)
 
     print("\n[2/6] Select the final job-specific CV.", flush=True)
@@ -536,11 +538,15 @@ def run_complete_application(client):
 
     # Check every permanent resource before starting API work.
     materials = require_application_materials(
-        MASTER_CV_FILE, COVER_LETTER_TEMPLATE_FILE, COVER_LETTER_EXAMPLES_FILE
+        MASTER_CV_FILE, COVER_LETTER_TEMPLATE_FILE
     )
     master = materials[MASTER_CV_FILE.name]
     template = materials[COVER_LETTER_TEMPLATE_FILE.name]
-    examples = materials[COVER_LETTER_EXAMPLES_FILE.name]
+    examples = (
+        read_text(COVER_LETTER_EXAMPLES_FILE)
+        if COVER_LETTER_EXAMPLES_FILE.is_file()
+        else "No previous applicant-written cover letters supplied."
+    )
 
     # Select the vacancy only once for both documents.
     print("\n[1/7] Select the complete job description.", flush=True)
