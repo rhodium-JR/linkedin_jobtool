@@ -3,13 +3,21 @@ from contextlib import closing
 
 import pytest
 
-from jobtool.data import (backup_database, import_sources, initialize,
-                          inspect_sources, list_jobs, restore_database)
+from jobtool.data import (activate_staging, backup_database, compare_import,
+                          import_sources, initialize, inspect_sources, list_jobs,
+                          restore_database, stage_import, validate_application_database)
 
 
 def legacy(path, rows):
     with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, linkedin_id TEXT, link TEXT, title TEXT, company TEXT, location TEXT, description TEXT, first_seen TEXT, last_seen TEXT, match_score INTEGER)")
+        db.execute("""CREATE TABLE jobs (id INTEGER PRIMARY KEY, link TEXT, title TEXT, company TEXT, location TEXT, country TEXT,
+            date_text TEXT, linkedin_id TEXT, company_link TEXT, insights TEXT, description TEXT, language TEXT, LangDet TEXT,
+            search_url TEXT, first_seen TEXT, last_seen TEXT, description_hash TEXT, rejected TEXT, rejection_point TEXT,
+            rejection_reason TEXT, filter_reason TEXT, ai_summary TEXT, ai_job_type TEXT, ai_phd_requirement TEXT,
+            ai_subject_area TEXT, ai_seniority TEXT, ai_experience_years REAL, ai_working_language TEXT, ai_decision TEXT,
+            ai_bin_reason TEXT, ai_reason TEXT, processing_status TEXT, last_processed TEXT, processing_error TEXT,
+            prompted TEXT, match_score INTEGER, match_level TEXT, match_strengths TEXT, match_gaps TEXT, match_reason TEXT,
+            match_status TEXT, matched_at TEXT)""")
         db.executemany("INSERT INTO jobs(linkedin_id,link,title,company,location,description,first_seen,last_seen,match_score) VALUES(?,?,?,?,?,?,?,?,?)", rows)
         db.commit()
 
@@ -34,8 +42,8 @@ def test_dry_run_does_not_change_sources_and_reports_conflict(tmp_path):
 
 def test_conflicts_need_resolution_and_import_is_idempotent(tmp_path):
     a, b, target = tmp_path / "all_jobs.db", tmp_path / "jobs.db", tmp_path / "canonical.db"
-    row_a = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Acme", "Berlin", "desc", "2025", "2025", None)
-    row_b = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist II", "Acme", "Berlin", "desc", "2025", "2026", 80)
+    row_a = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Acme", "Berlin", "desc", "2025-01-01", "2025-01-02", None)
+    row_b = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist II", "Acme", "Berlin", "desc", "2025-01-01", "2026-01-02", 80)
     legacy(a,[row_a]); legacy(b,[row_b])
     report = inspect_sources([a,b])
     conflict = next(c for c in report["conflicts"] if c["field"] == "title")
@@ -74,3 +82,153 @@ def test_import_rejects_bad_schema_without_target(tmp_path):
     with pytest.raises(ValueError):
         import_sources([bad], target)
     assert not target.exists()
+
+
+def test_changed_source_requires_decision_and_preserves_history(tmp_path):
+    source, active = tmp_path / "all_jobs.db", tmp_path / "active.db"
+    row = ("10", "https://www.linkedin.com/jobs/view/10/", "Analyst", "Firm", "Berlin", "old desc", "2025-01-01", "2025-01-02", None)
+    legacy(source,[row]); initialize(active)
+    report = stage_import([source], active, tmp_path / "stage1.db")
+    assert report["jobs"] == 1
+    stage1 = tmp_path / "stage1.db"
+    activate_staging(stage1,active,tmp_path / "backups")
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET description='new desc' WHERE id=1"); db.commit()
+    dry = compare_import([source],active)
+    assert dry["source_changes"][0]["changed"] == 1
+    stage2 = tmp_path / "stage2.db"
+    with pytest.raises(ValueError,match="Unresolved"):
+        stage_import([source],active,stage2)
+    result = stage_import([source],active,stage2,source_choices={f"{source.resolve()}::1":"replace"})
+    assert result["jobs"] == 1
+    with closing(sqlite3.connect(stage2)) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_versions").fetchone()[0] == 2
+        assert db.execute("SELECT description FROM jobs").fetchone()[0] == "new desc"
+
+
+def test_source_removed_is_reported_not_deleted(tmp_path):
+    source, target = tmp_path / "all_jobs.db", tmp_path / "canonical.db"
+    row = ("12", "https://www.linkedin.com/jobs/view/12/", "Engineer", "Firm", "Oslo", "description", "2025-01-01", "2025-01-02", None)
+    legacy(source,[row]); import_sources([source],target)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("DELETE FROM jobs"); db.commit()
+    report = compare_import([source],target)
+    assert report["source_changes"][0]["removed"] == 1
+    import_sources([source],target)
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+        assert db.execute("SELECT status FROM migration_ledger").fetchone()[0] == "source_removed"
+
+
+def test_shortlist_values_are_matching_only_and_master_screening_once(tmp_path):
+    master, shortlist, target = tmp_path / "all_jobs.db", tmp_path / "jobs.db", tmp_path / "canonical.db"
+    row = ("21", "https://www.linkedin.com/jobs/view/21/", "Scientist", "Firm", "Paris", "desc", "2025-01-01", "2025-01-02", None)
+    legacy(master,[row]); legacy(shortlist,[row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET processing_status='FILTERED',ai_decision='KEEP',rejected='N'"); db.commit()
+    with closing(sqlite3.connect(shortlist)) as db:
+        db.execute("UPDATE jobs SET match_level='Strong',match_status='MATCHED',match_reason='fit'"); db.commit()
+    import_sources([master,shortlist],target)
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM screening_runs").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM matching_runs").fetchone()[0] == 1
+        assert db.execute("SELECT rejected,processing_status FROM jobs").fetchone() == ('N','FILTERED')
+
+
+def test_identifiers_keep_id_and_url_and_mismatch_requires_choice(tmp_path):
+    source,target=tmp_path/"all_jobs.db",tmp_path/"canonical.db"
+    row=("31","https://www.linkedin.com/jobs/view/32/","Engineer","Firm","Rome","description","2025-01-01","2025-01-02",None)
+    legacy(source,[row])
+    report=inspect_sources([source])
+    mismatch=next(c for c in report["conflicts"] if c["field"]=="linkedin_id_vs_url")
+    choice_key=mismatch["identity"]+":linkedin_id_vs_url"
+    with pytest.raises(ValueError,match="Mismatched ID"):
+        import_sources([source],target,{})
+    import_sources([source],target,{choice_key:"31"})
+    with closing(sqlite3.connect(target)) as db:
+        aliases=db.execute("SELECT kind,normalized FROM job_identifiers ORDER BY kind").fetchall()
+        assert ('linkedin_id','31') in aliases and ('url_job_id','32') in aliases
+        assert ('url','https://www.linkedin.com/jobs/view/32/') in aliases
+
+
+def test_invalid_record_types_and_dates_reported(tmp_path):
+    source=tmp_path/"all_jobs.db"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, linkedin_id TEXT, link TEXT, title TEXT, company BLOB, location TEXT, description TEXT, first_seen TEXT, last_seen TEXT)")
+        db.execute("INSERT INTO jobs VALUES(1,'1','https://www.linkedin.com/jobs/view/1/','Title',x'01','NY','desc','not-a-date','2025-01-01')")
+        db.commit()
+    report=inspect_sources([source])
+    assert any(e.get("field")=="first_seen" for e in report["invalid"])
+    assert any(e.get("field")=="company" for e in report["invalid"])
+
+
+def test_restore_rejects_unrelated_database_without_touching_active(tmp_path):
+    active,bad=tmp_path/"active.db",tmp_path/"bad.db"
+    initialize(active)
+    with closing(sqlite3.connect(active)) as db:
+        db.execute("INSERT INTO jobs(title) VALUES('keep')"); db.commit()
+    with closing(sqlite3.connect(bad)) as db:
+        db.execute("CREATE TABLE unrelated(value TEXT)"); db.commit()
+    with pytest.raises(ValueError,match="Not a Job Tool"):
+        restore_database(bad,active)
+    with closing(sqlite3.connect(active)) as db:
+        assert db.execute("SELECT title FROM jobs").fetchone()[0]=="keep"
+
+
+def test_activation_rejects_invalid_candidate_and_preserves_active(tmp_path):
+    active,bad=tmp_path/"active.db",tmp_path/"candidate.db"
+    initialize(active)
+    with closing(sqlite3.connect(active)) as db:
+        db.execute("INSERT INTO jobs(title) VALUES('preserve')"); db.commit()
+    with closing(sqlite3.connect(bad)) as db:
+        db.execute("CREATE TABLE jobs(id INTEGER)"); db.commit()
+    with pytest.raises(ValueError):
+        activate_staging(bad,active,tmp_path/"backups")
+    with closing(sqlite3.connect(active)) as db:
+        assert db.execute("SELECT title FROM jobs").fetchone()[0]=="preserve"
+
+
+def test_staging_failure_never_changes_active_and_activation_keeps_recovery(tmp_path):
+    source,active=tmp_path/"all_jobs.db",tmp_path/"active.db"
+    row=("55","https://www.linkedin.com/jobs/view/55/","Builder","Firm","Lyon","desc","2025-01-01","2025-01-02",None)
+    legacy(source,[row]); initialize(active)
+    with closing(sqlite3.connect(active)) as db:
+        db.execute("INSERT INTO jobs(title) VALUES('active')"); db.commit()
+    with pytest.raises(RuntimeError):
+        stage_import([source],active,tmp_path/"failed.db",progress=lambda *a: (_ for _ in ()).throw(RuntimeError("interrupted")))
+    with closing(sqlite3.connect(active)) as db:
+        assert db.execute("SELECT title FROM jobs").fetchone()[0]=="active"
+    staged=tmp_path/"valid-stage.db"
+    stage_import([source],active,staged)
+    recovery=activate_staging(staged,active,tmp_path/"backups")
+    assert recovery and validate_application_database(recovery)["jobs"]==1
+    assert validate_application_database(active)["jobs"]==2
+
+
+def test_changed_record_can_be_kept_without_overwriting_canonical(tmp_path):
+    source,active=tmp_path/"all_jobs.db",tmp_path/"active.db"
+    row=("60","https://www.linkedin.com/jobs/view/60/","Old title","Firm","Berlin","old desc","2025-01-01","2025-01-02",None)
+    legacy(source,[row]); initialize(active)
+    stage_import([source],active,tmp_path/"s1.db")
+    activate_staging(tmp_path/"s1.db",active,tmp_path/"backups")
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET title='New title'"); db.commit()
+    stage=tmp_path/"s2.db"
+    stage_import([source],active,stage,source_choices={f"{source.resolve()}::1":"keep"})
+    with closing(sqlite3.connect(stage)) as db:
+        assert db.execute("SELECT title FROM jobs").fetchone()[0]=="Old title"
+        assert db.execute("SELECT status FROM migration_ledger").fetchone()[0]=="kept_changed"
+
+
+def test_multiple_url_aliases_are_preserved(tmp_path):
+    source,target=tmp_path/"all_jobs.db",tmp_path/"canonical.db"
+    row=("70","https://www.linkedin.com/jobs/view/70/","Engineer","Firm","Prague","desc","2025-01-01","2025-01-02",None)
+    legacy(source,[row]); import_sources([source],target)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET link='https://www.linkedin.com/jobs/view/70/?originalSubdomain=de'"); db.commit()
+    dry=compare_import([source],target)
+    assert dry["source_changes"][0]["changed"]==1
+    stage=tmp_path/"stage.db"
+    stage_import([source],target,stage,source_choices={f"{source.resolve()}::1":"replace"})
+    with closing(sqlite3.connect(stage)) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_identifiers WHERE kind='url'").fetchone()[0]>=1

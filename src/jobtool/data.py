@@ -12,10 +12,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "LinkedInJobTool"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
  id INTEGER PRIMARY KEY AUTOINCREMENT, linkedin_id TEXT, url TEXT, title TEXT,
  company TEXT, location TEXT, country TEXT, date_text TEXT, description TEXT,
@@ -67,10 +68,21 @@ CREATE TABLE IF NOT EXISTS application_events (
 );
 CREATE TABLE IF NOT EXISTS migration_ledger (
  source_db TEXT NOT NULL, source_row_id INTEGER NOT NULL, job_id INTEGER NOT NULL REFERENCES jobs(id),
- source_hash TEXT NOT NULL, imported_at TEXT NOT NULL,
+ source_hash TEXT NOT NULL, imported_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'imported',
  PRIMARY KEY(source_db, source_row_id)
 );
 """
+
+REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "job_versions",
+                   "screening_runs", "matching_runs", "applications",
+                   "application_documents", "application_events", "migration_ledger"}
+REQUIRED_COLUMNS = {
+    "schema_version": {"version"}, "app_meta": {"key", "value"}, "jobs": {"id", "title", "linkedin_id", "url", "archived_at"},
+    "job_identifiers": {"job_id", "kind", "normalized"}, "job_versions": {"job_id", "snapshot_json"},
+    "screening_runs": {"job_id", "result_json", "status"}, "matching_runs": {"job_id", "result_json", "status"},
+    "applications": {"id", "job_id", "status"}, "application_documents": {"application_id", "file_path", "version"},
+    "application_events": {"application_id", "event_type"}, "migration_ledger": {"source_db", "source_row_id", "source_hash", "status"},
+}
 
 
 def default_data_dir() -> Path:
@@ -98,9 +110,55 @@ def connect(path: Path):
 
 def initialize(path: Path) -> None:
     with connect(path) as db:
-        db.executescript(SCHEMA)
-        if db.execute("SELECT 1 FROM schema_version LIMIT 1").fetchone() is None:
+        version_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone()
+        if not version_table:
+            db.executescript(SCHEMA)
             db.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+            db.execute("INSERT INTO app_meta VALUES('application_id','linkedin-job-tool')")
+        else:
+            current = db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+            if not current or current[0] > SCHEMA_VERSION:
+                raise ValueError("Unsupported canonical database schema version")
+            # Version 2 adds the migration ledger status used by reconciliation.
+            if current[0] < 2:
+                cols = {r[1] for r in db.execute("PRAGMA table_info(migration_ledger)")}
+                if "status" not in cols:
+                    db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
+                db.execute("UPDATE schema_version SET version=2")
+            db.executescript(SCHEMA)
+            db.execute("INSERT OR IGNORE INTO app_meta VALUES('application_id','linkedin-job-tool')")
+
+
+def validate_application_database(path: Path) -> dict:
+    """Strictly validate app identity, schema version, required tables and FKs."""
+    if not path.is_file():
+        raise ValueError("Database file does not exist")
+    with closing(sqlite3.connect(str(path))) as db:
+        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        if integrity != "ok":
+            raise ValueError(f"SQLite integrity check failed: {integrity}")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        missing_tables = REQUIRED_TABLES - tables
+        if missing_tables:
+            raise ValueError(f"Not a Job Tool database; missing tables: {sorted(missing_tables)}")
+        version = db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        if not version or version[0] != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported application schema version: {version[0] if version else 'missing'}")
+        app_id = db.execute("SELECT value FROM app_meta WHERE key='application_id'").fetchone()
+        if not app_id or app_id[0] != "linkedin-job-tool":
+            raise ValueError("Database application identity is missing or invalid")
+        missing_columns = {}
+        for table, required in REQUIRED_COLUMNS.items():
+            actual = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+            if required - actual:
+                missing_columns[table] = sorted(required - actual)
+        if missing_columns:
+            raise ValueError(f"Application schema columns missing: {missing_columns}")
+        fk = db.execute("PRAGMA foreign_key_check").fetchall()
+        if fk:
+            raise ValueError(f"Foreign key check failed: {fk[:5]}")
+        count = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    return {"integrity": integrity, "schema_version": SCHEMA_VERSION, "jobs": count}
 
 
 def list_jobs(path: Path) -> list[dict]:
@@ -163,18 +221,67 @@ def _identity(row: dict) -> tuple[str, str] | None:
     return ("fingerprint", fp) if fp else None
 
 
+def _identifiers(row: dict) -> list[tuple[str, str, str]]:
+    values = []
+    lid = str(row.get("linkedin_id") or "").strip()
+    url = normalize_url(row.get("link") or row.get("url"))
+    url_id = url.split(":", 1)[1] if url and url.startswith("linkedin:") else None
+    if lid:
+        values.append(("linkedin_id", lid, lid))
+    if url_id:
+        canonical_url = f"https://www.linkedin.com/jobs/view/{url_id}/"
+        values.append(("url", row.get("link") or row.get("url"), canonical_url))
+        # Keep URL-derived LinkedIn identity separately and report disagreement.
+        values.append(("url_job_id", url_id, url_id))
+    elif url:
+        values.append(("url", row.get("link") or row.get("url"), url))
+    fp = fingerprint(row)
+    if fp and not lid and not url_id:
+        values.append(("fingerprint", fp, fp))
+    return values
+
+
 def inspect_sources(paths: list[Path]) -> dict:
     """Produce read-only counts, validation errors, dedupe groups and conflicts."""
     records: list[dict] = []
-    report = {"sources": [], "invalid": [], "groups": [], "conflicts": [], "warnings": []}
+    report = {"sources": [], "invalid": [], "groups": [], "conflicts": [], "warnings": [], "schema_differences": []}
     for path in paths:
         rows, errors = _read_source(path)
         report["invalid"].extend(errors)
         report["sources"].append({"path": str(path), "exists": path.exists(), "count": len(rows)})
+        if path.exists() and rows:
+            expected = {"id", "linkedin_id", "link", "title", "company", "location", "description", "first_seen", "last_seen"}
+            report["schema_differences"].append({"source": str(path), "missing_optional_fields": sorted(expected - set(rows[0]))})
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as schema_db:
+                declared = {r[1]: (r[2] or "").upper() for r in schema_db.execute("PRAGMA table_info(jobs)")}
+            for field in ("linkedin_id", "link", "title", "company", "location", "description", "first_seen", "last_seen"):
+                if field in declared and declared[field] not in ("TEXT", ""):
+                    report["invalid"].append({"source": path.name, "field": field, "error": f"expected TEXT column, got {declared[field]}"})
         for row in rows:
             row["_source"] = str(path.resolve())
+            absent = [field for field in ("link", "title", "company", "location", "description") if not row.get(field)]
+            if absent:
+                report["warnings"].append({"type": "missing_fields", "source": path.name, "id": row.get("id"), "fields": absent})
             if not row.get("title") and not row.get("linkedin_id") and not row.get("link"):
                 report["invalid"].append({"source": path.name, "id": row.get("id"), "error": "missing title and stable identifiers"})
+            for field in ("linkedin_id", "link", "title", "company", "location", "description"):
+                value = row.get(field)
+                if value is not None and not isinstance(value, str):
+                    report["invalid"].append({"source": path.name, "id": row.get("id"), "field": field, "error": f"expected text, got {type(value).__name__}"})
+            for field in ("first_seen", "last_seen", "last_processed", "matched_at"):
+                value = row.get(field)
+                if value:
+                    try:
+                        datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                    except ValueError:
+                        report["invalid"].append({"source": path.name, "id": row.get("id"), "field": field, "error": "invalid ISO date/time"})
+            score = row.get("match_score")
+            if score is not None and (not isinstance(score, int) or not 0 <= score <= 100):
+                report["invalid"].append({"source": path.name, "id": row.get("id"), "field": "match_score", "error": "expected integer 0..100"})
+            lid = str(row.get("linkedin_id") or "").strip()
+            url = normalize_url(row.get("link") or row.get("url"))
+            if lid and url and url.startswith("linkedin:") and lid != url.split(":", 1)[1]:
+                report["conflicts"].append({"identity": f"identifier-mismatch:{row['_source']}:{row.get('id')}", "field": "linkedin_id_vs_url", "values": [lid, url]})
             records.append(row)
     buckets: dict[tuple[str, str], list[dict]] = {}
     for row in records:
@@ -188,7 +295,7 @@ def inspect_sources(paths: list[Path]) -> dict:
         for field in ("title", "company", "description", "location"):
             values = sorted({str(r.get(field)).strip() for r in group if r.get(field) not in (None, "")})
             if len(values) > 1:
-                report["conflicts"].append({"identity": f"{key[0]}:{key[1]}", "field": field, "values": values})
+                    report["conflicts"].append({"identity": f"{key[0]}:{key[1]}", "field": field, "values": values})
     # Fuzzy possibilities are surfaced but never auto-merged.
     for i, left in enumerate(records):
         for right in records[i + 1:]:
@@ -203,7 +310,41 @@ def _source_hash(row: dict) -> str:
     return hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
-def import_sources(paths: list[Path], target: Path, resolutions: dict | None = None) -> dict:
+def compare_import(paths: list[Path], canonical: Path) -> dict:
+    """Dry-run source-to-canonical comparison, including changes and removals."""
+    report = inspect_sources(paths)
+    report["source_changes"] = []
+    if not canonical.exists():
+        report["source_changes"].append({"state": "no_existing_canonical"})
+        return report
+    validate_application_database(canonical)
+    with connect(canonical) as db:
+        for path in paths:
+            source_key = str(path.resolve())
+            rows, _ = _read_source(path)
+            seen = set()
+            states = {"unchanged": 0, "changed": 0, "added": 0, "removed": 0}
+            for row in rows:
+                rid = row["id"]; seen.add(rid)
+                ledger = db.execute("SELECT source_hash,status,job_id FROM migration_ledger WHERE source_db=? AND source_row_id=?", (source_key,rid)).fetchone()
+                digest = _source_hash(row)
+                if ledger is None:
+                    state = "added"
+                elif ledger[0] == digest:
+                    state = "unchanged"
+                else:
+                    state = "changed"
+                    report["conflicts"].append({"identity": f"source-change:{source_key}::{rid}", "field": "record", "values": [ledger[0],digest]})
+                states[state] += 1
+            old_ids = {r[0] for r in db.execute("SELECT source_row_id FROM migration_ledger WHERE source_db=?", (source_key,))}
+            removed = sorted(old_ids - seen)
+            states["removed"] = len(removed)
+            report["source_changes"].append({"source": source_key, **states, "removed_ids": removed})
+    return report
+
+
+def import_sources(paths: list[Path], target: Path, resolutions: dict | None = None,
+                   source_choices: dict | None = None, progress=None) -> dict:
     """Import to a new DB. Existing source databases are opened read-only and never changed."""
     target_existed = target.exists()
     if target_existed:
@@ -215,10 +356,21 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
             raise ValueError("Existing target is not a recognized canonical database") from exc
         if not version or version[0] != SCHEMA_VERSION:
             raise ValueError("Existing target schema version is unsupported")
-    report = inspect_sources(paths)
+    report = compare_import(paths, target) if target.exists() else inspect_sources(paths)
     if report["invalid"]:
         raise ValueError(f"Invalid source records: {report['invalid'][:3]}")
-    unresolved = [c for c in report["conflicts"] if not (resolutions or {}).get(c["identity"] + ":" + c["field"])]
+    # Identifier conflicts require an explicit choice of which stable identity to use.
+    for path in paths:
+        for row in _read_source(path)[0]:
+            lid = str(row.get("linkedin_id") or "").strip()
+            url = normalize_url(row.get("link") or row.get("url"))
+            if lid and url and url.startswith("linkedin:") and lid != url.split(":", 1)[1]:
+                key = f"identifier-mismatch:{path.resolve()}:{row.get('id')}:linkedin_id_vs_url"
+                if not (resolutions or {}).get(key):
+                    raise ValueError(f"Mismatched ID/URL requires explicit identity choice: {key}")
+    unresolved = [c for c in report["conflicts"] if
+                  c["identity"].startswith("source-change:") and not (source_choices or {}).get(c["identity"].removeprefix("source-change:"))
+                  or not c["identity"].startswith("source-change:") and not (resolutions or {}).get(c["identity"] + ":" + c["field"])]
     if unresolved:
         raise ValueError("Unresolved conflicts require explicit field resolutions")
     # Init then transact all imported rows. A failed import removes only this newly-created target.
@@ -226,6 +378,8 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
     try:
         with connect(target) as dst:
             dst.execute("BEGIN IMMEDIATE")
+            total_rows = sum((len(_read_source(p)[0]) for p in paths), 0)
+            processed = 0
             for path in paths:
                 rows, errors = _read_source(path)
                 if errors:
@@ -234,9 +388,32 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                     row_id = row["id"]
                     source_key = str(path.resolve())
                     digest = _source_hash(row)
-                    if dst.execute("SELECT 1 FROM migration_ledger WHERE source_db=? AND source_row_id=?", (source_key, row_id)).fetchone():
+                    ledger = dst.execute("SELECT source_hash,job_id FROM migration_ledger WHERE source_db=? AND source_row_id=?", (source_key, row_id)).fetchone()
+                    if ledger and ledger[0] == digest:
+                        processed += 1
+                        if progress: progress(processed, total_rows, f"Unchanged row {row_id}")
                         continue
-                    identity = _identity(row)
+                    choice_key = f"{source_key}::{row_id}"
+                    if ledger and (source_choices or {}).get(choice_key) == "keep":
+                        dst.execute("UPDATE migration_ledger SET source_hash=?,imported_at=?,status='kept_changed' WHERE source_db=? AND source_row_id=?",
+                                    (digest,datetime.now(timezone.utc).isoformat(),source_key,row_id))
+                        processed += 1
+                        if progress: progress(processed,total_rows,f"Kept canonical version for changed row {row_id}")
+                        continue
+                    import_row = dict(row)
+                    lid = str(row.get("linkedin_id") or "").strip()
+                    url = normalize_url(row.get("link") or row.get("url"))
+                    if lid and url and url.startswith("linkedin:") and lid != url.split(":", 1)[1]:
+                        key = f"identifier-mismatch:{path.resolve()}:{row_id}:linkedin_id_vs_url"
+                        selected = (resolutions or {}).get(key)
+                        if selected == url:
+                            import_row["linkedin_id"] = url.split(":", 1)[1]
+                        elif selected != lid:
+                            raise ValueError(f"Invalid identity selection for {key}")
+                    identity = _identity(import_row)
+                    # A fingerprint collision might be a repost; surface it but never merge automatically.
+                    if identity and identity[0] == "fingerprint":
+                        identity = None
                     existing = None
                     if identity:
                         existing = dst.execute(
@@ -256,6 +433,11 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                             resolution = (resolutions or {}).get(f"{identity[0]}:{identity[1]}:{field}")
                             if resolution is not None:
                                 updates[field] = resolution
+                        decision = (source_choices or {}).get(choice_key)
+                        if ledger and decision == "keep":
+                            updates = {}
+                        elif ledger and decision != "replace":
+                            raise ValueError(f"Changed imported record requires keep/replace choice: {choice_key}")
                         if updates:
                             dst.execute("UPDATE jobs SET " + ",".join(f"{k}=?" for k in updates) + " WHERE id=?", (*updates.values(), job_id))
                     else:
@@ -267,22 +449,34 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                             row.get("rejected"), row.get("rejection_point"), row.get("rejection_reason"), row.get("filter_reason"), row.get("processing_status"), row.get("prompted"),
                             row.get("ai_summary"), row.get("ai_job_type"), row.get("ai_decision")))
                         job_id = cur.lastrowid
-                    if identity:
+                    for kind, value, normalized in _identifiers(row):
                         dst.execute("INSERT OR IGNORE INTO job_identifiers(job_id,kind,value,normalized,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
-                                    (job_id, identity[0], identity[1], identity[1], source_key, row.get("first_seen"), row.get("last_seen")))
+                                    (job_id, kind, value, normalized, source_key, row.get("first_seen"), row.get("last_seen")))
                     dst.execute("INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
                                 (job_id, row.get("last_seen") or now, hashlib.sha256((row.get("description") or "").encode()).hexdigest(), json.dumps(row, default=str)))
-                    if any(row.get(k) is not None for k in ("rejected", "rejection_reason", "ai_decision", "processing_status")):
-                        dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status) VALUES(?,?,?,?)",
-                                    (job_id,row.get("last_processed") or row.get("last_seen") or now,
-                                     json.dumps({k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None}),
-                                     row.get("processing_status") or "IMPORTED"))
-                    if any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
-                        dst.execute("INSERT INTO matching_runs(job_id,run_at,result_json,status,legacy_score,legacy_level,legacy_strengths,legacy_gaps,legacy_reason) VALUES(?,?,?,?,?,?,?,?,?)",
-                                    (job_id,row.get("matched_at") or row.get("last_seen") or now,
-                                     json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None}),
-                                     row.get("match_status") or "IMPORTED",row.get("match_score"),row.get("match_level"),row.get("match_strengths"),row.get("match_gaps"),row.get("match_reason")))
-                    dst.execute("INSERT INTO migration_ledger VALUES(?,?,?,?,?)", (source_key,row_id,job_id,digest,now))
+                    if Path(path).name.casefold() == "all_jobs.db" and any(row.get(k) is not None for k in ("rejected", "rejection_reason", "ai_decision", "processing_status")):
+                        screening_json = json.dumps({k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None})
+                        screening_status = row.get("processing_status") or "IMPORTED"
+                        if not dst.execute("SELECT 1 FROM screening_runs WHERE job_id=? AND result_json=? AND status=? LIMIT 1", (job_id,screening_json,screening_status)).fetchone():
+                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status) VALUES(?,?,?,?)",
+                                        (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status))
+                    if Path(path).name.casefold() == "jobs.db" and any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
+                        matching_json = json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None})
+                        matching_status = row.get("match_status") or "IMPORTED"
+                        if not dst.execute("SELECT 1 FROM matching_runs WHERE job_id=? AND result_json=? AND status=? LIMIT 1", (job_id,matching_json,matching_status)).fetchone():
+                            dst.execute("INSERT INTO matching_runs(job_id,run_at,result_json,status,legacy_score,legacy_level,legacy_strengths,legacy_gaps,legacy_reason) VALUES(?,?,?,?,?,?,?,?,?)",
+                                        (job_id,row.get("matched_at") or row.get("last_seen") or now,matching_json,matching_status,row.get("match_score"),row.get("match_level"),row.get("match_strengths"),row.get("match_gaps"),row.get("match_reason")))
+                    dst.execute("INSERT INTO migration_ledger(source_db,source_row_id,job_id,source_hash,imported_at,status) VALUES(?,?,?,?,?,'imported') ON CONFLICT(source_db,source_row_id) DO UPDATE SET source_hash=excluded.source_hash,imported_at=excluded.imported_at,status=excluded.status", (source_key,row_id,job_id,digest,now))
+                    processed += 1
+                    if progress: progress(processed, total_rows, f"Imported row {row_id}")
+            # Missing source rows are recorded as removed, but their canonical jobs/history remain.
+            for path in paths:
+                source_key = str(path.resolve())
+                current = {r["id"] for r in _read_source(path)[0]}
+                for ledger_row in dst.execute("SELECT source_row_id FROM migration_ledger WHERE source_db=?", (source_key,)).fetchall():
+                    rid = ledger_row[0]
+                    if rid not in current:
+                        dst.execute("UPDATE migration_ledger SET status='source_removed' WHERE source_db=? AND source_row_id=?", (source_key,rid))
             if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("Canonical database integrity check failed")
             fk_errors = dst.execute("PRAGMA foreign_key_check").fetchall()
@@ -298,6 +492,48 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
             for suffix in ("", "-wal", "-shm"):
                 Path(str(target) + suffix).unlink(missing_ok=True)
         raise
+
+
+def stage_import(paths: list[Path], active: Path, staging: Path, resolutions=None, source_choices=None, progress=None) -> dict:
+    """Build a separate candidate DB from active state, then apply sources; never activates it."""
+    if staging.exists():
+        raise FileExistsError(staging)
+    if active.exists():
+        validate_application_database(active)
+        backup_database(active, staging)
+    else:
+        initialize(staging)
+    try:
+        result = import_sources(paths, staging, resolutions, source_choices, progress)
+        result["validation"] = validate_application_database(staging)
+        result["comparison"] = {"active_jobs": len(list_jobs(active)), "staged_jobs": len(list_jobs(staging)),
+                                 "source_rows": sum(s["count"] for s in result["sources"]),
+                                 "integrity": result["validation"]["integrity"], "schema_version": result["validation"]["schema_version"]}
+        return result
+    except Exception:
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(staging)+suffix).unlink(missing_ok=True)
+        raise
+
+
+def activate_staging(staging: Path, active: Path, backup_dir: Path) -> Path | None:
+    """Validate candidate, preserve active, then replace active using same-volume rename."""
+    validate_application_database(staging)
+    active.parent.mkdir(parents=True, exist_ok=True)
+    previous = None
+    if active.exists():
+        previous = backup_dir / f"active-before-activation-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
+        backup_database(active, previous)
+    # Stage beside active to ensure atomic replacement on the same volume.
+    sibling = active.with_name(active.name + ".activation-staging")
+    if sibling.exists():
+        sibling.unlink()
+    shutil.copy2(staging, sibling)
+    validate_application_database(sibling)
+    for suffix in ("-wal", "-shm"):
+        Path(str(active)+suffix).unlink(missing_ok=True)
+    sibling.replace(active)
+    return previous
 
 
 def backup_database(source: Path, destination: Path) -> None:
@@ -316,15 +552,16 @@ def backup_database(source: Path, destination: Path) -> None:
 
 def restore_database(backup: Path, active: Path) -> Path | None:
     """Validate restore, preserving current active DB in a timestamped sibling backup."""
-    with closing(sqlite3.connect(str(backup))) as db:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise ValueError("Backup failed integrity check")
+    validate_application_database(backup)
     staged = active.with_suffix(active.suffix + ".restore-staging")
     shutil.copy2(backup, staged)
     with closing(sqlite3.connect(str(staged))) as db:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            staged.unlink(missing_ok=True)
-            raise ValueError("Staged restore failed integrity check")
+        pass
+    try:
+        validate_application_database(staged)
+    except Exception:
+        staged.unlink(missing_ok=True)
+        raise
     active.parent.mkdir(parents=True, exist_ok=True)
     previous = None
     if active.exists():

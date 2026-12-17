@@ -6,14 +6,32 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar)
 
-from .data import (backup_database, default_data_dir, import_sources, initialize,
-                   inspect_sources, list_jobs, restore_database)
+from .data import (activate_staging, backup_database, compare_import,
+                   default_data_dir, initialize, inspect_sources, list_jobs,
+                   restore_database, stage_import)
 from .readiness import readiness
+
+
+class TaskThread(QThread):
+    progress = Signal(int, int, str)
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, function):
+        super().__init__()
+        self.function = function
+
+    def run(self):
+        try:
+            value = self.function(lambda current, total, text: self.progress.emit(current, total, text))
+            self.succeeded.emit(value)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
@@ -33,6 +51,12 @@ class MainWindow(QMainWindow):
         self.readiness_view.setReadOnly(True)
         self.readiness_view.setMaximumHeight(120)
         layout.addWidget(self.readiness_view)
+        self.task_status = QLabel("Ready")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        layout.addWidget(self.task_status)
+        layout.addWidget(self.progress_bar)
         buttons = QHBoxLayout()
         for label, fn in (("Import legacy databases…", self.import_databases),
                           ("Back up…", self.backup), ("Restore…", self.restore),
@@ -58,6 +82,45 @@ class MainWindow(QMainWindow):
         """)
         self.show_readiness()
         self.refresh_jobs()
+        self._threads = []
+
+    def run_background(self, label, work, success):
+        self.task_status.setText(label)
+        self.progress_bar.setRange(0, 0)
+        self._set_actions_enabled(False)
+        thread = TaskThread(work)
+        self._threads.append(thread)
+        thread.progress.connect(self._progress)
+        thread.succeeded.connect(lambda result, t=thread: self._task_succeeded(t, result, success))
+        thread.failed.connect(lambda error, t=thread: self._task_failed(t, error))
+        thread.start()
+
+    def _set_actions_enabled(self, enabled):
+        for button in self.findChildren(QPushButton):
+            button.setEnabled(enabled)
+
+    def _progress(self, current, total, text):
+        self.task_status.setText(text)
+        self.progress_bar.setRange(0, max(1, total))
+        self.progress_bar.setValue(min(current, max(1, total)))
+
+    def _task_succeeded(self, thread, result, callback):
+        self._finish_task(thread)
+        callback(result)
+
+    def _task_failed(self, thread, error):
+        self._finish_task(thread)
+        QMessageBox.critical(self, "Operation failed", error)
+
+    def _finish_task(self, thread):
+        thread.quit()
+        thread.wait()
+        if thread in self._threads:
+            self._threads.remove(thread)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.task_status.setText("Ready")
+        self._set_actions_enabled(True)
 
     def show_readiness(self):
         lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]
@@ -84,53 +147,88 @@ class MainWindow(QMainWindow):
                 paths.append(Path(name))
         if not paths:
             return
-        report = inspect_sources(paths)
+        self.run_background("Inspecting legacy databases…", lambda progress: compare_import(paths, self.db_path),
+                            lambda report: self._review_import(paths, report))
+
+    def _review_import(self, paths, report):
         if report["invalid"]:
             QMessageBox.warning(self, "Import validation", json.dumps(report, indent=2, ensure_ascii=False))
             return
         resolutions = {}
+        source_choices = {}
         for conflict in report["conflicts"]:
             choice = QDialog(self)
             choice.setWindowTitle("Resolve import conflict")
             v = QVBoxLayout(choice)
-            v.addWidget(QLabel(f"{conflict['field']} conflict for {conflict['identity']}"))
             from PySide6.QtWidgets import QComboBox, QDialogButtonBox
+            v.addWidget(QLabel(f"{conflict['field']} conflict for {conflict['identity']}"))
             combo = QComboBox()
-            combo.addItems(conflict["values"])
+            if conflict["identity"].startswith("source-change:"):
+                combo.addItems(["Keep canonical values", "Replace from source"])
+            else:
+                combo.addItems(conflict["values"])
             v.addWidget(combo)
             box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
             box.accepted.connect(choice.accept); box.rejected.connect(choice.reject)
             v.addWidget(box)
             if choice.exec() != QDialog.DialogCode.Accepted:
                 return
-            resolutions[conflict["identity"] + ":" + conflict["field"]] = combo.currentText()
+            if conflict["identity"].startswith("source-change:"):
+                source_choices[conflict["identity"].removeprefix("source-change:")] = "keep" if combo.currentIndex() == 0 else "replace"
+            else:
+                resolutions[conflict["identity"] + ":" + conflict["field"]] = combo.currentText()
         summary = (f"Dry run found {sum(s['count'] for s in report['sources'])} source rows, "
                    f"{len(report['groups'])} duplicate groups, {len(report['conflicts'])} field conflicts, "
                    f"and {len(report['warnings'])} possible duplicate warnings.\n\n"
-                   "Original databases are opened read-only and will remain untouched. Import will create a new canonical database.")
-        if QMessageBox.question(self, "Review dry-run import", summary + "\n\nProceed?") != QMessageBox.StandardButton.Yes:
+                   "Original databases are opened read-only. Import builds a separate staging database; the active database changes only after validation and your final acceptance.")
+        review = QMessageBox(self)
+        review.setWindowTitle("Review dry-run import")
+        review.setText(summary + "\n\nProceed?")
+        review.setDetailedText(json.dumps(report, indent=2, ensure_ascii=False))
+        review.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if review.exec() != QMessageBox.StandardButton.Yes:
             return
-        try:
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            backup_dir = default_data_dir() / "backups" / f"pre-import-{stamp}"
-            for source in paths:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        staging = self.db_path.with_name(f"jobtool-staging-{stamp}.sqlite3")
+        def stage_work(progress):
+            backup_dir = default_data_dir() / "backups" / f"legacy-sources-{stamp}"
+            for index, source in enumerate(paths):
                 backup_database(source, backup_dir / source.name)
-            result = import_sources(paths, self.db_path, resolutions)
-            QMessageBox.information(self, "Import complete", f"Imported source rows: {result.get('imported', 0)}\nCanonical jobs: {result.get('jobs', 0)}\nSafety copies: {backup_dir}\n\nOriginal databases remain untouched.")
-            self.refresh_jobs()
-        except Exception as exc:
-            QMessageBox.critical(self, "Import failed", str(exc))
+                progress(index + 1, len(paths), f"Backed up source {source.name}")
+            return stage_import(paths, self.db_path, staging, resolutions, source_choices, progress)
+        self.run_background("Building and validating staging database…",
+            stage_work,
+            lambda result: self._accept_staging(staging, result))
+
+    def _accept_staging(self, staging, result):
+        c = result["comparison"]
+        summary = (f"Staging validation passed.\n\nActive jobs: {c['active_jobs']}\nStaged jobs: {c['staged_jobs']}\n"
+                   f"Imported source records: {result.get('imported', 0)}\nForeign-key and SQLite integrity checks passed.\n\nActivate this database?")
+        acceptance = QMessageBox(self)
+        acceptance.setWindowTitle("Accept migration")
+        acceptance.setText(summary)
+        acceptance.setDetailedText(json.dumps(result, indent=2, ensure_ascii=False))
+        acceptance.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if acceptance.exec() != QMessageBox.StandardButton.Yes:
+            QMessageBox.information(self, "Staging retained", f"No activation occurred. Candidate database remains at:\n{staging}")
+            return
+        backup_dir = default_data_dir() / "backups"
+        self.run_background("Activating validated database…",
+            lambda progress: activate_staging(staging, self.db_path, backup_dir),
+            lambda prior: self._activation_done(staging, prior))
+
+    def _activation_done(self, staging, prior):
+        staging.unlink(missing_ok=True)
+        self.refresh_jobs()
+        QMessageBox.information(self, "Migration activated", f"The validated database is active.\nPrevious active database backup: {prior or 'none'}")
 
     def backup(self):
         default = default_data_dir() / "backups" / f"jobtool-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
         name, _ = QFileDialog.getSaveFileName(self, "Save database backup", str(default), "SQLite database (*.sqlite3)")
         if not name:
             return
-        try:
-            backup_database(self.db_path, Path(name))
-            QMessageBox.information(self, "Backup complete", f"Integrity-checked backup saved:\n{name}\n\nExternal document files are not included.")
-        except Exception as exc:
-            QMessageBox.critical(self, "Backup failed", str(exc))
+        self.run_background("Creating and validating backup…", lambda progress: (backup_database(self.db_path, Path(name)), Path(name))[1],
+                            lambda result: QMessageBox.information(self, "Backup complete", f"Integrity-checked backup saved:\n{result}\n\nExternal document files are not included."))
 
     def restore(self):
         name, _ = QFileDialog.getOpenFileName(self, "Select database backup", str(default_data_dir() / "backups"), "SQLite database (*.sqlite3 *.db)")
@@ -138,12 +236,12 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "Confirm restore", "Restore replaces the active database after validation. The current database will first be saved alongside it. Continue?") != QMessageBox.StandardButton.Yes:
             return
-        try:
-            prior = restore_database(Path(name), self.db_path)
-            QMessageBox.information(self, "Restore complete", f"Backup restored.\nPrevious active database: {prior or 'none'}")
-            self.refresh_jobs()
-        except Exception as exc:
-            QMessageBox.critical(self, "Restore failed", str(exc))
+        self.run_background("Validating and restoring backup…", lambda progress: restore_database(Path(name), self.db_path),
+                            lambda prior: self._restore_done(prior))
+
+    def _restore_done(self, prior):
+        self.refresh_jobs()
+        QMessageBox.information(self, "Restore complete", f"Backup restored.\nPrevious active database: {prior or 'none'}")
 
 
 def run() -> int:

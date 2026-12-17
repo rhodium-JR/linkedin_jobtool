@@ -2,35 +2,38 @@
 
 _Updated: 2026-12-17_
 
-## Current direction and Phase 1 status
+## Phase 1 status
 
-The consolidated product requirements remain in [DESKTOP_APP_SPEC.md](DESKTOP_APP_SPEC.md). Phase 1 now has an initial PySide6 desktop shell, canonical local SQLite database, readiness summary, job list, legacy database dry-run/import workflow, and GUI backup/restore. This is foundation work only; scraping, filtering, matching, and application generation are not yet integrated into the new shell.
+The Phase 1 shell and database foundation are implemented. The scope remains intentionally limited to configuration readiness, a basic job list, safe legacy import, and GUI backup/restore. Scraping, filtering, matching, generation, and Phase 2 task orchestration are not integrated.
 
-## Phase 1 implementation
+## Implemented
 
-- `src/jobtool/data.py`: schema version 1, repository connection management, legacy source inspection, identity/deduplication, conflict resolution, ledger-backed idempotent import, SQLite backup, and staged restore with pre-restore backup.
-- `src/jobtool/readiness.py`: limited per-workflow local checks. OpenAI key presence is reported as present/untested, not validated.
-- `src/jobtool/ui.py`, `launch_jobtool.py`: dark Qt Widgets shell, readiness panel, basic sortable job table, import, backup, and restore.
-- `tests/test_data.py`, `pyproject.toml`: Phase 1 automated migration and recovery tests.
-- `.venv/` already existed and is ignored by Git. Development commands must invoke `.venv\Scripts\python.exe` explicitly. PySide6 and pytest were installed in that environment.
+- `src/jobtool/data.py`: versioned canonical SQLite schema; strict application database identity/version/table/column/integrity/FK validation; read-only legacy inspection; source schema/type/date/field reports; separate LinkedIn ID, canonical URL, URL-derived ID aliases; mismatched-ID resolution; conservative fingerprints; staged import, comparison reports, idempotent row ledger with changed/removed detection, conflict decisions, assessment reconciliation, validated activation, backup and restore with active recovery copy.
+- Legacy schema was checked against declarations in `database.py`: shared scraped/screening columns in both `jobs` tables and seven matching columns on shortlist `jobs.db`. Import sources screening from `all_jobs.db` and matching from `jobs.db` only, deduplicating identical assessment payloads.
+- `src/jobtool/ui.py`: dark PySide6 shell, workflow readiness, jobs list, import dry-run review, conflict dialogs, candidate validation report, explicit activation acceptance, and background QThread operations for source inspection, staging/import, backup, activation, and restore.
+- `tests/test_data.py`: temporary-database tests for dry-run non-mutation, conflicts, idempotency, changed/removed records, master/shortlist reconciliation, identifiers/aliases, invalid schemas/fields, interrupted staging, invalid backup/candidate, restore recovery, and activation recovery.
+- `.venv` is the only project Python environment; PySide6 and pytest are installed there. `README.md` and `CODEX_HANDOFF.md` describe use and status.
 
-## Migration and safety notes
+## Safety boundaries
 
-Legacy databases are read-only sources. The UI previews counts, duplicate groups, field conflicts, and possible matches; conflicting fields require a user-selected value. It makes integrity-checked copies before import and writes to the canonical DB with a ledger. Restore validates the backup, backs up the active DB, and replaces it only after staging validation. Sources remain untouched. Continue to test with representative real database copies before any user-approved data import.
+No original user DB files were opened, imported, copied, overwritten, or modified during this review. Tests used generated temporary databases. Import reads selected source files read-only, writes a separate staging DB, validates it, presents a detailed report, and activates only after explicit user acceptance. Previous active canonical DB is retained in backup. Removed source rows are marked in the ledger and never delete canonical jobs. Changed source rows require explicit keep/replace. Reposts and fingerprint-only matches are not auto-merged.
 
-Stable LinkedIn IDs/canonical URLs and exact fingerprints are used as automatic identities; likely matches based on title/company are warnings only. Historical screening/matching fields are imported as assessment records. Do not silently relax the conservative merge policy.
+Restore requires the application identity marker, supported schema version, required tables and columns, SQLite integrity, and foreign-key validation. It preserves the current active DB before replacement.
 
 ## Verification
 
-- `.venv\Scripts\python.exe -m pytest`: 5 passing tests.
-- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed.
-- PySide6 offscreen window smoke check: opened with an empty database/job list.
-- No live LinkedIn/API calls were made; no existing project databases were imported or modified.
+- `.venv\Scripts\python.exe -m pytest`: **15 passed** (after latest review; rerun before further release).
+- `.venv\Scripts\python.exe -m compileall -q src tests launch_jobtool.py`: passed before the final test addition; rerun alongside the full suite.
+- PySide6 offscreen shell smoke check: window created, readiness rendered, and six-column job list initialized.
+- No live LinkedIn/OpenAI activity. No Phase 2 work started.
 
-## Next steps
+## Known limitations and next work
 
-Review migration behavior with copies of representative user databases, improve source-row field validation/reporting if those schemas expose edge cases, and extend tests to cover larger duplicate/conflict matrices. Then add focused GUI tests. Phase 2 can introduce a task framework; only after that should scraper/filter/matching services be connected.
+- Migration reconciliation has only been exercised against synthetic copies shaped from declared schemas. Before any real import, obtain user-approved copies of representative databases and review dry-run reports, especially duplicate IDs, URL changes, mixed timestamps, and conflicted assessment states.
+- Source deletion is reported and ledger-marked; canonical records remain preserved. A full source provenance UI is future work.
+- The shell uses background QThreads for lengthy file/database operations but has no general task center or cancellation; those belong in Phase 2.
+- Add CI after reviewing available project hosting settings. Keep tests offline with fixtures and temporary databases.
 
 ## Privacy
 
-Canonical DB, settings, logs, task history, and backups belong under per-user application data. Candidate documents/prompts and generated files remain user-selected files; browser data and credentials remain separately protected. Do not commit credentials, private data, generated applications, or runtime DB files. The fictional John Smith profile remains example material only.
+Canonical DB/settings/logs/backups belong under per-user app data. Candidate documents/prompts and generated files remain user-selected; browser data and credentials remain separate/protected. Never commit secrets, candidate data, generated applications, or runtime DBs. The John Smith profile is fictional example material only.
