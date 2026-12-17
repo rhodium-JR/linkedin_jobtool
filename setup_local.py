@@ -11,7 +11,7 @@ LEGACY_MATERIALS = ROOT / "application_materials"
 
 
 def copy_if_missing(source, destination, label="Created"):
-    """Copy one file only when the destination does not exist."""
+    """Copy a file only when its destination is absent."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if source.is_file() and not destination.exists():
         shutil.copy2(source, destination)
@@ -21,7 +21,7 @@ def copy_if_missing(source, destination, label="Created"):
 
 
 def copy_tree_missing(source, destination):
-    """Migrate files without replacing any existing destination."""
+    """Migrate legacy files without replacing user data."""
     if not source.exists():
         return
     for item in source.rglob("*"):
@@ -36,7 +36,7 @@ def copy_tree_missing(source, destination):
 
 
 def initialise_profile():
-    """Migrate old resources, then restore missing starter files."""
+    """Migrate old materials and restore missing profile examples."""
     USER_PROFILE.mkdir(parents=True, exist_ok=True)
     previous = USER_PROFILE / "Previous_Cover_Letters"
 
@@ -52,7 +52,7 @@ def initialise_profile():
     # Preserve older private-folder material where possible.
     copy_tree_missing(LEGACY_PRIVATE / "application_materials", USER_PROFILE)
 
-    # Create the personal working copies from protected defaults.
+    # Restore only missing working files from protected examples.
     profile_files = [
         "Master_CV.tex",
         "Transferable_Skills_Evidence_Bank.txt",
@@ -60,22 +60,20 @@ def initialise_profile():
     ]
     restored = []
     for relative in profile_files:
-        destination = USER_PROFILE / relative
-        source = DEFAULT_PROFILE / relative
-        if copy_if_missing(source, destination, "Restored"):
+        if copy_if_missing(DEFAULT_PROFILE / relative, USER_PROFILE / relative, "Restored"):
             restored.append(relative)
 
-    # Recreate the optional previous-letter folder when missing.
+    # Ensure the optional previous-letter folder exists.
     previous.mkdir(parents=True, exist_ok=True)
 
-    # Warn about empty files without overwriting user content.
+    # Identify empty profile files without changing them.
     empty_files = [
-        relative for relative in profile_files
-        if (USER_PROFILE / relative).is_file()
-        and (USER_PROFILE / relative).stat().st_size == 0
+        name for name in profile_files
+        if (USER_PROFILE / name).is_file()
+        and (USER_PROFILE / name).stat().st_size == 0
     ]
 
-    # Explain that starter examples must be replaced before real applications.
+    # Explain the example profile and its intended use.
     readme = USER_PROFILE / "README.txt"
     if not readme.exists():
         readme.write_text(
@@ -92,28 +90,31 @@ def initialise_profile():
         )
         print(f"Created: {readme.relative_to(ROOT)}")
 
+    # Warn when example files were restored.
     if restored:
-        print("\\nWARNING: Example profile files were restored:")
-        for relative in restored:
-            print(f"  - {relative}")
-        print("Replace these John Smith examples before generating applications.")
+        print("\nWARNING: Example profile files were restored:")
+        for name in restored:
+            print(f"  - {name}")
+        print("Replace these John Smith examples before real applications.")
+
+    # Warn about empty files while preserving their contents.
     if empty_files:
-        print("\\nWARNING: These profile files are empty and were left untouched:")
-        for relative in empty_files:
-            print(f"  - {relative}")
+        print("\nWARNING: These profile files are empty and were left untouched:")
+        for name in empty_files:
+            print(f"  - {name}")
 
 
 def main():
-    """Create the local runtime structure without overwriting user data."""
-    folders = [
+    """Create local runtime folders without overwriting user files."""
+    folders = (
         "searches", "filters", "prompts", "Applications",
         "Output", "Debugging", "linkedin_profile",
-    ]
+    )
     for folder in folders:
         (ROOT / folder).mkdir(parents=True, exist_ok=True)
 
-    # Migrate legacy private folders without overwriting files.
-    migrations = [
+    # Migrate legacy private folders without replacing existing files.
+    migrations = (
         ("searches", "searches"),
         ("filters", "filters"),
         ("prompts", "prompts"),
@@ -121,32 +122,30 @@ def main():
         ("data/output", "Output"),
         ("data/debugging", "Debugging"),
         ("linkedin_profile", "linkedin_profile"),
-    ]
+    )
     for old, new in migrations:
         copy_tree_missing(LEGACY_PRIVATE / old, ROOT / new)
     copy_if_missing(LEGACY_PRIVATE / ".env", ROOT / ".env", "Migrated")
 
-    # Install public search, filter and prompt starter files.
+    # Install only the active scraper configuration examples.
     copy_if_missing(EXAMPLES / "searches/Search_list.py", ROOT / "searches/Search_list.py")
     copy_if_missing(EXAMPLES / "filters/Basic_filters.py", ROOT / "filters/Basic_filters.py")
-    prompt_names = [
-        "01_Filter_prompt.txt", "02_Matching_prompt.txt",
-        "03_Master_CV_prompt.txt", "04_Tailor_CV_prompt.txt",
-        "05_Cover_Letter_prompt.txt", "Candidate_Profile.txt",
+    for name in (
+        "01_Filter_prompt.txt",
+        "02_Matching_prompt.txt",
+        "Candidate_Profile.txt",
         "Search_Preferences.txt",
-    ]
-    for name in prompt_names:
+    ):
         copy_if_missing(EXAMPLES / "prompts" / name, ROOT / "prompts" / name)
 
-    # Initialise the new personal profile.
+    # Initialise the separate application-generation profile.
     initialise_profile()
 
-    # Create a local API-key template when absent.
+    # Create an API-key template only when no local file exists.
     env = ROOT / ".env"
     if not env.exists():
         env.write_text(
-            "OPENAI_API_KEY=replace_with_your_api_key\n"
-            "APPLICANT_SURNAME=Example\n",
+            "OPENAI_API_KEY=replace_with_your_api_key\n",
             encoding="utf-8",
         )
         print(f"Created: {env.relative_to(ROOT)}")
