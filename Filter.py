@@ -46,19 +46,23 @@ def check_basic_filters(job):
     }
     # Check title filters using normalised phrase matching.
     for text, reason in TITLE_FILTERS:
-        if normalise_filter_text(text) in fields["title"]:
+        needle = normalise_filter_text(text)
+        if needle and needle in fields["title"]:
             return reason
     # Check description filters using normalised phrase matching.
     for text, reason in DESCRIPTION_FILTERS:
-        if normalise_filter_text(text) in fields["description"]:
+        needle = normalise_filter_text(text)
+        if needle and needle in fields["description"]:
             return reason
     # Check location filters using normalised phrase matching.
     for text, reason in LOCATION_FILTERS:
-        if normalise_filter_text(text) in fields["location"]:
+        needle = normalise_filter_text(text)
+        if needle and needle in fields["location"]:
             return reason
     # Check company filters using normalised phrase matching.
     for text, reason in COMPANY_FILTERS:
-        if normalise_filter_text(text) in fields["company"]:
+        needle = normalise_filter_text(text)
+        if needle and needle in fields["company"]:
             return reason
     # Return no reason when the job passes.
     return None
