@@ -12,7 +12,7 @@ A local Python workflow for collecting job listings, filtering them, assessing s
 
 ## Generate a tailored CV and cover letter
 
-Run `python application_pipeline.py` to generate both documents for one vacancy. The pipeline uses the files in `My_Profile/`:
+From the `Find_jobs.py` menu, choose option 6 for the full application workflow or option 7 for quick generation. You can also run `python application_pipeline.py` for the full workflow or `python application_pipeline.py --quick` for quick generation. The pipeline uses the files in `My_Profile/`:
 
 - `Master_CV.tex`: your original factual CV.
 - `Transferable_Skills_Evidence_Bank.txt`: examples supporting your transferable skills.
@@ -20,9 +20,9 @@ Run `python application_pipeline.py` to generate both documents for one vacancy.
 - `Previous_Cover_Letters/`: optional previous letters in plain-text `.txt` format.
 - `Feedback_Notes.txt`: optional recurring feedback and writing preferences. Copy the blank `Feedback_Notes.example.txt` starter and keep your working file private.
 
-The script asks you to select a job-description `.txt` or `.md` file, choose an output folder and enter any vacancy-specific instructions. It then runs the analysis, evidence, strategy, CV-tailoring and cover-letter stages. An independent critic reviews **both the tailored CV and cover letter** before the cover letter is revised.
+The script asks you to select a job-description `.txt` or `.md` file, choose an output folder and enter any vacancy-specific instructions. The full workflow runs the analysis, evidence, writing-style, feedback, strategy, CV-tailoring and cover-letter stages. An independent critic reviews **both the tailored CV and cover letter** before the cover letter is revised. Quick mode keeps the essential job analysis, candidate evidence, strategy, CV tailoring and cover-letter generation, but skips the separate writing-style and feedback analyses, independent critique and revision stages.
 
-Review `Tailored_CV.tex` and `Cover_Letter_For_Your_Review.tex` in the generated application folder. Add your own LaTeX comments to the cover letter, then run `python application_pipeline.py --finalise` and select the annotated file to produce `Final_Cover_Letter.tex`.
+Review `Tailored_CV.tex` and `Cover_Letter_For_Your_Review.tex` in the generated application folder. Add your own LaTeX comments to the cover letter. You can finalise it at any later time: choose option 8 in the `Find_jobs.py` menu, or run `python application_pipeline.py --finalise`, then select the annotated file to produce `Final_Cover_Letter.tex`. Finalisation is independent of generating a new application.
 
 The pipeline uses the configured `APPLICATION_MODEL` and requires a valid OpenAI API key in `.env`. It does not perform live employer web research; P01 only uses information supplied in the job description or by the user. Generated intermediate analyses are retained in the application folder for traceability.
 
