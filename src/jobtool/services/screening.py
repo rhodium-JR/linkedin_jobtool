@@ -1,7 +1,7 @@
 """Canonical, append-only screening history and current-state projection."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import json
@@ -10,6 +10,8 @@ from pathlib import Path
 import sqlite3
 
 from ..data import connect, validate_application_database
+from .ai_usage import AIRequestUsage, TokenUsage
+from .jobs import read_screening_snapshot
 
 
 class ScreeningStage(str, Enum):
@@ -211,6 +213,8 @@ class ScreeningAttempt:
     source_db: str | None
     source_row_id: int | None
     preserved_ai_attempt_id: int | None = None
+    inapplicable_reason: str | None = None
+    request_usage: tuple[AIRequestUsage, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -224,7 +228,46 @@ class ScreeningWriteResult:
     @property
     def applies_to_current_version(self) -> bool:
         return (self.current_version_id is not None
-                and self.attempt.input_version_id == self.current_version_id)
+                and self.attempt.input_version_id == self.current_version_id
+                and self.attempt.inapplicable_reason is None)
+
+
+@dataclass(frozen=True)
+class AIScreeningGuard:
+    """The version and decision generation authorised before an AI request."""
+
+    job_id: int
+    version_id: int
+    rule_fingerprint: str
+    deterministic_attempt_id: int
+    effective_attempt_id: int | None
+
+    def __post_init__(self) -> None:
+        for value in (self.job_id, self.version_id, self.deterministic_attempt_id):
+            if type(value) is not int or value < 1:
+                raise ValueError("Guard identifiers must be positive integers")
+        if self.effective_attempt_id is not None and (type(self.effective_attempt_id) is not int or self.effective_attempt_id < 1):
+            raise ValueError("Effective attempt identifier must be a positive integer or None")
+        _required_text(self.rule_fingerprint, "rule_fingerprint")
+
+
+class AIEligibilityStatus(str, Enum):
+    READY = "ready"
+    NEEDS_DETERMINISTIC = "needs_deterministic"
+    EXCLUDED = "excluded"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class AIEligibility:
+    status: AIEligibilityStatus
+    message: str
+    guard: AIScreeningGuard | None = None
+    effective_attempt: ScreeningAttempt | None = None
+
+    @property
+    def has_ai_decision(self) -> bool:
+        return _preservable_ai_decision(self.effective_attempt)
 
 
 @dataclass(frozen=True)
@@ -238,6 +281,7 @@ class ScreeningCurrentState:
     effective_attempt: ScreeningAttempt | None
     latest_current_attempt: ScreeningAttempt | None
     latest_successful_attempt: ScreeningAttempt | None
+    archived: bool = False
 
     @property
     def has_successful_current_decision(self) -> bool:
@@ -245,7 +289,7 @@ class ScreeningCurrentState:
 
     @property
     def matching_eligible(self) -> bool:
-        return (self.state is ScreeningState.AI_ACCEPTED
+        return (not self.archived and self.state is ScreeningState.AI_ACCEPTED
                 and self.current_version_id is not None
                 and self.effective_attempt is not None
                 and self.effective_attempt.input_version_id == self.current_version_id
@@ -259,10 +303,12 @@ _SUCCESSFUL_STATES = {
     ScreeningState.AI_REJECTED,
 }
 _PRESERVED_PASS_STATUS = "BASIC_PASSED_AI_PRESERVED"
+_AI_SUPERSEDED_STATUS = "AI_SUPERSEDED"
 
 
 def _is_successful_decision(attempt: ScreeningAttempt) -> bool:
-    return attempt.state in _SUCCESSFUL_STATES and attempt.preserved_ai_attempt_id is None
+    return (attempt.state in _SUCCESSFUL_STATES and attempt.preserved_ai_attempt_id is None
+            and attempt.inapplicable_reason is None)
 
 
 def _is_matching_eligible(attempt: ScreeningAttempt | None) -> bool:
@@ -350,6 +396,31 @@ class ScreeningService:
         return self._record(job_id, ScreeningStage.AI, state, result,
                             input_version_id=input_version_id, metadata=metadata).attempt
 
+    def record_ai_evaluation(
+        self, guard: AIScreeningGuard, result: AIScreeningResult | ScreeningFailure | ScreeningSkipped, *,
+        metadata: ScreeningMetadata, request_usage: tuple[AIRequestUsage, ...],
+    ) -> ScreeningWriteResult:
+        """Persist a paid result and usage, checking eligibility in the write transaction."""
+        if not isinstance(guard, AIScreeningGuard) or not isinstance(metadata, ScreeningMetadata):
+            raise TypeError("AI evaluation requires a guard and screening metadata")
+        if not (metadata.provider and metadata.model and metadata.prompt_hash):
+            raise ValueError("AI evaluation requires provider, model and prompt provenance")
+        if not isinstance(request_usage, tuple) or any(not isinstance(item, AIRequestUsage) for item in request_usage):
+            raise TypeError("request_usage must contain AIRequestUsage records")
+        if isinstance(result, AIScreeningResult):
+            if (result.decision is AIDecision.KEEP) != (result.bin_reason is None):
+                raise ValueError("AI decision and rejection category are inconsistent")
+            state = ScreeningState.AI_ACCEPTED if result.decision is AIDecision.KEEP else ScreeningState.AI_REJECTED
+        elif isinstance(result, ScreeningFailure):
+            state = ScreeningState.FAILED
+        elif isinstance(result, ScreeningSkipped):
+            state = ScreeningState.SKIPPED
+        else:
+            raise TypeError("Unsupported AI evaluation result")
+        return self._record(guard.job_id, ScreeningStage.AI, state, result,
+                            input_version_id=guard.version_id, metadata=metadata,
+                            resolve_current_version=False, ai_guard=guard, request_usage=request_usage)
+
     def record_failed_attempt(
         self, job_id: int, stage: ScreeningStage, error_type: str, error_message: str, *,
         metadata: ScreeningMetadata | None = None, input_version_id: int | None = None,
@@ -385,14 +456,48 @@ class ScreeningService:
         if isinstance(input_version_id, bool) or not isinstance(input_version_id, int) or input_version_id < 1:
             raise ValueError("input_version_id must be a positive integer")
         with connect(self.database_path) as db:
-            rows = db.execute("""SELECT * FROM screening_runs
-                WHERE job_id=? AND input_version_id=? AND source_db IS NULL ORDER BY id DESC""",
-                (job_id, input_version_id))
-            for row in rows:
-                attempt = self._attempt_from_row(row)
-                if attempt.stage is ScreeningStage.DETERMINISTIC:
-                    return attempt
+            return self._latest_deterministic_attempt(db, job_id, input_version_id)
+
+    def _latest_deterministic_attempt(self, db: sqlite3.Connection, job_id: int, version_id: int) -> ScreeningAttempt | None:
+        rows = db.execute("""SELECT * FROM screening_runs
+            WHERE job_id=? AND input_version_id=? AND source_db IS NULL ORDER BY id DESC""",
+            (job_id, version_id))
+        for row in rows:
+            attempt = self._attempt_from_row(row)
+            if attempt.stage is ScreeningStage.DETERMINISTIC:
+                return attempt
         return None
+
+    def get_ai_eligibility(self, job_id: int, version_id: int, rule_fingerprint: str) -> AIEligibility:
+        self._validate_job_id(job_id)
+        if type(version_id) is not int or version_id < 1:
+            raise ValueError("version_id must be a positive integer")
+        _required_text(rule_fingerprint, "rule_fingerprint")
+        with connect(self.database_path) as db:
+            db.execute("BEGIN")
+            return self._ai_eligibility(db, job_id, version_id, rule_fingerprint)
+
+    def _ai_eligibility(self, db: sqlite3.Connection, job_id: int, version_id: int, fingerprint: str) -> AIEligibility:
+        snapshot = read_screening_snapshot(db, job_id)
+        if snapshot is None or snapshot.archived or snapshot.version_id != version_id:
+            return AIEligibility(AIEligibilityStatus.UNAVAILABLE, "Vacancy unavailable, archived or version changed")
+        deterministic = self._latest_deterministic_attempt(db, job_id, version_id)
+        if deterministic is None:
+            return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "No deterministic evaluation for this vacancy version")
+        if deterministic.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
+            return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "Latest deterministic evaluation failed or was skipped")
+        if deterministic.prompt_hash != fingerprint:
+            return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "Deterministic evaluation used different rules")
+        if deterministic.state is ScreeningState.BASIC_REJECTED:
+            return AIEligibility(AIEligibilityStatus.EXCLUDED, "Excluded by current deterministic rules")
+        if deterministic.state is not ScreeningState.BASIC_PASSED:
+            return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "Latest deterministic evaluation did not pass")
+        effective = self._current_state(db, self._require_job(db, job_id)).effective_attempt
+        if effective is not None and effective.state is ScreeningState.BASIC_REJECTED:
+            return AIEligibility(AIEligibilityStatus.EXCLUDED, "Effective deterministic rejection")
+        guard = AIScreeningGuard(job_id, version_id, fingerprint, deterministic.attempt_id,
+                                 effective.attempt_id if effective is not None else None)
+        return AIEligibility(AIEligibilityStatus.READY, "Ready", guard, effective)
 
     def get_current_state(self, job_id: int) -> ScreeningCurrentState:
         self._validate_job_id(job_id)
@@ -447,6 +552,8 @@ class ScreeningService:
         self, job_id: int, stage: ScreeningStage, state: ScreeningState,
         result: ScreeningResult, *, input_version_id: int | None,
         metadata: ScreeningMetadata | None, resolve_current_version: bool = True,
+        ai_guard: AIScreeningGuard | None = None,
+        request_usage: tuple[AIRequestUsage, ...] | None = None,
     ) -> ScreeningWriteResult:
         self._validate_job_id(job_id)
         self._validate_stage(stage)
@@ -463,6 +570,13 @@ class ScreeningService:
             # A missing version cannot establish current vacancy provenance.
             # Historical and unversioned attempts remain in history only.
             update_projection = current_version is not None and version_id == current_version
+            inapplicable_reason = None
+            if ai_guard is not None:
+                if not update_projection:
+                    inapplicable_reason = "version_changed"
+                elif self._ai_eligibility(db, job_id, version_id, ai_guard.rule_fingerprint).guard != ai_guard:
+                    inapplicable_reason = "eligibility_changed"
+                    update_projection = False
             preserved_ai_attempt_id = None
             ai_decision_preserved = False
             if update_projection and state in {ScreeningState.FAILED, ScreeningState.SKIPPED, ScreeningState.BASIC_PASSED}:
@@ -475,8 +589,10 @@ class ScreeningService:
                 else:
                     update_projection = effective is None
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            payload = self._encode_payload(stage, state, result, preserved_ai_attempt_id)
-            status = _PRESERVED_PASS_STATUS if preserved_ai_attempt_id is not None else state.value
+            payload = self._encode_payload(stage, state, result, preserved_ai_attempt_id,
+                                           inapplicable_reason, request_usage)
+            status = (_AI_SUPERSEDED_STATUS if inapplicable_reason is not None else
+                      _PRESERVED_PASS_STATUS if preserved_ai_attempt_id is not None else state.value)
             error = result.error_message if isinstance(result, ScreeningFailure) else None
             cursor = db.execute(
                 """INSERT INTO screening_runs
@@ -494,7 +610,8 @@ class ScreeningService:
 
     @staticmethod
     def _encode_payload(stage: ScreeningStage, state: ScreeningState, result: ScreeningResult,
-                        preserved_ai_attempt_id: int | None = None) -> str:
+                        preserved_ai_attempt_id: int | None = None, inapplicable_reason: str | None = None,
+                        request_usage: tuple[AIRequestUsage, ...] | None = None) -> str:
         if isinstance(result, DeterministicScreeningResult):
             data = {"passed": result.passed, "reason": result.reason}
         elif isinstance(result, AIScreeningResult):
@@ -516,6 +633,10 @@ class ScreeningService:
         payload = {"schema_version": 1, "stage": stage.value, "state": state.value, "result": data}
         if preserved_ai_attempt_id is not None:
             payload["preserved_ai_attempt_id"] = preserved_ai_attempt_id
+        if inapplicable_reason is not None:
+            payload["inapplicable_reason"] = inapplicable_reason
+        if request_usage is not None:
+            payload["request_usage"] = [asdict(item) for item in request_usage]
         return json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     @staticmethod
@@ -576,10 +697,11 @@ class ScreeningService:
             # Some imported attempts have no recognized outcome. Keep them
             # visible as attempts without hiding a known failure or skip.
             unsuccessful = next((attempt for attempt in reversed(current_history)
-                                 if attempt.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}), None)
+                                 if attempt.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}
+                                 and attempt.inapplicable_reason is None), None)
             state = unsuccessful.state if unsuccessful is not None else ScreeningState.UNPROCESSED
         return ScreeningCurrentState(job_id, state, version_id, latest, effective,
-                                     latest_current, latest_successful)
+                                     latest_current, latest_successful, job["archived_at"] is not None)
 
     def _attempt_from_row(self, row) -> ScreeningAttempt:
         source_db = row["source_db"]
@@ -615,12 +737,25 @@ class ScreeningService:
             if payload.get("schema_version") != 1 or not isinstance(data, dict):
                 raise ValueError("Unsupported screening result payload")
             preserved_ai_attempt_id = payload.get("preserved_ai_attempt_id")
+            inapplicable_reason = payload.get("inapplicable_reason")
+            usage = None
+            if "request_usage" in payload:
+                if stage is not ScreeningStage.AI or not isinstance(payload["request_usage"], list):
+                    raise ValueError("Invalid AI request usage")
+                usage = tuple(AIRequestUsage(item["response_received"], TokenUsage(**item["tokens"]),
+                                             item.get("error_code")) for item in payload["request_usage"])
             if row["status"] == _PRESERVED_PASS_STATUS:
                 if (state is not ScreeningState.BASIC_PASSED
                         or type(preserved_ai_attempt_id) is not int
                         or not 0 < preserved_ai_attempt_id < row["id"]):
                     raise ValueError("Invalid AI-preserving deterministic pass")
-            elif state.value != row["status"] or preserved_ai_attempt_id is not None:
+                if inapplicable_reason is not None:
+                    raise ValueError("Invalid preserved pass applicability")
+            elif row["status"] == _AI_SUPERSEDED_STATUS:
+                if (stage is not ScreeningStage.AI or inapplicable_reason not in {"version_changed", "eligibility_changed"}
+                        or preserved_ai_attempt_id is not None or usage is None):
+                    raise ValueError("Invalid superseded AI result")
+            elif state.value != row["status"] or preserved_ai_attempt_id is not None or inapplicable_reason is not None:
                 raise ValueError("Screening history status does not match its result payload")
             if state is ScreeningState.BASIC_PASSED or state is ScreeningState.BASIC_REJECTED:
                 result: ScreeningResult = DeterministicScreeningResult(**data)
@@ -657,6 +792,7 @@ class ScreeningService:
             row["error"], row["provider"], row["model"], row["prompt_hash"],
             row["input_version_id"], ScreeningOrigin.NATIVE, None, None,
             preserved_ai_attempt_id,
+            inapplicable_reason, usage,
         )
 
     @staticmethod

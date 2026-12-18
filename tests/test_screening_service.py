@@ -558,7 +558,8 @@ def test_matching_eligibility_across_mixed_histories(tmp_path):
     record_outcome(service, native_preserves, ScreeningState.BASIC_PASSED)
     expected.append(imported)
     expected.append(native_preserves)
-    assert service.get_current_state(archived).matching_eligible
+    assert service.get_current_state(archived).state is ScreeningState.AI_ACCEPTED
+    assert not service.get_current_state(archived).matching_eligible
     assert service.list_matching_eligible_job_ids() == tuple(expected)
     assert tuple(j for j in active_ids if service.get_current_state(j).matching_eligible) == tuple(expected)
 

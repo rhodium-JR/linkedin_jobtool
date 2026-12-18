@@ -51,6 +51,30 @@ class ScreeningJobSnapshot:
     company: object
 
 
+def read_screening_snapshot(db: sqlite3.Connection, job_id: int) -> ScreeningJobSnapshot | None:
+    """Read and verify a screening snapshot using the caller's transaction."""
+    row = db.execute("""SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,
+                               v.id AS version_id,v.snapshot_json
+        FROM jobs j LEFT JOIN job_versions v ON v.id=(
+            SELECT MAX(id) FROM job_versions WHERE job_id=j.id)
+        WHERE j.id=?""", (job_id,)).fetchone()
+    if row is None:
+        return None
+    fields = ("title", "description", "location", "company")
+    version_id = row["version_id"]
+    if version_id is not None:
+        try:
+            snapshot = json.loads(row["snapshot_json"])
+        except (TypeError, ValueError):
+            snapshot = None
+        if not isinstance(snapshot, dict) or any(
+            field not in snapshot or snapshot[field] != row[field] for field in fields
+        ):
+            version_id = None
+    return ScreeningJobSnapshot(job_id, version_id, row["archived_at"] is not None,
+                                *(row[field] for field in fields))
+
+
 class JobRepository(Protocol):
     """Minimal storage boundary used by future application services."""
 
@@ -85,26 +109,7 @@ class SQLiteJobRepository:
         snapshot. In that case the fields have no reliable version association.
         """
         with connect(self.database_path) as db:
-            row = db.execute("""SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,
-                                       v.id AS version_id,v.snapshot_json
-                FROM jobs j LEFT JOIN job_versions v ON v.id=(
-                    SELECT MAX(id) FROM job_versions WHERE job_id=j.id)
-                WHERE j.id=?""", (job_id,)).fetchone()
-        if row is None:
-            return None
-        fields = ("title", "description", "location", "company")
-        version_id = row["version_id"]
-        if version_id is not None:
-            try:
-                snapshot = json.loads(row["snapshot_json"])
-            except (TypeError, ValueError):
-                snapshot = None
-            if not isinstance(snapshot, dict) or any(
-                field not in snapshot or snapshot[field] != row[field] for field in fields
-            ):
-                version_id = None
-        return ScreeningJobSnapshot(job_id, version_id, row["archived_at"] is not None,
-                                    *(row[field] for field in fields))
+            return read_screening_snapshot(db, job_id)
 
     def list(self, query: JobQuery | None = None) -> list[JobRecord]:
         query = query or JobQuery()
