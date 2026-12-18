@@ -14,6 +14,7 @@ from jobtool.services.scraping import (
     ScrapingStage,
     ScrapingSummary,
     SearchDefinition,
+    _linkedin_id_from_url,
     event_data_to_extracted_job,
 )
 
@@ -78,6 +79,31 @@ def test_event_data_mapping_uses_legacy_field_names_without_legacy_import():
     assert event_data_to_extracted_job(object()).linkedin_id is None
 
 
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://www.linkedin.com/jobs/view/123456/", "123456"),
+    ("https://linkedin.com/jobs/view/987654?trk=jobs", "987654"),
+    ("https://de.linkedin.com/jobs/view/555555/", "555555"),
+    ("https://www.linkedin.com/jobs/search/?currentJobId=444444", "444444"),
+])
+def test_linkedin_id_extraction_accepts_linkedin_hosts_and_supported_patterns(url, expected):
+    assert _linkedin_id_from_url(url) == expected
+
+
+@pytest.mark.parametrize("url", [
+    "https://notlinkedin.com/jobs/view/123456/",
+    "https://linkedin.com.evil.example/jobs/view/123456/",
+    "https://evil.example/linkedin.com/jobs/view/123456/",
+    "https://user@linkedin.com/jobs/view/123456/",
+    "https://[linkedin.com/jobs/view/123456/",
+    "https://linkedin.com/jobs/view/not-a-number/",
+    "https://linkedin.com/jobs/search/?currentJobId=not-a-number",
+    "linkedin.com/jobs/view/123456/",
+    "",
+])
+def test_linkedin_id_extraction_rejects_unrelated_malformed_or_missing_id_urls(url):
+    assert _linkedin_id_from_url(url) is None
+
+
 def test_identity_decisions_are_explicit_and_validated():
     assert JobIdentityDecision(JobIdentityKind.EXACT_LINKEDIN_ID, job_id=4).job_id == 4
     assert JobIdentityDecision(JobIdentityKind.NEW_JOB).kind is JobIdentityKind.NEW_JOB
@@ -86,6 +112,14 @@ def test_identity_decisions_are_explicit_and_validated():
         JobIdentityDecision(JobIdentityKind.EXACT_CANONICAL_URL)
     with pytest.raises(ValueError):
         JobIdentityDecision(JobIdentityKind.NEW_JOB, candidate_job_ids=(2,))
+    with pytest.raises(ValueError):
+        JobIdentityDecision(JobIdentityKind.EXACT_LINKEDIN_ID, job_id=True)
+    with pytest.raises(TypeError):
+        JobIdentityDecision("new_job")
+    with pytest.raises(ValueError):
+        JobIdentityDecision(JobIdentityKind.AMBIGUOUS, candidate_job_ids=(True,))
+    with pytest.raises(TypeError):
+        JobIdentityDecision(JobIdentityKind.AMBIGUOUS, candidate_job_ids="2")
 
 
 def test_progress_issue_and_summary_structures():
@@ -111,3 +145,34 @@ def test_progress_issue_and_summary_structures():
         ScrapingSummary(searches_selected=1, searches_started=2)
     with pytest.raises(ValueError):
         ScrapingIssue(IssueSeverity.ERROR, IssueCategory.SEARCH, " ")
+
+
+def test_contract_dataclasses_reject_invalid_runtime_types_and_inconsistent_values():
+    with pytest.raises(TypeError):
+        ExtractedJob(None, None, None, None, None, None, None, ["ok", 2], None)
+    with pytest.raises(TypeError):
+        ExtractedJob(None, None, None, None, None, None, None, (), None, search_name=4)
+    with pytest.raises(TypeError):
+        ScrapingProgress("job_extraction")
+    with pytest.raises(TypeError):
+        ScrapingProgress(ScrapingStage.JOB_EXTRACTION, current=True)
+    with pytest.raises(ValueError):
+        ScrapingProgress(ScrapingStage.JOB_EXTRACTION, current=3, total=2)
+    with pytest.raises(TypeError):
+        ScrapingProgress(ScrapingStage.JOB_EXTRACTION, message=object())
+    with pytest.raises(TypeError):
+        ScrapingProgress(ScrapingStage.JOB_EXTRACTION, search_name=3)
+    with pytest.raises(TypeError):
+        ScrapingIssue("warning", IssueCategory.SEARCH, "Message")
+    with pytest.raises(TypeError):
+        ScrapingIssue(IssueSeverity.WARNING, IssueCategory.SEARCH, "Message", job_url=3)
+    with pytest.raises(TypeError):
+        ScrapingIssue(IssueSeverity.WARNING, IssueCategory.SEARCH, "Message", processing_continued=1)
+    with pytest.raises(ValueError):
+        ScrapingSummary(jobs_discovered=True)
+    with pytest.raises(TypeError):
+        ScrapingSummary(cancellation_requested=1)
+    with pytest.raises(TypeError):
+        ScrapingSummary(browser_cleanup="succeeded")
+    with pytest.raises(ValueError):
+        ScrapingSummary(cancellation_completed=True)

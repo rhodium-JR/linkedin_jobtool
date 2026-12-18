@@ -36,8 +36,13 @@ class SearchDefinition:
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Search {field_name} must be a non-empty string")
-        parsed = urlparse(self.url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        try:
+            parsed = urlparse(self.url)
+            # Accessing port also makes urlparse reject malformed bracket/port forms.
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("Search URL must be a valid absolute HTTP(S) URL") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("Search URL must be an absolute HTTP(S) URL")
         if self.result_limit is not None and (
             isinstance(self.result_limit, bool) or not isinstance(self.result_limit, int)
@@ -113,9 +118,22 @@ def event_data_to_extracted_job(
 
 
 def _linkedin_id_from_url(url: str | None) -> str | None:
-    if not url:
+    if not isinstance(url, str) or not url.strip():
         return None
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        parsed.port
+    except ValueError:
+        return None
+    hostname = parsed.hostname
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname
+        or not (hostname.casefold() == "linkedin.com" or hostname.casefold().endswith(".linkedin.com"))
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
     query_id = parse_qs(parsed.query).get("currentJobId", [None])[0]
     if query_id and query_id.isdigit():
         return query_id
@@ -145,10 +163,18 @@ class JobIdentityDecision:
     detail: str | None = None
 
     def __post_init__(self) -> None:
-        if self.job_id is not None and self.job_id < 1:
-            raise ValueError("job_id must be positive")
+        if not isinstance(self.kind, JobIdentityKind):
+            raise TypeError("kind must be a JobIdentityKind")
+        if self.job_id is not None and (
+            isinstance(self.job_id, bool) or not isinstance(self.job_id, int) or self.job_id < 1
+        ):
+            raise ValueError("job_id must be a positive integer or None")
+        if not isinstance(self.candidate_job_ids, (tuple, list)):
+            raise TypeError("candidate_job_ids must be a tuple or list of positive integers")
         if any(isinstance(i, bool) or not isinstance(i, int) or i < 1 for i in self.candidate_job_ids):
             raise ValueError("candidate job IDs must be positive integers")
+        object.__setattr__(self, "candidate_job_ids", tuple(self.candidate_job_ids))
+        object.__setattr__(self, "detail", _optional_text(self.detail, "detail"))
         if self.kind in {JobIdentityKind.EXACT_LINKEDIN_ID, JobIdentityKind.EXACT_CANONICAL_URL} and self.job_id is None:
             raise ValueError("Exact identity matches require a job_id")
         if self.kind != JobIdentityKind.AMBIGUOUS and self.candidate_job_ids:
@@ -177,6 +203,15 @@ class ScrapingProgress:
     search_name: str | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.stage, ScrapingStage):
+            raise TypeError("stage must be a ScrapingStage")
+        for field_name in ("current", "total"):
+            value = getattr(self, field_name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise TypeError(f"{field_name} must be an integer or None")
+        if self.message is not None and not isinstance(self.message, str):
+            raise TypeError("message must be a string or None")
+        object.__setattr__(self, "search_name", _optional_text(self.search_name, "search_name"))
         ProgressEvent(self.stage.value, self.current, self.total, self.message)
 
 
@@ -208,8 +243,16 @@ class ScrapingIssue:
     processing_continued: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.severity, IssueSeverity):
+            raise TypeError("severity must be an IssueSeverity")
+        if not isinstance(self.category, IssueCategory):
+            raise TypeError("category must be an IssueCategory")
         if not isinstance(self.message, str) or not self.message.strip():
             raise ValueError("Issue message must not be empty")
+        for field_name in ("search_name", "job_url", "linkedin_id"):
+            object.__setattr__(self, field_name, _optional_text(getattr(self, field_name), field_name))
+        if not isinstance(self.processing_continued, bool):
+            raise TypeError("processing_continued must be a boolean")
 
 
 class BrowserCleanupOutcome(str, Enum):
@@ -243,6 +286,10 @@ class ScrapingSummary:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        if not isinstance(self.cancellation_requested, bool) or not isinstance(self.cancellation_completed, bool):
+            raise TypeError("Cancellation outcomes must be booleans")
+        if not isinstance(self.browser_cleanup, BrowserCleanupOutcome):
+            raise TypeError("browser_cleanup must be a BrowserCleanupOutcome")
         if self.searches_started > self.searches_selected:
             raise ValueError("Started searches cannot exceed selected searches")
         if self.searches_completed + self.searches_failed > self.searches_started:
