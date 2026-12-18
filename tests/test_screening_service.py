@@ -529,7 +529,7 @@ def test_matching_eligibility_across_mixed_histories(tmp_path):
         other_id, _ = add_scraped_job(path, str(i))
         record_outcome(service, other_id, ScreeningState.AI_ACCEPTED)
         record_outcome(service, other_id, superseding)
-        if superseding is ScreeningState.SKIPPED:
+        if superseding in {ScreeningState.SKIPPED, ScreeningState.BASIC_PASSED}:
             expected.append(other_id)
 
     archived, _ = add_scraped_job(path, "106")
@@ -540,7 +540,7 @@ def test_matching_eligibility_across_mixed_histories(tmp_path):
     ambiguous, ambiguous_version = add_scraped_job(path, "109")
     stale, stale_version = add_scraped_job(path, "110")
     update_scraped_job(path, "110")
-    native_supersedes, native_supersedes_version = add_scraped_job(path, "111")
+    native_preserves, native_preserves_version = add_scraped_job(path, "111")
     with connect(path) as db:
         db.execute("UPDATE jobs SET archived_at='2026-01-01' WHERE id=?", (archived,))
         insert_imported_attempt(db, imported, imported_version)
@@ -550,13 +550,14 @@ def test_matching_eligibility_across_mixed_histories(tmp_path):
         insert_imported_attempt(db, ambiguous, ambiguous_version, status="AI_ACCEPTED", decision=None)
         insert_imported_attempt(db, stale, stale_version)
         insert_imported_attempt(db, stale, None)
-        insert_imported_attempt(db, native_supersedes, native_supersedes_version)
+        insert_imported_attempt(db, native_preserves, native_preserves_version)
         # A stale/inconsistent jobs projection cannot establish eligibility.
         db.execute("UPDATE jobs SET processing_status='AI_ACCEPTED',ai_decision='KEEP' WHERE id=?", (stale,))
         db.execute("UPDATE jobs SET processing_status='FAILED',ai_decision=NULL WHERE id=?", (imported,))
         active_ids = [r[0] for r in db.execute("SELECT id FROM jobs WHERE archived_at IS NULL ORDER BY id")]
-    record_outcome(service, native_supersedes, ScreeningState.BASIC_PASSED)
+    record_outcome(service, native_preserves, ScreeningState.BASIC_PASSED)
     expected.append(imported)
+    expected.append(native_preserves)
     assert service.get_current_state(archived).matching_eligible
     assert service.list_matching_eligible_job_ids() == tuple(expected)
     assert tuple(j for j in active_ids if service.get_current_state(j).matching_eligible) == tuple(expected)

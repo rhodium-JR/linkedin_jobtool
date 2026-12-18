@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sqlite3
 from typing import Mapping, Protocol
@@ -37,6 +38,19 @@ class JobQuery:
             raise ValueError("Job query offset must be non-negative")
 
 
+@dataclass(frozen=True)
+class ScreeningJobSnapshot:
+    """Four screening inputs and their verified version, read atomically."""
+
+    job_id: int
+    version_id: int | None
+    archived: bool
+    title: object
+    description: object
+    location: object
+    company: object
+
+
 class JobRepository(Protocol):
     """Minimal storage boundary used by future application services."""
 
@@ -58,6 +72,39 @@ class SQLiteJobRepository:
         with connect(self.database_path) as db:
             row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             return dict(row) if row is not None else None
+
+    def list_active_job_ids(self) -> tuple[int, ...]:
+        with connect(self.database_path) as db:
+            return tuple(row[0] for row in db.execute(
+                "SELECT id FROM jobs WHERE archived_at IS NULL ORDER BY id"))
+
+    def get_screening_snapshot(self, job_id: int) -> ScreeningJobSnapshot | None:
+        """Read current fields and the latest version in one SQLite statement.
+
+        Reconciled imports or direct edits can disagree with the latest saved
+        snapshot. In that case the fields have no reliable version association.
+        """
+        with connect(self.database_path) as db:
+            row = db.execute("""SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,
+                                       v.id AS version_id,v.snapshot_json
+                FROM jobs j LEFT JOIN job_versions v ON v.id=(
+                    SELECT MAX(id) FROM job_versions WHERE job_id=j.id)
+                WHERE j.id=?""", (job_id,)).fetchone()
+        if row is None:
+            return None
+        fields = ("title", "description", "location", "company")
+        version_id = row["version_id"]
+        if version_id is not None:
+            try:
+                snapshot = json.loads(row["snapshot_json"])
+            except (TypeError, ValueError):
+                snapshot = None
+            if not isinstance(snapshot, dict) or any(
+                field not in snapshot or snapshot[field] != row[field] for field in fields
+            ):
+                version_id = None
+        return ScreeningJobSnapshot(job_id, version_id, row["archived_at"] is not None,
+                                    *(row[field] for field in fields))
 
     def list(self, query: JobQuery | None = None) -> list[JobRecord]:
         query = query or JobQuery()

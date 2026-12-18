@@ -210,6 +210,21 @@ class ScreeningAttempt:
     origin: ScreeningOrigin
     source_db: str | None
     source_row_id: int | None
+    preserved_ai_attempt_id: int | None = None
+
+
+@dataclass(frozen=True)
+class ScreeningWriteResult:
+    """The attempt and current version observed in its write transaction."""
+
+    attempt: ScreeningAttempt
+    current_version_id: int | None
+    ai_decision_preserved: bool
+
+    @property
+    def applies_to_current_version(self) -> bool:
+        return (self.current_version_id is not None
+                and self.attempt.input_version_id == self.current_version_id)
 
 
 @dataclass(frozen=True)
@@ -243,6 +258,11 @@ _SUCCESSFUL_STATES = {
     ScreeningState.AI_ACCEPTED,
     ScreeningState.AI_REJECTED,
 }
+_PRESERVED_PASS_STATUS = "BASIC_PASSED_AI_PRESERVED"
+
+
+def _is_successful_decision(attempt: ScreeningAttempt) -> bool:
+    return attempt.state in _SUCCESSFUL_STATES and attempt.preserved_ai_attempt_id is None
 
 
 def _is_matching_eligible(attempt: ScreeningAttempt | None) -> bool:
@@ -256,13 +276,29 @@ def _is_matching_eligible(attempt: ScreeningAttempt | None) -> bool:
     return False
 
 
+def _preservable_ai_decision(attempt: ScreeningAttempt | None) -> bool:
+    if attempt is None:
+        return False
+    if attempt.state is ScreeningState.AI_ACCEPTED:
+        return _is_matching_eligible(attempt)
+    if attempt.state is ScreeningState.AI_REJECTED:
+        if isinstance(attempt.result, AIScreeningResult):
+            return attempt.result.decision is AIDecision.BIN
+        if isinstance(attempt.result, ImportedScreeningResult):
+            return ((attempt.result.decision or "").upper() == "BIN"
+                    and (attempt.result.rejected or "").upper() != "N")
+    return False
+
+
 class ScreeningService:
     """Persist typed screening attempts and maintain the effective job projection.
 
     A successful attempt is effective only for the current job version. A failed
     or skipped attempt is history only when a successful current-version outcome
-    already exists. Material job-version changes invalidate the current projection
-    (the history is retained) so stale KEEP decisions cannot enable matching.
+    already exists. A deterministic pass preserves an applicable effective AI
+    decision while recording a successful evaluation. Material job-version
+    changes invalidate the current projection so stale KEEP decisions cannot
+    enable matching. All attempts remain in history.
     """
 
     def __init__(self, database_path: Path):
@@ -277,7 +313,30 @@ class ScreeningService:
             raise TypeError("result must be a DeterministicScreeningResult")
         state = ScreeningState.BASIC_PASSED if result.passed else ScreeningState.BASIC_REJECTED
         return self._record(job_id, ScreeningStage.DETERMINISTIC, state, result,
-                            input_version_id=input_version_id, metadata=metadata)
+                            input_version_id=input_version_id, metadata=metadata).attempt
+
+    def record_deterministic_evaluation(
+        self, job_id: int, result: DeterministicScreeningResult | ScreeningSkipped | ScreeningFailure, *,
+        input_version_id: int | None, metadata: ScreeningMetadata,
+    ) -> ScreeningWriteResult:
+        """Record an explicitly versioned evaluation, including an unversioned skip.
+
+        Explicit None here means unavailable provenance, even if a version is
+        created before the write. The receipt reflects the write transaction.
+        """
+        if not isinstance(metadata, ScreeningMetadata):
+            raise TypeError("metadata must be a ScreeningMetadata")
+        if isinstance(result, DeterministicScreeningResult):
+            state = ScreeningState.BASIC_PASSED if result.passed else ScreeningState.BASIC_REJECTED
+        elif isinstance(result, ScreeningSkipped):
+            state = ScreeningState.SKIPPED
+        elif isinstance(result, ScreeningFailure):
+            state = ScreeningState.FAILED
+        else:
+            raise TypeError("Unsupported deterministic evaluation result")
+        return self._record(job_id, ScreeningStage.DETERMINISTIC, state, result,
+                            input_version_id=input_version_id, metadata=metadata,
+                            resolve_current_version=False)
 
     def record_ai_result(
         self, job_id: int, result: AIScreeningResult, *, metadata: ScreeningMetadata,
@@ -289,7 +348,7 @@ class ScreeningService:
             raise TypeError("metadata must be a ScreeningMetadata")
         state = ScreeningState.AI_ACCEPTED if result.decision is AIDecision.KEEP else ScreeningState.AI_REJECTED
         return self._record(job_id, ScreeningStage.AI, state, result,
-                            input_version_id=input_version_id, metadata=metadata)
+                            input_version_id=input_version_id, metadata=metadata).attempt
 
     def record_failed_attempt(
         self, job_id: int, stage: ScreeningStage, error_type: str, error_message: str, *,
@@ -298,7 +357,7 @@ class ScreeningService:
         self._validate_stage(stage)
         result = ScreeningFailure(error_type, error_message)
         return self._record(job_id, stage, ScreeningState.FAILED, result,
-                            input_version_id=input_version_id, metadata=metadata)
+                            input_version_id=input_version_id, metadata=metadata).attempt
 
     def record_skipped_attempt(
         self, job_id: int, stage: ScreeningStage, reason: str, *,
@@ -306,7 +365,7 @@ class ScreeningService:
     ) -> ScreeningAttempt:
         self._validate_stage(stage)
         return self._record(job_id, stage, ScreeningState.SKIPPED, ScreeningSkipped(reason),
-                            input_version_id=input_version_id, metadata=None)
+                            input_version_id=input_version_id, metadata=None).attempt
 
     def get_history(self, job_id: int) -> tuple[ScreeningAttempt, ...]:
         self._validate_job_id(job_id)
@@ -316,10 +375,24 @@ class ScreeningService:
             return tuple(self._attempt_from_row(row) for row in rows)
 
     def get_latest_successful_decision(self, job_id: int) -> ScreeningAttempt | None:
-        """Return the newest successful outcome across versions, including history."""
+        """Return the newest decision-bearing success across versions."""
         history = self.get_history(job_id)
-        return next((attempt for attempt in reversed(history)
-                     if attempt.state in _SUCCESSFUL_STATES), None)
+        return next((attempt for attempt in reversed(history) if _is_successful_decision(attempt)), None)
+
+    def get_latest_deterministic_attempt(self, job_id: int, input_version_id: int) -> ScreeningAttempt | None:
+        """Find the latest native evaluation for this version, including non-deciding passes."""
+        self._validate_job_id(job_id)
+        if isinstance(input_version_id, bool) or not isinstance(input_version_id, int) or input_version_id < 1:
+            raise ValueError("input_version_id must be a positive integer")
+        with connect(self.database_path) as db:
+            rows = db.execute("""SELECT * FROM screening_runs
+                WHERE job_id=? AND input_version_id=? AND source_db IS NULL ORDER BY id DESC""",
+                (job_id, input_version_id))
+            for row in rows:
+                attempt = self._attempt_from_row(row)
+                if attempt.stage is ScreeningStage.DETERMINISTIC:
+                    return attempt
+        return None
 
     def get_current_state(self, job_id: int) -> ScreeningCurrentState:
         self._validate_job_id(job_id)
@@ -331,7 +404,8 @@ class ScreeningService:
     def list_matching_eligible_job_ids(self) -> tuple[int, ...]:
         """Return active jobs with an effective AI KEEP for their current version."""
         with connect(self.database_path) as db:
-            # Native success is identified by its stored status. Imported rows
+            # Native decision-bearing success is identified by its stored status.
+            # AI-preserving passes have a separate status. Imported rows
             # need the legacy decoder, and only those newer than the latest
             # native success can affect the decision.
             statuses = sorted(state.value for state in _SUCCESSFUL_STATES)
@@ -363,7 +437,7 @@ class ScreeningService:
                 if row["job_id"] == decided_job_id:
                     continue
                 attempt = self._attempt_from_row(row)
-                if attempt.state in _SUCCESSFUL_STATES:
+                if _is_successful_decision(attempt):
                     decided_job_id = attempt.job_id
                     if _is_matching_eligible(attempt):
                         eligible.append(attempt.job_id)
@@ -372,8 +446,8 @@ class ScreeningService:
     def _record(
         self, job_id: int, stage: ScreeningStage, state: ScreeningState,
         result: ScreeningResult, *, input_version_id: int | None,
-        metadata: ScreeningMetadata | None,
-    ) -> ScreeningAttempt:
+        metadata: ScreeningMetadata | None, resolve_current_version: bool = True,
+    ) -> ScreeningWriteResult:
         self._validate_job_id(job_id)
         self._validate_stage(stage)
         if not isinstance(state, ScreeningState) or state is ScreeningState.UNPROCESSED:
@@ -384,14 +458,25 @@ class ScreeningService:
             db.execute("BEGIN IMMEDIATE")
             job = self._require_job(db, job_id)
             current_version = self._current_version_id(db, job_id)
-            version_id = self._validate_version(db, job_id, input_version_id, current_version)
+            version_id = self._validate_version(db, job_id, input_version_id,
+                                                current_version if resolve_current_version else None)
             # A missing version cannot establish current vacancy provenance.
             # Historical and unversioned attempts remain in history only.
             update_projection = current_version is not None and version_id == current_version
-            if update_projection and state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
-                update_projection = not self._current_state(db, job).has_successful_current_decision
+            preserved_ai_attempt_id = None
+            ai_decision_preserved = False
+            if update_projection and state in {ScreeningState.FAILED, ScreeningState.SKIPPED, ScreeningState.BASIC_PASSED}:
+                effective = self._current_state(db, job).effective_attempt
+                ai_decision_preserved = _preservable_ai_decision(effective)
+                if state is ScreeningState.BASIC_PASSED:
+                    if ai_decision_preserved:
+                        preserved_ai_attempt_id = effective.attempt_id
+                        update_projection = False
+                else:
+                    update_projection = effective is None
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            payload = self._encode_payload(stage, state, result)
+            payload = self._encode_payload(stage, state, result, preserved_ai_attempt_id)
+            status = _PRESERVED_PASS_STATUS if preserved_ai_attempt_id is not None else state.value
             error = result.error_message if isinstance(result, ScreeningFailure) else None
             cursor = db.execute(
                 """INSERT INTO screening_runs
@@ -399,16 +484,17 @@ class ScreeningService:
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                 (job_id, now, metadata.prompt_hash if metadata else None,
                  metadata.provider if metadata else None, metadata.model if metadata else None,
-                 version_id, payload, state.value, error),
+                 version_id, payload, status, error),
             )
             attempt_id = int(cursor.lastrowid)
             if update_projection:
                 self._apply_projection(db, job_id, stage, state, result)
             row = db.execute("SELECT * FROM screening_runs WHERE id=?", (attempt_id,)).fetchone()
-            return self._attempt_from_row(row)
+            return ScreeningWriteResult(self._attempt_from_row(row), current_version, ai_decision_preserved)
 
     @staticmethod
-    def _encode_payload(stage: ScreeningStage, state: ScreeningState, result: ScreeningResult) -> str:
+    def _encode_payload(stage: ScreeningStage, state: ScreeningState, result: ScreeningResult,
+                        preserved_ai_attempt_id: int | None = None) -> str:
         if isinstance(result, DeterministicScreeningResult):
             data = {"passed": result.passed, "reason": result.reason}
         elif isinstance(result, AIScreeningResult):
@@ -427,8 +513,10 @@ class ScreeningService:
             data = {"reason": result.reason}
         else:
             raise TypeError("Unsupported screening result type")
-        return json.dumps({"schema_version": 1, "stage": stage.value, "state": state.value,
-                           "result": data}, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        payload = {"schema_version": 1, "stage": stage.value, "state": state.value, "result": data}
+        if preserved_ai_attempt_id is not None:
+            payload["preserved_ai_attempt_id"] = preserved_ai_attempt_id
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     @staticmethod
     def _apply_projection(
@@ -481,7 +569,7 @@ class ScreeningService:
                                 if version_id is not None and attempt.input_version_id == version_id)
         latest_current = current_history[-1] if current_history else None
         effective = next((attempt for attempt in reversed(current_history)
-                          if attempt.state in _SUCCESSFUL_STATES), None)
+                          if _is_successful_decision(attempt)), None)
         if effective is not None:
             state = effective.state
         else:
@@ -526,10 +614,18 @@ class ScreeningService:
             data = payload["result"]
             if payload.get("schema_version") != 1 or not isinstance(data, dict):
                 raise ValueError("Unsupported screening result payload")
-            if state.value != row["status"]:
+            preserved_ai_attempt_id = payload.get("preserved_ai_attempt_id")
+            if row["status"] == _PRESERVED_PASS_STATUS:
+                if (state is not ScreeningState.BASIC_PASSED
+                        or type(preserved_ai_attempt_id) is not int
+                        or not 0 < preserved_ai_attempt_id < row["id"]):
+                    raise ValueError("Invalid AI-preserving deterministic pass")
+            elif state.value != row["status"] or preserved_ai_attempt_id is not None:
                 raise ValueError("Screening history status does not match its result payload")
             if state is ScreeningState.BASIC_PASSED or state is ScreeningState.BASIC_REJECTED:
                 result: ScreeningResult = DeterministicScreeningResult(**data)
+                if result.passed != (state is ScreeningState.BASIC_PASSED):
+                    raise ValueError("Deterministic result does not match screening state")
             elif state in {ScreeningState.AI_ACCEPTED, ScreeningState.AI_REJECTED}:
                 result = AIScreeningResult(
                     decision=AIDecision(data["decision"]), summary=data["summary"],
@@ -560,6 +656,7 @@ class ScreeningService:
             int(row["id"]), int(row["job_id"]), stage, state, row["run_at"], result,
             row["error"], row["provider"], row["model"], row["prompt_hash"],
             row["input_version_id"], ScreeningOrigin.NATIVE, None, None,
+            preserved_ai_attempt_id,
         )
 
     @staticmethod
