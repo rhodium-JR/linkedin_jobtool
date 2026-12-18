@@ -122,3 +122,40 @@ def test_linkedin_session_classifies_login_timeout_without_browser(monkeypatch, 
     with pytest.raises(AuthenticationRequiredError, match="login"):
         session.run_search(SearchDefinition("Test", "DE", "https://www.linkedin.com/jobs/search/"), lambda _event: None)
     session.close()
+
+
+def test_failed_child_terminal_includes_structured_summary(monkeypatch, tmp_path):
+    summary = ScrapingSummary(searches_selected=1, searches_started=1, searches_failed=1,
+                              warnings=1, browser_cleanup=BrowserCleanupOutcome.SUCCEEDED)
+
+    class FakeDomain:
+        def __init__(self, _path):
+            pass
+
+        def get_scrape_run(self, _run_id):
+            return {"id": "synthetic-run"}
+
+    class FailedEngine:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, _searches, **kwargs):
+            kwargs["issue_callback"](ScrapingIssue(
+                IssueSeverity.ERROR, IssueCategory.LOGIN, "Synthetic login failure"))
+            return ScrapingEngineResult(ScrapeRunStatus.FAILED, summary, (), "AuthenticationRequiredError",
+                                        "Synthetic login failure")
+
+    monkeypatch.setattr("jobtool.scrape_child.SQLiteJobDomainService", FakeDomain)
+    monkeypatch.setattr("jobtool.scrape_child.ScrapingEngine", FailedEngine)
+    request = {"type": "start", "database_path": str(tmp_path / "canonical.sqlite3"),
+               "profile_dir": str(tmp_path / "profile"), "run_id": "synthetic-run",
+               "searches": [{"name": "Synthetic", "country": "DE",
+                             "url": "https://www.linkedin.com/jobs/search/", "result_limit": 3}]}
+    source_out = io.StringIO()
+    assert run_child(io.StringIO(json.dumps(request) + "\n"), source_out) == 1
+    messages = [json.loads(line) for line in source_out.getvalue().splitlines()]
+    terminal = messages[-1]
+    assert terminal["type"] == "failed"
+    assert terminal["error"]["type"] == "AuthenticationRequiredError"
+    assert terminal["summary"]["searches_failed"] == 1
+    assert terminal["summary"]["warnings"] == 1

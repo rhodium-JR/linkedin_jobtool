@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +20,7 @@ from .qt_scrape import ScrapeProcess
 from .services.contracts import ProgressEvent, TaskContext
 from .services.search_config import SearchConfigError, SearchConfigService
 from .services.tasks import TaskCoordinator, TaskResult, TaskState
+from profile_config import resolve_linkedin_profile_dir
 
 
 class MainWindow(QMainWindow):
@@ -250,7 +250,7 @@ class MainWindow(QMainWindow):
         self.scrape_issues.clear()
         self.scrape_current.setText("Current search: —")
         self.scrape_stage.setText("Stage: initialisation")
-        profile = Path(os.environ.get("LINKEDIN_PROFILE_DIR", self.project_root / "linkedin_profile")).expanduser()
+        profile = resolve_linkedin_profile_dir(self.project_root)
         worker = ScrapeProcess(self.db_path, self.project_root, profile)
         self.scrape_process = worker
         worker.message.connect(self._scrape_message)

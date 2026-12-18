@@ -56,12 +56,15 @@ def validate_jsonl_message(line: str | bytes | Mapping[str, Any]) -> dict[str, A
             raise ProtocolError("Success result must contain a summary object")
         _validate_summary(message["result"]["summary"])
     elif kind == "failed":
-        _fields(message, required={"type", "error"}, allowed={"type", "error"})
+        _fields(message, required={"type", "error", "summary"}, allowed={"type", "error", "summary"})
         error = message["error"]
         if (not isinstance(error, dict) or not isinstance(error.get("type"), str)
                 or not error["type"].strip() or not isinstance(error.get("message"), str)
                 or not error["message"].strip()):
             raise ProtocolError("Failure error must contain string 'type' and 'message'")
+        if not isinstance(message["summary"], dict):
+            raise ProtocolError("Failure summary must be an object")
+        _validate_summary(message["summary"])
     elif kind == "cancelled":
         _fields(message, required={"type", "summary", "request_id"}, allowed={"type", "message", "summary", "request_id"})
         if "message" in message and not isinstance(message["message"], str):
@@ -78,6 +81,8 @@ def validate_jsonl_message(line: str | bytes | Mapping[str, Any]) -> dict[str, A
             raise ProtocolError("Issue must contain string severity, category, and message fields")
         if issue["severity"] not in {"warning", "error"} or not issue["message"].strip():
             raise ProtocolError("Issue severity or message is invalid")
+        if "extraction_failed" in issue and issue["extraction_failed"] is not None and not isinstance(issue["extraction_failed"], bool):
+            raise ProtocolError("Issue extraction_failed must be a boolean or null")
     elif kind == "status":
         _fields(message, required={"type", "status"}, allowed={"type", "status", "message", "search_name"})
         if message["status"] not in {"login_required", "login_resumed", "browser_started", "results_loading"}:

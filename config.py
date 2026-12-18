@@ -1,6 +1,7 @@
 """Central paths and settings with personal-first configuration."""
 from pathlib import Path
 import os
+from profile_config import resolve_linkedin_profile_dir
 
 PROJECT_DIR = Path(__file__).resolve().parent
 EXAMPLES_DIR = PROJECT_DIR / "examples"
@@ -25,9 +26,7 @@ TRANSFERABLE_SKILLS_FILE = MY_PROFILE_DIR / "Transferable_Skills_Evidence_Bank.t
 COVER_LETTER_TEMPLATE_FILE = MY_PROFILE_DIR / "Cover_Letter_Template.tex"
 
 # Keep the persistent LinkedIn browser session configurable.
-LINKEDIN_PROFILE_DIR = Path(
-    os.getenv("LINKEDIN_PROFILE_DIR", str(PROJECT_DIR / "linkedin_profile"))
-).expanduser()
+LINKEDIN_PROFILE_DIR = resolve_linkedin_profile_dir(PROJECT_DIR)
 
 # Resolve local database and log locations.
 ALL_JOBS_DB = OUTPUT_DIR / "all_jobs.db"

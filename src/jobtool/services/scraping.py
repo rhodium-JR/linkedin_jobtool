@@ -250,6 +250,7 @@ class ScrapingIssue:
     job_url: str | None = None
     linkedin_id: str | None = None
     processing_continued: bool = False
+    extraction_failed: bool | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.severity, IssueSeverity):
@@ -262,6 +263,8 @@ class ScrapingIssue:
             object.__setattr__(self, field_name, _optional_text(getattr(self, field_name), field_name))
         if not isinstance(self.processing_continued, bool):
             raise TypeError("processing_continued must be a boolean")
+        if self.extraction_failed is not None and not isinstance(self.extraction_failed, bool):
+            raise TypeError("extraction_failed must be a boolean or None")
 
 
 class BrowserCleanupOutcome(str, Enum):

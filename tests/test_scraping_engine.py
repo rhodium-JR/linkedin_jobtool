@@ -160,6 +160,7 @@ def test_extractor_warnings_and_failures_are_reported_structurally(tmp_path):
     assert result.summary.warnings == 2
     assert result.summary.extraction_failures == 1
     assert all(item.category.value == "extraction" for item in result.issues)
+    assert [item.extraction_failed for item in result.issues] == [False, True]
     domain.finish_scrape_run(run_id, result.status, result.summary)
 
 

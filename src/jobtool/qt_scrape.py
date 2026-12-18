@@ -132,7 +132,8 @@ class ScrapeProcess(QObject):
             elif kind == "issue":
                 issue = message["issue"]
                 self.warning_count += issue.get("severity") == "warning"
-                self.extraction_failures += issue.get("category") == "extraction"
+                self.extraction_failures += (issue.get("category") == "extraction"
+                                             and issue.get("extraction_failed") is True)
                 self.unresolved_identities += issue.get("category") == "identity"
                 if issue.get("category") == "search" and issue.get("severity") == "error":
                     self.failed_searches += 1
@@ -175,17 +176,37 @@ class ScrapeProcess(QObject):
         terminal_kind = self.terminal.get("type") if self.terminal else None
         if terminal_kind == "succeeded":
             child_summary = self.terminal.get("result", {}).get("summary", {})
+        elif terminal_kind == "failed":
+            child_summary = self.terminal.get("summary", {})
         elif terminal_kind == "cancelled":
             child_summary = self.terminal.get("summary", {})
         persisted_observations = len(self.domain.get_observations(run_id=self.run_id))
         unresolved = max(0, int(run["jobs_discovered"]) - persisted_observations)
         self.unresolved_identities = max(self.unresolved_identities, unresolved)
-        started = min(self.started, len(self.searches))
-        completed = min(self.finished_searches, started)
-        failed = min(self.failed_searches, started - completed)
-        if (started != self.started or completed != self.finished_searches
-                or failed != self.failed_searches):
-            self.protocol_error = self.protocol_error or "Child search progress counters are inconsistent"
+        if child_summary:
+            if child_summary["searches_selected"] != len(self.searches):
+                self.protocol_error = self.protocol_error or "Child summary selected-search count did not match request"
+            persisted_counts = {
+                "jobs_discovered": int(run["jobs_discovered"]), "new_jobs": int(run["new_jobs"]),
+                "updated_jobs": int(run["updated_jobs"]), "unchanged_jobs": int(run["unchanged_jobs"]),
+                "repeated_observations": int(run["repeated_observations"]),
+            }
+            if any(child_summary.get(name) != value for name, value in persisted_counts.items()):
+                self.protocol_error = self.protocol_error or "Child summary persistence counts did not match canonical run"
+            started = child_summary["searches_started"]
+            completed = child_summary["searches_completed"]
+            failed = child_summary["searches_failed"]
+            extraction_failures = child_summary["extraction_failures"]
+            warnings = child_summary["warnings"]
+        else:
+            started = min(self.started, len(self.searches))
+            completed = min(self.finished_searches, started)
+            failed = min(self.failed_searches, started - completed)
+            extraction_failures = self.extraction_failures
+            warnings = self.warning_count
+            if (started != self.started or completed != self.finished_searches
+                    or failed != self.failed_searches):
+                self.protocol_error = self.protocol_error or "Child search progress counters are inconsistent"
         try:
             cleanup = BrowserCleanupOutcome(child_summary.get(
                 "browser_cleanup", BrowserCleanupOutcome.UNKNOWN.value))
@@ -201,8 +222,8 @@ class ScrapeProcess(QObject):
             jobs_discovered=int(run["jobs_discovered"]), new_jobs=int(run["new_jobs"]),
             updated_jobs=int(run["updated_jobs"]), unchanged_jobs=int(run["unchanged_jobs"]),
             repeated_observations=int(run["repeated_observations"]),
-            extraction_failures=self.extraction_failures,
-            warnings=self.warning_count,
+            extraction_failures=extraction_failures,
+            warnings=warnings,
             cancellation_requested=self.cancel_requested,
             cancellation_completed=(self.cancel_requested and terminal_kind == "cancelled"
                                     and self.protocol_error is None),

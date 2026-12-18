@@ -109,13 +109,37 @@ def test_invalid_protocol_record_fails_the_run(tmp_path):
 
 
 def test_failed_terminal_message_is_recorded(tmp_path):
+    failed_summary = {**SUMMARY, "searches_started": 1, "searches_completed": 0, "searches_failed": 1}
     code = ("import sys,json; sys.stdin.readline(); "
-            "print(json.dumps({'type':'failed','error':{'type':'BrowserError','message':'synthetic startup failure'}}),flush=True); "
+            "print(json.dumps({'type':'progress','stage':'search_started','current':1,'total':1}),flush=True); "
+            "print(json.dumps({'type':'issue','issue':{'severity':'error','category':'login','message':'synthetic login timeout'}}),flush=True); "
+            "print(json.dumps({'type':'failed','error':{'type':'BrowserError','message':'synthetic startup failure'},'summary':" + repr(failed_summary) + "}),flush=True); "
             "sys.exit(1)")
     outcome, run, _, _ = runner(tmp_path, code)
     assert outcome["status"] == "failed"
     assert run["error_type"] == "BrowserError"
     assert run["error_message"] == "synthetic startup failure"
+    assert outcome["summary"].searches_failed == 1
+    assert run["searches_failed"] == 1
+
+
+def test_extraction_warnings_and_failures_use_structured_summary(tmp_path):
+    summary = {**SUMMARY, "warnings": 3, "extraction_failures": 1}
+    issues = [
+        {"severity": "warning", "category": "extraction", "message": "No cards", "extraction_failed": False},
+        {"severity": "warning", "category": "extraction", "message": "Card failed", "extraction_failed": True},
+        {"severity": "warning", "category": "identity", "message": "Unresolved identity"},
+        {"severity": "error", "category": "search", "message": "Search warning"},
+    ]
+    code = ("import sys,json; sys.stdin.readline(); "
+            + "\n".join("print(json.dumps({'type':'issue','issue':" + repr(issue) + "}),flush=True)" for issue in issues)
+            + "; print(json.dumps({'type':'succeeded','result':{'summary':" + repr(summary) + "}}),flush=True)")
+    outcome, run, _, _ = runner(tmp_path, code)
+    assert outcome["status"] == "succeeded"
+    assert outcome["summary"].extraction_failures == 1
+    assert outcome["summary"].warnings == 3
+    assert run["extraction_failures"] == 1
+    assert run["warnings"] == 3
 
 
 def test_startup_failure_is_not_reported_as_success(tmp_path):

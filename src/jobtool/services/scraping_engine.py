@@ -83,7 +83,8 @@ class ScrapingEngine:
                     extraction_failures += 1
                 issue(ScrapingIssue(IssueSeverity.WARNING, IssueCategory.EXTRACTION,
                                     message, search_name=search.name, job_url=job_url,
-                                    processing_continued=True))
+                                    processing_continued=True,
+                                    extraction_failed=getattr(reported, "extraction_failed", True)))
 
         def summary() -> ScrapingSummary:
             run = domain.get_scrape_run(run_id)
@@ -124,7 +125,7 @@ class ScrapingEngine:
                         extraction_failures += 1
                         issue(ScrapingIssue(IssueSeverity.WARNING, IssueCategory.EXTRACTION,
                                             f"Could not map extracted job: {exc}", search_name=search.name,
-                                            processing_continued=True))
+                                            processing_continued=True, extraction_failed=True))
                         return
                     emit(ScrapingStage.JOB_PERSISTENCE, message="Recording job observation",
                          search_name=search.name)

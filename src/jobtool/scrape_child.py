@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 from dataclasses import asdict
@@ -11,7 +10,7 @@ from pathlib import Path
 from .integrations.linkedin import LinkedInBrowserSession
 from .services.contracts import TaskContext
 from .services.job_domain import SQLiteJobDomainService, ScrapeRunStatus
-from .services.scraping import SearchDefinition
+from .services.scraping import ScrapingSummary, SearchDefinition
 from .services.scraping_engine import ScrapingEngine
 from .services.jsonl_protocol import validate_jsonl_message
 
@@ -25,6 +24,7 @@ def _wire(value):
 def run_child(source_in=None, source_out=None) -> int:
     source_in = source_in or sys.stdin
     source_out = source_out or sys.stdout
+    summary = ScrapingSummary()
     lock = threading.Lock()
 
     def send(message):
@@ -42,6 +42,7 @@ def run_child(source_in=None, source_out=None) -> int:
         searches = tuple(SearchDefinition(**item) for item in request["searches"])
         if not searches:
             raise ValueError("At least one search is required")
+        summary = ScrapingSummary(searches_selected=len(searches))
         cancellation = threading.Event()
         cancel_request_id = {"value": None}
 
@@ -83,22 +84,24 @@ def run_child(source_in=None, source_out=None) -> int:
                                 context=TaskContext(cancellation_check=cancellation.is_set),
                                 progress=progress,
                                 issue_callback=lambda issue: send({"type": "issue", "issue": asdict(issue)}))
-        summary = asdict(result.summary)
+        summary = result.summary
         if result.status is ScrapeRunStatus.CANCELLED:
             send({"type": "cancelled", "request_id": cancel_request_id["value"],
                   "message": "Browser cleanup was attempted",
-                  "summary": summary})
+                  "summary": asdict(summary)})
             return 0
         if result.status is ScrapeRunStatus.FAILED:
             send({"type": "failed", "error": {"type": result.error_type or "ScrapingError",
-                                                   "message": result.error_message or "Scrape failed"}})
+                                                   "message": result.error_message or "Scrape failed"},
+                  "summary": asdict(summary)})
             return 1
-        send({"type": "succeeded", "result": {"summary": summary}})
+        send({"type": "succeeded", "result": {"summary": asdict(summary)}})
         return 0
     except Exception as exc:
         print(f"Scrape child failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         try:
-            send({"type": "failed", "error": {"type": type(exc).__name__, "message": str(exc) or type(exc).__name__}})
+            send({"type": "failed", "error": {"type": type(exc).__name__, "message": str(exc) or type(exc).__name__},
+                  "summary": asdict(summary)})
         except Exception:
             pass
         return 1
