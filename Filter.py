@@ -5,15 +5,25 @@ Only phrase matching is tightened to avoid accidental substring matches.
 """
 import json
 import sqlite3
+import sys
 import time
-import re
-import unicodedata
 from datetime import datetime
+from pathlib import Path
 from openai import OpenAI
 from config import (ALL_JOBS_DB, FILTER_MODEL, FILTER_PROMPT, LOG_FILE, FILTERS_MODULE,
     SEARCH_PREFERENCES_FILE, EXAMPLE_SEARCH_PREFERENCES_FILE)
 from database import connect_database, initialise_databases, upsert_accepted_job, remove_accepted_job
 from progress_tracker import ProgressTracker
+
+# The legacy launcher executes this file directly from the repository root;
+# expose the existing src-layout package to that script without installation.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from jobtool.services.filter_rules import (
+    evaluate_basic_filters,
+    matches_filter_phrase,
+    normalise_filter_text,
+)
 
 # Load the user's editable basic-filter settings.
 TITLE_FILTERS, DESCRIPTION_FILTERS, LOCATION_FILTERS, COMPANY_FILTERS = FILTERS_MODULE.get_filters()
@@ -32,41 +42,11 @@ def load_prompt():
         "{preferences}", preferences or "No candidate preferences supplied."
     )
 
-# Normalise Unicode, punctuation and whitespace for reliable matching.
-def normalise_filter_text(value):
-    value = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
-    return " ".join(value.split())
-
-# Match a whole word or phrase, avoiding accidental partial matches.
-def matches_filter_phrase(field_text, phrase):
-    needle = normalise_filter_text(phrase)
-    if not needle:
-        return False
-    pattern = rf"(?<!\w){re.escape(needle)}(?!\w)"
-    return re.search(pattern, field_text, flags=re.UNICODE) is not None
-
 # Check each job field against its corresponding exclusion list.
 def check_basic_filters(job):
-    fields = {
-        "title": normalise_filter_text(job["title"]),
-        "description": normalise_filter_text(job["description"]),
-        "location": normalise_filter_text(job["location"]),
-        "company": normalise_filter_text(job["company"]),
-    }
-    for text, reason in TITLE_FILTERS:
-        if matches_filter_phrase(fields["title"], text):
-            return reason
-    for text, reason in DESCRIPTION_FILTERS:
-        if matches_filter_phrase(fields["description"], text):
-            return reason
-    for text, reason in LOCATION_FILTERS:
-        if matches_filter_phrase(fields["location"], text):
-            return reason
-    for text, reason in COMPANY_FILTERS:
-        if matches_filter_phrase(fields["company"], text):
-            return reason
-    return None
+    return evaluate_basic_filters(
+        job, TITLE_FILTERS, DESCRIPTION_FILTERS, LOCATION_FILTERS, COMPANY_FILTERS
+    )
 
 # Send one job to the AI filter and parse its JSON response.
 def analyse_job(job, prompt):
