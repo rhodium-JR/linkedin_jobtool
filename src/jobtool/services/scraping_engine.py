@@ -96,6 +96,8 @@ class ScrapingEngine:
                 def process(event: object) -> None:
                     nonlocal extraction_failures
                     context.raise_if_cancelled()
+                    emit(ScrapingStage.JOB_EXTRACTION, message="Mapping extracted job",
+                         search_name=search.name)
                     try:
                         job: ExtractedJob = event_data_to_extracted_job(event, search=search)
                     except Exception as exc:
@@ -107,6 +109,10 @@ class ScrapingEngine:
                     emit(ScrapingStage.JOB_PERSISTENCE, message="Recording job observation",
                          search_name=search.name)
                     result = domain.record_observation(run_id, job)
+                    persisted_run = domain.get_scrape_run(run_id)
+                    emit(ScrapingStage.JOB_PERSISTENCE,
+                         current=int(persisted_run["jobs_discovered"]) if persisted_run else None,
+                         message="Observation processed", search_name=search.name)
                     if not result.persisted:
                         issue(ScrapingIssue(IssueSeverity.WARNING, IssueCategory.IDENTITY,
                                             f"Job identity unresolved: {result.decision.kind.value}",
@@ -116,6 +122,7 @@ class ScrapingEngine:
                 try:
                     emit(ScrapingStage.RESULTS_LOADING, message="Loading search results", search_name=search.name)
                     session.run_search(search, process)
+                    context.raise_if_cancelled()
                 except TaskCancelled:
                     raise
                 except Exception as exc:

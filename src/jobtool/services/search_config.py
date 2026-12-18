@@ -35,8 +35,6 @@ class SearchConfigService:
             raise
         except Exception as exc:
             raise SearchConfigError(f"Could not load {selected}: {exc}") from exc
-        if len({item.name for item in result}) != len(result):
-            raise SearchConfigError("Search names must be unique")
         return result
 
     @staticmethod

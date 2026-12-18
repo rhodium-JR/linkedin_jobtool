@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import pytest
-
 from jobtool.data import initialize
 from jobtool.services.contracts import TaskCancelled, TaskContext
 from jobtool.services.job_domain import ScrapeRunStatus, SQLiteJobDomainService
@@ -65,6 +63,7 @@ def test_engine_maps_provenance_records_each_event_once_and_closes(tmp_path):
     assert len(domain.get_observations(run_id=run_id)) == 1
     assert domain.get_observations(run_id=run_id)[0]["search_name"] == SEARCH.name
     assert session.started == session.closed == 1
+    domain.finish_scrape_run(run_id, result.status, result.summary)
 
 
 def test_engine_surfaces_unresolved_identity_and_search_failure(tmp_path):
@@ -82,6 +81,7 @@ def test_engine_surfaces_unresolved_identity_and_search_failure(tmp_path):
     assert any(issue.category.value == "identity" for issue in result.issues)
     assert any(issue.category.value == "search" for issue in result.issues)
     assert session.closed == 1
+    domain.finish_scrape_run(run_id, result.status, result.summary)
 
 
 def test_engine_cancellation_before_first_search_does_not_start_session(tmp_path):
@@ -92,6 +92,7 @@ def test_engine_cancellation_before_first_search_does_not_start_session(tmp_path
     assert result.status is ScrapeRunStatus.CANCELLED
     assert result.summary.cancellation_requested and result.summary.cancellation_completed
     assert session.started == session.closed == 0
+    domain.finish_scrape_run(run_id, result.status, result.summary)
 
 
 def test_engine_closes_session_after_search_exception(tmp_path):
@@ -100,3 +101,37 @@ def test_engine_closes_session_after_search_exception(tmp_path):
     result = engine.run((SEARCH,), run_id=run_id, context=TaskContext(), domain=domain)
     assert result.summary.searches_failed == 1
     assert session.closed == 1
+
+
+def test_engine_closes_session_when_browser_start_fails(tmp_path):
+    class BrokenStart(Session):
+        def start(self):
+            raise RuntimeError("synthetic browser startup failure")
+
+    session = BrokenStart()
+    engine, domain, run_id = setup(tmp_path, session)
+    result = engine.run((SEARCH,), run_id=run_id, context=TaskContext(), domain=domain)
+    assert result.status is ScrapeRunStatus.FAILED
+    assert result.summary.browser_cleanup is not None
+    assert session.closed == 1
+
+
+def test_engine_cancellation_between_jobs_keeps_completed_observation(tmp_path):
+    cancellation = {"requested": False}
+
+    class CancellingSession(Session):
+        def run_search(self, search, on_job):
+            on_job(Event("https://www.linkedin.com/jobs/view/456/"))
+            cancellation["requested"] = True
+            on_job(Event("https://www.linkedin.com/jobs/view/789/"))
+
+    session = CancellingSession([[]])
+    engine, domain, run_id = setup(tmp_path, session)
+    result = engine.run((SEARCH,), run_id=run_id,
+                        context=TaskContext(cancellation_check=lambda: cancellation["requested"]),
+                        domain=domain)
+    assert result.status is ScrapeRunStatus.CANCELLED
+    assert result.summary.jobs_discovered == result.summary.new_jobs == 1
+    assert len(domain.get_observations(run_id=run_id)) == 1
+    assert session.closed == 1
+    domain.finish_scrape_run(run_id, result.status, result.summary)

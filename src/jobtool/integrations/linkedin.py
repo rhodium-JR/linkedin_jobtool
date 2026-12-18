@@ -38,7 +38,7 @@ class LinkedInBrowserSession:
 
     def run_search(self, search: SearchDefinition, on_job: Callable[[object], None]) -> None:
         from custom_linkedin_scraper import Query, QueryOptions
-        from custom_linkedin_scraper import ScraperCallbackError
+        from custom_linkedin_scraper import ScraperCallbackError, ScraperCancelled
         from jobtool.services.contracts import TaskCancelled
 
         self._job_callback = on_job
@@ -47,6 +47,8 @@ class LinkedInBrowserSession:
                 Query(search.url),
                 options=QueryOptions(limit=search.result_limit or 200),
             )
+        except ScraperCancelled as exc:
+            raise TaskCancelled(str(exc)) from exc
         except ScraperCallbackError as exc:
             if isinstance(exc.__cause__, TaskCancelled):
                 raise exc.__cause__

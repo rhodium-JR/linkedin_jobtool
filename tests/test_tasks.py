@@ -61,3 +61,15 @@ def test_task_cancelled_exception_is_structured():
     coordinator = TaskCoordinator()
     result = coordinator.run("cancel", lambda _ctx: (_ for _ in ()).throw(TaskCancelled("stop")))
     assert result.state is TaskState.CANCELLED
+
+
+def test_external_process_reserves_the_same_single_task_gate():
+    coordinator = TaskCoordinator()
+    task_id = coordinator.reserve_external("child process")
+    assert coordinator.is_active
+    with pytest.raises(TaskAlreadyRunning):
+        coordinator.run("overlap", lambda _ctx: None)
+    assert coordinator.request_cancellation(task_id)
+    result = coordinator.finish_external(task_id, TaskState.CANCELLED)
+    assert result.state is TaskState.CANCELLED
+    assert not coordinator.is_active

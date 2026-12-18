@@ -237,6 +237,10 @@ class LinkedinScraper:
                 self.driver.current_url
                 return
             except WebDriverException:
+                try:
+                    self.driver.quit()
+                except WebDriverException:
+                    pass
                 self.driver = None
 
         # Build the Chrome launch options.
@@ -309,6 +313,7 @@ class LinkedinScraper:
                 # Restore the original search after authentication completes.
                 if search_url and current_url.rstrip("/") != search_url.lower().rstrip("/"):
                     self.driver.get(search_url)
+                self._status("login_resumed")
                 return
             time.sleep(2)
 
@@ -907,6 +912,7 @@ class LinkedinScraper:
 
                 # Try the next numbered page after scrolling stalls.
                 if unchanged_rounds >= 4 and collected < limit:
+                    self._checkpoint()
                     if self._advance_page():
                         unchanged_rounds = 0
                         continue

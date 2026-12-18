@@ -85,6 +85,44 @@ class TaskCoordinator:
             )
             return True
 
+    def reserve_external(self, name: str) -> str:
+        """Reserve the single-task gate for work supervised outside this process."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Task name must not be empty")
+        task_id = uuid4().hex
+        with self._lock:
+            if self._active_id is not None:
+                raise TaskAlreadyRunning(f"Task already active: {self._snapshot.name if self._snapshot else self._active_id}")
+            self._active_id = task_id
+            self._cancel_event = Event()
+            self._snapshot = TaskSnapshot(task_id, name, TaskState.RUNNING)
+        return task_id
+
+    def report_external_progress(self, task_id: str, event: ProgressEvent) -> bool:
+        if not isinstance(event, ProgressEvent):
+            raise TypeError("event must be a ProgressEvent")
+        with self._lock:
+            if self._active_id != task_id or self._snapshot is None:
+                return False
+            state = TaskState.CANCELLATION_REQUESTED if self._cancel_event and self._cancel_event.is_set() else TaskState.RUNNING
+            self._snapshot = TaskSnapshot(task_id, self._snapshot.name, state, event)
+            return True
+
+    def finish_external(self, task_id: str, state: TaskState, *, value: object = None,
+                        error_type: str | None = None, error_message: str | None = None) -> TaskResult[object]:
+        if state not in {TaskState.SUCCEEDED, TaskState.CANCELLED, TaskState.FAILED}:
+            raise ValueError("External task must finish in a terminal state")
+        with self._lock:
+            if self._active_id != task_id or self._snapshot is None:
+                raise TaskAlreadyRunning("External task does not own the active task slot")
+            name = self._snapshot.name
+            result = TaskResult(task_id, name, state, value, error_type, error_message)
+            self._snapshot = TaskSnapshot(task_id, name, state, self._snapshot.progress)
+            self._last_result = result
+            self._active_id = None
+            self._cancel_event = None
+            return result
+
     def run(
         self,
         name: str,
