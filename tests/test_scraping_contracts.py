@@ -125,6 +125,10 @@ def test_identity_decisions_are_explicit_and_validated():
 def test_progress_issue_and_summary_structures():
     progress = ScrapingProgress(ScrapingStage.JOB_EXTRACTION, current=2, total=None, message="Extracted", search_name="Data")
     assert progress.total is None
+    observed = ScrapingProgress(ScrapingStage.JOB_PERSISTENCE, jobs_discovered=3, new_jobs=2)
+    assert observed.jobs_discovered == 3 and observed.new_jobs == 2
+    with pytest.raises(ValueError):
+        ScrapingProgress(ScrapingStage.JOB_PERSISTENCE, jobs_discovered=True)
     assert ScrapingIssue(IssueSeverity.WARNING, IssueCategory.EXTRACTION, "Missing description", processing_continued=True).processing_continued
     summary = ScrapingSummary(
         searches_selected=2,

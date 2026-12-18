@@ -31,13 +31,18 @@ def validate_jsonl_message(line: str | bytes | Mapping[str, Any]) -> dict[str, A
         raise ProtocolError("Protocol record must be a JSON object")
     kind = message.get("type")
     if kind == "progress":
-        _fields(message, required={"type", "stage"}, allowed={"type", "stage", "current", "total", "message", "search_name"})
+        count_fields = {"jobs_discovered", "new_jobs", "updated_jobs", "unchanged_jobs", "repeated_observations"}
+        _fields(message, required={"type", "stage"}, allowed={"type", "stage", "current", "total", "message", "search_name"} | count_fields)
         if not isinstance(message["stage"], str):
             raise ProtocolError("Progress stage must be a string")
         for field in ("current", "total"):
             value = message.get(field)
             if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
                 raise ProtocolError(f"Progress {field} must be an integer or null")
+        for field in count_fields:
+            value = message.get(field)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ProtocolError(f"Progress {field} must be a non-negative integer")
         for field in ("message", "search_name"):
             if message.get(field) is not None and not isinstance(message[field], str):
                 raise ProtocolError(f"Progress {field} must be a string or null")

@@ -232,12 +232,14 @@ class ScrapeProcess(QObject):
                 status = ScrapeRunStatus.FAILED
                 error = self.terminal["error"]
                 message = error["message"]
-            elif exit_code == 0 and self.terminal and self.terminal["type"] == "succeeded":
+            elif (exit_code == 0 and not crashed and self.terminal
+                  and self.terminal["type"] == "succeeded"):
                 status = ScrapeRunStatus.SUCCEEDED
                 message = None
             else:
                 status = ScrapeRunStatus.FAILED
-                message = "Child exited without a valid success message" if self.terminal is None else f"Child exited with code {exit_code}"
+                message = ("Child exited without a valid success message" if self.terminal is None
+                           else "Child crashed unexpectedly" if crashed else f"Child exited with code {exit_code}")
             error = (self.terminal or {}).get("error", {})
             self.domain.finish_scrape_run(
                 self.run_id, status, summary,

@@ -19,6 +19,10 @@ class SearchSession(Protocol):
     def close(self) -> None: ...
 
 
+class AuthenticationRequiredError(RuntimeError):
+    """The browser could not complete the required LinkedIn sign-in."""
+
+
 @dataclass(frozen=True)
 class ScrapingEngineResult:
     status: ScrapeRunStatus
@@ -51,8 +55,10 @@ class ScrapingEngine:
         session: SearchSession | None = None
 
         def emit(stage: ScrapingStage, *, current: int | None = None, total: int | None = None,
-                 message: str | None = None, search_name: str | None = None) -> None:
-            item = ScrapingProgress(stage, current, total, message, search_name)
+                 message: str | None = None, search_name: str | None = None,
+                 counts: dict[str, int] | None = None) -> None:
+            item = ScrapingProgress(stage, current, total, message, search_name,
+                                    **(counts or {}))
             if progress is not None:
                 progress(item)
             context.report_progress(stage.value, current, total, message)
@@ -64,6 +70,20 @@ class ScrapingEngine:
                 warnings += 1
             if issue_callback is not None:
                 issue_callback(item)
+
+        def collect_extraction_issues(search: SearchDefinition) -> None:
+            nonlocal extraction_failures
+            drain = getattr(session, "drain_issues", None)
+            if not callable(drain):
+                return
+            for reported in drain():
+                message = getattr(reported, "message", str(reported))
+                job_url = getattr(reported, "job_url", None)
+                if getattr(reported, "extraction_failed", True):
+                    extraction_failures += 1
+                issue(ScrapingIssue(IssueSeverity.WARNING, IssueCategory.EXTRACTION,
+                                    message, search_name=search.name, job_url=job_url,
+                                    processing_continued=True))
 
         def summary() -> ScrapingSummary:
             run = domain.get_scrape_run(run_id)
@@ -112,7 +132,10 @@ class ScrapingEngine:
                     persisted_run = domain.get_scrape_run(run_id)
                     emit(ScrapingStage.JOB_PERSISTENCE,
                          current=int(persisted_run["jobs_discovered"]) if persisted_run else None,
-                         message="Observation processed", search_name=search.name)
+                         message="Observation processed", search_name=search.name,
+                         counts=({name: int(persisted_run[name]) for name in
+                                  ("jobs_discovered", "new_jobs", "updated_jobs", "unchanged_jobs",
+                                   "repeated_observations")} if persisted_run else None))
                     if not result.persisted:
                         issue(ScrapingIssue(IssueSeverity.WARNING, IssueCategory.IDENTITY,
                                             f"Job identity unresolved: {result.decision.kind.value}",
@@ -120,19 +143,29 @@ class ScrapingEngine:
                                             linkedin_id=job.linkedin_id, processing_continued=True))
 
                 try:
-                    emit(ScrapingStage.RESULTS_LOADING, message="Loading search results", search_name=search.name)
-                    session.run_search(search, process)
-                    context.raise_if_cancelled()
-                except TaskCancelled:
-                    raise
-                except Exception as exc:
-                    search_had_error = True
-                    failed += 1
-                    issue(ScrapingIssue(IssueSeverity.ERROR, IssueCategory.SEARCH,
-                                        f"Search failed: {type(exc).__name__}: {exc}",
-                                        search_name=search.name, processing_continued=True))
-                else:
-                    completed += 1
+                    try:
+                        emit(ScrapingStage.RESULTS_LOADING, message="Loading search results", search_name=search.name)
+                        session.run_search(search, process)
+                        context.raise_if_cancelled()
+                    except AuthenticationRequiredError as exc:
+                        failed += 1
+                        issue(ScrapingIssue(IssueSeverity.ERROR, IssueCategory.LOGIN,
+                                            str(exc), search_name=search.name,
+                                            processing_continued=False))
+                        fatal = exc
+                        break
+                    except TaskCancelled:
+                        raise
+                    except Exception as exc:
+                        search_had_error = True
+                        failed += 1
+                        issue(ScrapingIssue(IssueSeverity.ERROR, IssueCategory.SEARCH,
+                                            f"Search failed: {type(exc).__name__}: {exc}",
+                                            search_name=search.name, processing_continued=True))
+                    else:
+                        completed += 1
+                finally:
+                    collect_extraction_issues(search)
                 if not search_had_error:
                     emit(ScrapingStage.SEARCH_COMPLETED, current=index, total=len(selected),
                          message=f"Completed {search.name}", search_name=search.name)

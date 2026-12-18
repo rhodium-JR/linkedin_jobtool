@@ -6,6 +6,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from jobtool.services.contracts import TaskContext
+from jobtool.services.scraping import SearchDefinition
+from jobtool.services.search_config import SearchConfigService
 from jobtool.ui import MainWindow
 
 
@@ -23,6 +25,9 @@ class CloseEvent:
 
 def test_close_waits_for_coordinated_background_task(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr(SearchConfigService, "load", lambda self: (
+        SearchDefinition("Synthetic", "DE", "https://www.linkedin.com/jobs/search/"),))
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     started = threading.Event()

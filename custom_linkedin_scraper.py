@@ -66,6 +66,13 @@ class ScraperCallbackError(Exception):
     """A desktop callback failed and must not be swallowed as a card error."""
 
 
+@dataclass(frozen=True)
+class ScraperIssue:
+    message: str
+    job_url: str | None = None
+    extraction_failed: bool = True
+
+
 # Define the events supported by the existing callbacks.
 class Events(Enum):
     BEGIN = "begin"
@@ -199,6 +206,10 @@ class LinkedinScraper:
     def _status(self, value):
         if self.status_callback is not None:
             self.status_callback(value)
+
+    def _report_issue(self, message, job_url=None, *, extraction_failed=True):
+        if self.propagate_callback_errors:
+            self.emit(Events.ERROR, ScraperIssue(message, job_url, extraction_failed))
 
     # Build Chrome options without changing the user's normal profile.
     def _build_options(self):
@@ -817,6 +828,8 @@ class LinkedinScraper:
                     len(job_links),
                     self.driver.find_element(By.TAG_NAME, "body").text[:500],
                 )
+                self._report_issue("No job cards were detected on the search results page",
+                                   extraction_failed=False)
             else:
                 logger.info("Detected %s job cards on initial page.", len(cards))
             self.emit(Events.BEGIN, EventBegin(job_total=len(cards)))
@@ -839,6 +852,7 @@ class LinkedinScraper:
                     if collected >= limit:
                         break
 
+                    link = None
                     try:
                         # Refresh the card list after any detail-pane interaction.
                         current_cards = self._find_cards()
@@ -876,6 +890,7 @@ class LinkedinScraper:
                             logger.warning(
                                 "Job card had no title after extraction: %s", link
                             )
+                            self._report_issue("Job card had no title after extraction", link)
                             continue
 
                         # Mark the job seen only after successful extraction.
@@ -903,6 +918,7 @@ class LinkedinScraper:
                             raise
                         # Log one failed card without ending the whole search.
                         logger.warning("Could not extract one job: %s", exc)
+                        self._report_issue(f"Could not extract one job: {type(exc).__name__}: {exc}", link)
 
                 # Count rounds that produced no new jobs.
                 if new_jobs_this_round == 0:

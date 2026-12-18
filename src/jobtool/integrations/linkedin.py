@@ -24,7 +24,9 @@ class LinkedInBrowserSession:
             status_callback=status_callback, propagate_callback_errors=True,
         )
         self._job_callback: Callable[[object], None] | None = None
+        self._issues: list[object] = []
         self._scraper.on(Events.DATA, self._forward_job)
+        self._scraper.on(Events.ERROR, self._issues.append)
         self._started = False
 
     def _forward_job(self, event: object) -> None:
@@ -38,8 +40,9 @@ class LinkedInBrowserSession:
 
     def run_search(self, search: SearchDefinition, on_job: Callable[[object], None]) -> None:
         from custom_linkedin_scraper import Query, QueryOptions
-        from custom_linkedin_scraper import ScraperCallbackError, ScraperCancelled
+        from custom_linkedin_scraper import ScraperCallbackError, ScraperCancelled, TimeoutException
         from jobtool.services.contracts import TaskCancelled
+        from jobtool.services.scraping_engine import AuthenticationRequiredError
 
         self._job_callback = on_job
         try:
@@ -49,6 +52,11 @@ class LinkedInBrowserSession:
             )
         except ScraperCancelled as exc:
             raise TaskCancelled(str(exc)) from exc
+        except TimeoutException as exc:
+            message = str(exc)
+            if "login" in message.casefold() or "authentication" in message.casefold():
+                raise AuthenticationRequiredError(message) from exc
+            raise
         except ScraperCallbackError as exc:
             if isinstance(exc.__cause__, TaskCancelled):
                 raise exc.__cause__
@@ -59,3 +67,8 @@ class LinkedInBrowserSession:
     def close(self) -> None:
         self._scraper.close()
         self._started = False
+
+    def drain_issues(self) -> tuple[object, ...]:
+        issues = tuple(self._issues)
+        self._issues.clear()
+        return issues

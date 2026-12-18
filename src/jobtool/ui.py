@@ -1,24 +1,25 @@
-"""Minimal Phase 1 PySide6 shell: readiness, job list, import and DB safety."""
+"""Desktop workspace with canonical DB tools and Find Jobs scraping UI."""
 from __future__ import annotations
 
 import json
-import sqlite3
-import time
+import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar)
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
+    QListWidget, QListWidgetItem, QGroupBox)
 
 from .data import (activate_staging, backup_database, compare_import,
                    default_data_dir, initialize, inspect_sources, list_jobs,
                    restore_database, stage_import)
 from .readiness import readiness
 from .qt_tasks import TaskWorker
+from .qt_scrape import ScrapeProcess
 from .services.contracts import ProgressEvent, TaskContext
-from .services.jsonl_protocol import validate_jsonl_message
+from .services.search_config import SearchConfigError, SearchConfigService
 from .services.tasks import TaskCoordinator, TaskResult, TaskState
 
 
@@ -30,6 +31,10 @@ class MainWindow(QMainWindow):
         self.db_path = default_data_dir() / "jobtool.sqlite3"
         initialize(self.db_path)
         self.task_coordinator = TaskCoordinator()
+        self.project_root = Path(__file__).resolve().parents[2]
+        self.scrape_process: ScrapeProcess | None = None
+        self._scrape_task_id: str | None = None
+        self._close_when_scrape_done = False
         root = QWidget()
         layout = QVBoxLayout(root)
         self.setCentralWidget(root)
@@ -54,18 +59,41 @@ class MainWindow(QMainWindow):
             button.clicked.connect(fn)
             buttons.addWidget(button)
         layout.addLayout(buttons)
-        demo_row = QHBoxLayout()
-        demo_row.addWidget(QLabel("Developer task demo"))
-        for label, fn in (("Success", self.demo_success), ("Failure", self.demo_failure),
-                          ("Cancellable", self.demo_cancellable)):
-            button = QPushButton(label)
-            button.clicked.connect(fn)
-            demo_row.addWidget(button)
-        self.cancel_task_button = QPushButton("Request demo cancellation")
+        self.cancel_task_button = QPushButton("Cancel scrape")
         self.cancel_task_button.setEnabled(False)
-        self.cancel_task_button.clicked.connect(self.request_demo_cancellation)
-        demo_row.addWidget(self.cancel_task_button)
-        layout.addLayout(demo_row)
+        self.cancel_task_button.clicked.connect(self.request_scrape_cancellation)
+        scrape_box = QGroupBox("Find Jobs — LinkedIn scraping")
+        scrape_layout = QVBoxLayout(scrape_box)
+        self.search_config_status = QLabel("Loading configured searches…")
+        scrape_layout.addWidget(self.search_config_status)
+        scrape_layout.addWidget(QLabel(
+            "The desktop and terminal workflows share the persistent Chrome profile "
+            "(LINKEDIN_PROFILE_DIR or the project default); run only one at a time."))
+        self.search_list = QListWidget()
+        self.search_list.setMaximumHeight(150)
+        scrape_layout.addWidget(self.search_list)
+        actions = QHBoxLayout()
+        self.select_all_button = QPushButton("Select all")
+        self.select_all_button.clicked.connect(self.select_all_searches)
+        self.start_selected_button = QPushButton("Start selected")
+        self.start_selected_button.clicked.connect(self.start_selected_searches)
+        self.start_all_button = QPushButton("Start all")
+        self.start_all_button.clicked.connect(self.start_all_searches)
+        for button in (self.select_all_button, self.start_selected_button,
+                       self.start_all_button, self.cancel_task_button):
+            actions.addWidget(button)
+        scrape_layout.addLayout(actions)
+        self.scrape_current = QLabel("Current search: —")
+        self.scrape_stage = QLabel("Stage: idle")
+        scrape_layout.addWidget(self.scrape_current)
+        scrape_layout.addWidget(self.scrape_stage)
+        self.scrape_counts = QLabel("Extracted 0 · New 0 · Updated 0 · Unchanged 0 · Repeated 0")
+        scrape_layout.addWidget(self.scrape_counts)
+        self.scrape_issues = QTextEdit()
+        self.scrape_issues.setReadOnly(True)
+        self.scrape_issues.setMaximumHeight(100)
+        scrape_layout.addWidget(self.scrape_issues)
+        layout.addWidget(scrape_box)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Last seen", "LinkedIn ID", "URL"])
         self.table.setAlternatingRowColors(True)
@@ -86,12 +114,15 @@ class MainWindow(QMainWindow):
         self._threads: list[TaskWorker] = []
         self._task_success_callbacks = {}
         self._close_when_idle = False
+        self.load_searches()
 
     def run_background(self, label, work, success, *, cancellable=False):
+        if self.scrape_process is not None:
+            raise RuntimeError("A scrape process already owns the application task slot")
         self.task_status.setText(label)
         self.progress_bar.setRange(0, 0)
         self._set_actions_enabled(False)
-        self.cancel_task_button.setEnabled(cancellable)
+        self.cancel_task_button.setEnabled(False)
 
         thread = TaskWorker(self.task_coordinator, label, work)
         self._threads.append(thread)
@@ -103,6 +134,10 @@ class MainWindow(QMainWindow):
     def _set_actions_enabled(self, enabled):
         for button in self.findChildren(QPushButton):
             button.setEnabled(enabled)
+        if enabled and hasattr(self, "search_definitions") and not self.search_definitions:
+            self.start_selected_button.setEnabled(False)
+            self.start_all_button.setEnabled(False)
+        self.cancel_task_button.setEnabled(False)
 
     def _progress_event(self, event: ProgressEvent):
         self.task_status.setText(event.message or event.stage)
@@ -125,6 +160,20 @@ class MainWindow(QMainWindow):
         self._maybe_close_when_idle()
 
     def closeEvent(self, event):
+        if (self.scrape_process and self.scrape_process.process
+                and self.scrape_process.process.state() != QProcess.ProcessState.NotRunning):
+            answer = QMessageBox.question(
+                self, "Scraping in progress",
+                "Request cooperative cancellation and close after the child attempts browser cleanup? "
+                "Cancellation may wait for a blocking Selenium operation.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self._close_when_scrape_done = True
+                self.request_scrape_cancellation()
+            event.ignore()
+            return
         active = [thread for thread in self._threads if thread.isRunning()]
         if not active:
             event.accept()
@@ -159,45 +208,164 @@ class MainWindow(QMainWindow):
         self._set_actions_enabled(True)
         self.cancel_task_button.setEnabled(False)
 
-    def request_demo_cancellation(self):
-        snapshot = self.task_coordinator.current
-        if snapshot and self.task_coordinator.request_cancellation(snapshot.task_id):
-            self.task_status.setText("Cancellation requested; waiting for the next safe checkpoint…")
+    def load_searches(self):
+        self.search_list.clear()
+        try:
+            self.search_definitions = SearchConfigService(self.project_root).load()
+        except SearchConfigError as exc:
+            self.search_definitions = ()
+            self.search_config_status.setText(f"Search configuration error: {exc}")
+            self.start_selected_button.setEnabled(False)
+            self.start_all_button.setEnabled(False)
+            return
+        for search in self.search_definitions:
+            item = QListWidgetItem(
+                f"{search.name} — {search.country} (limit {search.result_limit or 'default'})\n{search.url}")
+            item.setData(Qt.ItemDataRole.UserRole, search)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.search_list.addItem(item)
+        self.search_config_status.setText(f"Loaded {len(self.search_definitions)} configured searches")
+
+    def select_all_searches(self):
+        for index in range(self.search_list.count()):
+            self.search_list.item(index).setCheckState(Qt.CheckState.Checked)
+
+    def start_selected_searches(self):
+        selected = tuple(self.search_list.item(i).data(Qt.ItemDataRole.UserRole)
+                         for i in range(self.search_list.count())
+                         if self.search_list.item(i).checkState() == Qt.CheckState.Checked)
+        self._start_scrape(selected)
+
+    def start_all_searches(self):
+        self._start_scrape(tuple(self.search_definitions))
+
+    def _start_scrape(self, searches):
+        if self.task_coordinator.is_active or self._threads:
+            QMessageBox.warning(self, "Another task is active", "Wait for the current database task to finish first.")
+            return
+        if not searches:
+            QMessageBox.warning(self, "No searches selected", "Select at least one configured search before starting.")
+            return
+        self.scrape_issues.clear()
+        self.scrape_current.setText("Current search: —")
+        self.scrape_stage.setText("Stage: initialisation")
+        profile = Path(os.environ.get("LINKEDIN_PROFILE_DIR", self.project_root / "linkedin_profile")).expanduser()
+        worker = ScrapeProcess(self.db_path, self.project_root, profile)
+        self.scrape_process = worker
+        worker.message.connect(self._scrape_message)
+        worker.diagnostic.connect(self._scrape_diagnostic)
+        worker.completed.connect(self._scrape_completed)
+        try:
+            self._scrape_task_id = self.task_coordinator.reserve_external("LinkedIn scraping")
+            run_id = worker.start(tuple(searches))
+        except Exception as exc:
+            if self._scrape_task_id:
+                self.task_coordinator.finish_external(self._scrape_task_id, TaskState.FAILED,
+                                                      error_type=type(exc).__name__, error_message=str(exc))
+                self._scrape_task_id = None
+            self.scrape_process = None
+            QMessageBox.critical(self, "Could not start scraping", f"{type(exc).__name__}: {exc}")
+            return
+        self.task_status.setText(f"Scraping run {run_id[:8]}…")
+        self.progress_bar.setRange(0, 0)
+        self._set_actions_enabled(False)
+        self.cancel_task_button.setEnabled(True)
+        self.select_all_button.setEnabled(False)
+        self.start_selected_button.setEnabled(False)
+        self.start_all_button.setEnabled(False)
+        self.search_list.setEnabled(False)
+
+    def request_scrape_cancellation(self):
+        if self.scrape_process and self.scrape_process.request_cancel():
+            if self._scrape_task_id:
+                self.task_coordinator.request_cancellation(self._scrape_task_id)
+            self.task_status.setText(
+                "Cancellation requested; waiting for a safe checkpoint and browser cleanup. "
+                "Selenium may be in a blocking operation.")
             self.cancel_task_button.setEnabled(False)
 
-    def demo_success(self):
-        def work(context: TaskContext):
-            for stage in ("Preparing", "Working"):
-                for current in range(1, 4):
-                    context.raise_if_cancelled()
-                    context.report_progress(stage, current, 3, f"{stage}: {current}/3")
-                    time.sleep(0.08)
-            context.report_progress("Finishing", message="Final step (total unknown)")
-            return {"demo": True, "outcome": "success"}
-        self.run_background("Developer demo task", work,
-                            lambda result: QMessageBox.information(self, "Demo complete", str(result)))
+    def _scrape_message(self, message):
+        kind = message["type"]
+        if kind == "progress":
+            stage = message["stage"]
+            self.scrape_stage.setText(f"Stage: {stage.replace('_', ' ')} — {message.get('message') or ''}")
+            if message.get("search_name"):
+                self.scrape_current.setText(f"Current search: {message['search_name']}")
+            if message.get("jobs_discovered") is not None:
+                self.scrape_counts.setText(
+                    f"Extracted {message['jobs_discovered']} · New {message.get('new_jobs', 0)} · "
+                    f"Updated {message.get('updated_jobs', 0)} · Unchanged {message.get('unchanged_jobs', 0)} · "
+                    f"Repeated {message.get('repeated_observations', 0)}")
+            current, total = message.get("current"), message.get("total")
+            if total is None:
+                self.progress_bar.setRange(0, 0)
+            else:
+                self.progress_bar.setRange(0, max(1, total))
+                self.progress_bar.setValue(current or 0)
+            if self._scrape_task_id:
+                self.task_coordinator.report_external_progress(
+                    self._scrape_task_id,
+                    ProgressEvent(stage, current, total, message.get("message")))
+        elif kind == "status":
+            if message["status"] == "login_required":
+                self.task_status.setText("LinkedIn login required — complete sign-in in the visible Chrome window.")
+            else:
+                self.task_status.setText(message.get("message") or message["status"].replace("_", " ").capitalize())
+        elif kind == "issue":
+            issue = message["issue"]
+            self.scrape_issues.append(f"{issue['severity'].upper()} [{issue['category']}] {issue['message']}")
 
-    def demo_failure(self):
-        def work(context: TaskContext):
-            context.report_progress("Failure demo", 1, 2, "Running controlled failure demo")
-            time.sleep(0.08)
-            raise RuntimeError("Controlled developer demo failure")
-        self.run_background("Developer demo failure", work, lambda _result: None)
+    def _scrape_diagnostic(self, message):
+        self.scrape_issues.append(f"DIAGNOSTIC {message}")
 
-    def demo_cancellable(self):
-        def work(context: TaskContext):
-            for current in range(1, 50):
-                context.raise_if_cancelled()
-                context.report_progress("Cancellable demo", current, None, f"Cancellable demo checkpoint {current}")
-                time.sleep(0.08)
-            return {"demo": True, "outcome": "completed without cancellation"}
-        self.run_background("Cancellable developer demo", work,
-                            lambda result: QMessageBox.information(self, "Demo complete", str(result)),
-                            cancellable=True)
-
-    def protocol_demo_message(self, line: str) -> dict:
-        """Validate one mock JSONL line; child-process I/O is not wired yet."""
-        return validate_jsonl_message(line)
+    def _scrape_completed(self, outcome):
+        if self._scrape_task_id:
+            task_state = {"succeeded": TaskState.SUCCEEDED, "cancelled": TaskState.CANCELLED}.get(
+                outcome.get("status"), TaskState.FAILED)
+            self.task_coordinator.finish_external(
+                self._scrape_task_id, task_state, value=outcome,
+                error_type="ScrapeProcessError" if task_state is TaskState.FAILED else None,
+                error_message=outcome.get("error_message") if task_state is TaskState.FAILED else None)
+            self._scrape_task_id = None
+        self.scrape_process = None
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100 if outcome.get("status") == "succeeded" else 0)
+        for control in (self.select_all_button, self.start_selected_button, self.start_all_button):
+            control.setEnabled(bool(self.search_definitions))
+        self.search_list.setEnabled(True)
+        self.cancel_task_button.setEnabled(False)
+        self._set_actions_enabled(True)
+        status = outcome.get("status", "failed")
+        summary = outcome.get("summary")
+        if summary:
+            self.scrape_counts.setText(
+                f"Extracted {summary.jobs_discovered} · New {summary.new_jobs} · Updated {summary.updated_jobs} · "
+                f"Unchanged {summary.unchanged_jobs} · Repeated {summary.repeated_observations}")
+            text = (f"Status: {status}\nSearches: {summary.searches_completed} completed, "
+                    f"{summary.searches_failed} failed of {summary.searches_selected} selected\n"
+                    f"Extracted: {summary.jobs_discovered}; canonical: {summary.new_jobs} new, "
+                    f"{summary.updated_jobs} updated, {summary.unchanged_jobs} unchanged; "
+                    f"{summary.repeated_observations} repeated observations; "
+                    f"{outcome.get('unresolved_identities', 0)} unresolved identities\n"
+                    f"Warnings: {summary.warnings}; extraction failures: {summary.extraction_failures}\n"
+                    f"Cancellation requested/completed: {summary.cancellation_requested}/{summary.cancellation_completed}\n"
+                    f"Browser cleanup: {summary.browser_cleanup.value}")
+        else:
+            text = f"Status: {status}\n{outcome.get('error_message') or 'The scrape run did not produce a summary.'}"
+        if outcome.get("error_message"):
+            text += f"\nError: {outcome['error_message']}"
+        self.task_status.setText(f"Scraping {status}")
+        self.refresh_jobs()
+        if status == "succeeded":
+            QMessageBox.information(self, "Scraping complete", text)
+        elif status == "cancelled":
+            QMessageBox.warning(self, "Scraping cancelled", text)
+        else:
+            QMessageBox.critical(self, "Scraping failed", text)
+        if self._close_when_scrape_done:
+            self._close_when_scrape_done = False
+            QTimer.singleShot(0, self.close)
 
     def show_readiness(self):
         lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]

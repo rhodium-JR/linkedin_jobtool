@@ -201,6 +201,11 @@ class ScrapingProgress:
     total: int | None = None
     message: str | None = None
     search_name: str | None = None
+    jobs_discovered: int | None = None
+    new_jobs: int | None = None
+    updated_jobs: int | None = None
+    unchanged_jobs: int | None = None
+    repeated_observations: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.stage, ScrapingStage):
@@ -211,6 +216,10 @@ class ScrapingProgress:
                 raise TypeError(f"{field_name} must be an integer or None")
         if self.message is not None and not isinstance(self.message, str):
             raise TypeError("message must be a string or None")
+        for field_name in ("jobs_discovered", "new_jobs", "updated_jobs", "unchanged_jobs", "repeated_observations"):
+            value = getattr(self, field_name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ValueError(f"{field_name} must be a non-negative integer or None")
         object.__setattr__(self, "search_name", _optional_text(self.search_name, "search_name"))
         ProgressEvent(self.stage.value, self.current, self.total, self.message)
 

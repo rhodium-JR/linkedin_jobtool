@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
+
 from jobtool.scrape_child import run_child
 from jobtool.services.job_domain import ScrapeRunStatus
 from jobtool.services.scraping import (
@@ -90,3 +92,33 @@ def test_linkedin_session_reuses_one_scraper_and_preserves_search_limits(monkeyp
     assert instances[0].runs == [(first.url, 17), (second.url, 200)]
     assert len(seen) == 2
     assert instances[0].options["propagate_callback_errors"] is True
+
+
+def test_linkedin_session_classifies_login_timeout_without_browser(monkeypatch, tmp_path):
+    import custom_linkedin_scraper as legacy
+    from jobtool.integrations.linkedin import LinkedInBrowserSession
+    from jobtool.services.scraping import SearchDefinition
+    from jobtool.services.scraping_engine import AuthenticationRequiredError
+
+    class LoginTimeoutScraper:
+        def __init__(self, **_options):
+            self.listeners = {}
+
+        def on(self, event, callback):
+            self.listeners[event] = callback
+
+        def _start_browser(self):
+            pass
+
+        def run(self, *_args, **_kwargs):
+            raise legacy.TimeoutException("Timed out waiting for LinkedIn login")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(legacy, "LinkedinScraper", LoginTimeoutScraper)
+    session = LinkedInBrowserSession(profile_dir=tmp_path / "profile")
+    session.start()
+    with pytest.raises(AuthenticationRequiredError, match="login"):
+        session.run_search(SearchDefinition("Test", "DE", "https://www.linkedin.com/jobs/search/"), lambda _event: None)
+    session.close()

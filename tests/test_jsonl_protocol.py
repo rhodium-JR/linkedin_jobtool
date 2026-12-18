@@ -13,6 +13,7 @@ SUMMARY = {"searches_selected": 1, "searches_started": 0, "searches_completed": 
 @pytest.mark.parametrize("message", [
     '{"type":"progress","stage":"scan","current":1,"total":3}',
     b'{"type":"progress","stage":"scan","total":null}',
+    {"type": "progress", "stage": "job_persistence", "jobs_discovered": 3, "new_jobs": 2},
     {"type": "succeeded", "result": {"summary": SUMMARY}},
     {"type": "failed", "error": {"type": "ValueError", "message": "bad"}},
     {"type": "cancelled", "request_id": "abc", "message": "stopped", "summary": {**SUMMARY, "cancellation_requested": True, "cancellation_completed": True}},
@@ -29,6 +30,7 @@ def test_valid_protocol_messages(message):
     "[]",
     '{"type":"progress","stage":"scan","current":true}',
     '{"type":"progress","stage":"scan","current":3,"total":2}',
+    '{"type":"progress","stage":"job_persistence","jobs_discovered":true}',
     '{"type":"succeeded","surprise":true}',
     '{"type":"failed","error":{"type":4,"message":"bad"}}',
     '{"type":"cancelled","message":"stopped"}',

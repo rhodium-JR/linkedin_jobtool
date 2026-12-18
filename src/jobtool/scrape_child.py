@@ -64,7 +64,10 @@ def run_child(source_in=None, source_out=None) -> int:
         def progress(event):
             send({"type": "progress", "stage": event.stage, "current": event.current,
                   "total": event.total, "message": event.message,
-                  "search_name": event.search_name})
+                  "search_name": event.search_name,
+                  **{field: getattr(event, field) for field in
+                     ("jobs_discovered", "new_jobs", "updated_jobs", "unchanged_jobs",
+                      "repeated_observations") if getattr(event, field) is not None}})
 
         def status(value):
             status_value = "login_required" if value == "login_waiting" else value
