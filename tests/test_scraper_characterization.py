@@ -118,12 +118,13 @@ def row(identifier):
 def callback(link, description, title="Engineer", insights=None):
     module.on_data(EventData(link=link,title=title,company="Example Co",place=123,date_text="2 days ago",description=description,company_link="https://example.test/company",insights=insights or ["Hybrid"]))
 
-callback("https://www.linkedin.com/jobs/view/101/","A sufficiently long synthetic English description.")
+english_description = "Synthetic English description used in characterization; this paragraph is deliberately longer than eighty weighted characters."
+callback("https://www.linkedin.com/jobs/view/101/",english_description)
 new=row("101"); assert new["country"]=="DE" and new["location"]=="123" and new["title"]=="Engineer" and new["company_link"]=="https://example.test/company" and json.loads(new["insights"])==["Hybrid"]
-assert new["first_seen"]==new["last_seen"] and new["LangDet"]=="Y" and new["prompted"]=="N"
+assert new["first_seen"]==new["last_seen"] and new["language"]=="en" and new["LangDet"]=="Y" and new["prompted"]=="N"
 seed_shortlist("101")
 old_seen=new["last_seen"]
-callback("https://www.linkedin.com/jobs/view/101/","A sufficiently long synthetic English description.",title="Engineer II")
+callback("https://www.linkedin.com/jobs/view/101/",english_description,title="Engineer II")
 same=row("101"); assert same["first_seen"]==old_seen and same["title"]=="Engineer II" and sync[-1][0]=="seen" and sync[-1][1]=="101"
 
 with real_connect(master) as c:
@@ -141,7 +142,7 @@ callback("https://linkedin.example/unparseable","Synthetic description")
 callback("https://linkedin.example/unparseable","Synthetic description")
 with real_connect(master) as c: assert c.execute("SELECT COUNT(*) FROM jobs WHERE linkedin_id IS NULL").fetchone()[0]==2
 
-before=len(opened); os.environ["SCRAPER_LANGUAGE"]="de"; callback("https://www.linkedin.com/jobs/view/202/","Nicht englischer Beispieltext")
+before=len(opened); os.environ["SCRAPER_LANGUAGE"]="de"; callback("https://www.linkedin.com/jobs/view/202/","Nicht englischer Beispieltext mit deutlich mehr als achtzig gewichteten Zeichen fuer diesen synthetischen Testfall.")
 assert len(opened)==before
 os.environ["SCRAPER_LANGUAGE"]="unknown"; callback("https://www.linkedin.com/jobs/view/203/","Unclassified synthetic content")
 assert row("203")["LangDet"]=="N"
