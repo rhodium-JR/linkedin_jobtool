@@ -107,3 +107,11 @@ Each stage retains the terminal workflow until parity and acceptance. No phase s
 ## Privacy
 
 Keep candidate documents, prompts, generated applications, credentials, local settings, browser profile, databases and logs local and ignored by Git. OpenAI requests may send selected candidate/job content externally only when the user requests that AI operation. The John Smith profile is fictional example material only.
+
+## Scraping backend Stage 1 — contracts
+
+- `src/jobtool/services/scraping.py` defines immutable search, extracted-job, identity-decision, progress, issue, and task-summary contracts, plus small protocols for the scraper engine, browser session, and job domain service. It imports no Qt, Tkinter, Selenium, or `config.py` modules.
+- `SearchDefinition.from_legacy_tuple()` converts the existing `(name, country, URL)` search rows and accepts an optional result limit. `event_data_to_extracted_job()` maps the current `EventData` shape by attributes, without importing `custom_linkedin_scraper.py` or the import-unsafe `scraper.py`.
+- The current `EventData` exposes `link`, `title`, `company`, `place`, `date_text`, `company_link`, `insights`, and `description`; it has no explicit job-ID or search-provenance fields. The mapper derives a LinkedIn ID only when the link contains a numeric `/jobs/view/<id>` path or `currentJobId` query parameter. Search provenance is supplied explicitly by the caller. Missing/blank text maps to `None`; insights become a tuple.
+- Existing `ProgressEvent`, `TaskContext`, and `JobRepository` are reused. No engine, Selenium integration, persistence, migration, transport, or UI behavior was implemented.
+- Verification: focused tests — **5 passed**; full `.venv\Scripts\python.exe -m pytest` — **50 passed**; compileall on both changed Python files — passed; `git diff --check` — passed. Tests use synthetic data only. No browser, network service, personal data, or database was accessed.
