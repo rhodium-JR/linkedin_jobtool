@@ -306,12 +306,6 @@ class BrowserSession(Protocol):
 
 
 @runtime_checkable
-class JobDomainService(Protocol):
-    """Future identity, observation, and version policy boundary."""
-    def record_observation(self, job: ExtractedJob) -> JobIdentityDecision: ...
-
-
-@runtime_checkable
 class ScraperEngine(Protocol):
     """Backend orchestration boundary; implementation belongs to a later stage."""
     def run(self, searches: Sequence[SearchDefinition], repository: JobRepository,

@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "LinkedInJobTool"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS job_identifiers (
  first_seen TEXT, last_seen TEXT, UNIQUE(kind, normalized)
 );
 CREATE TABLE IF NOT EXISTS identifier_conflicts (
- id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), existing_job_id INTEGER NOT NULL REFERENCES jobs(id),
+ id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+ existing_job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
  kind TEXT NOT NULL, value TEXT NOT NULL, normalized TEXT NOT NULL, source TEXT,
  source_row_id INTEGER, created_at TEXT NOT NULL, resolution TEXT
 );
@@ -82,17 +83,58 @@ CREATE TABLE IF NOT EXISTS assessment_import_ledger (
  assessment_type TEXT NOT NULL, imported_at TEXT NOT NULL,
  PRIMARY KEY(source_db,source_row_id,source_hash,assessment_type)
 );
+CREATE TABLE IF NOT EXISTS scrape_runs (
+ id TEXT PRIMARY KEY, started_at TEXT NOT NULL, completed_at TEXT,
+ status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','cancelled')),
+ selected_searches INTEGER NOT NULL DEFAULT 0 CHECK(selected_searches >= 0),
+ searches_started INTEGER NOT NULL DEFAULT 0 CHECK(searches_started >= 0),
+ searches_completed INTEGER NOT NULL DEFAULT 0 CHECK(searches_completed >= 0),
+ searches_failed INTEGER NOT NULL DEFAULT 0 CHECK(searches_failed >= 0),
+ jobs_discovered INTEGER NOT NULL DEFAULT 0 CHECK(jobs_discovered >= 0),
+ new_jobs INTEGER NOT NULL DEFAULT 0 CHECK(new_jobs >= 0),
+ updated_jobs INTEGER NOT NULL DEFAULT 0 CHECK(updated_jobs >= 0),
+ unchanged_jobs INTEGER NOT NULL DEFAULT 0 CHECK(unchanged_jobs >= 0),
+ repeated_observations INTEGER NOT NULL DEFAULT 0 CHECK(repeated_observations >= 0),
+ extraction_failures INTEGER NOT NULL DEFAULT 0 CHECK(extraction_failures >= 0),
+ warnings INTEGER NOT NULL DEFAULT 0 CHECK(warnings >= 0),
+ cancellation_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancellation_requested IN (0,1)),
+ cancellation_completed INTEGER NOT NULL DEFAULT 0 CHECK(cancellation_completed IN (0,1)),
+ browser_cleanup TEXT NOT NULL DEFAULT 'not_started'
+   CHECK(browser_cleanup IN ('not_started','succeeded','failed','unknown')),
+ error_type TEXT, error_message TEXT, search_summary_json TEXT NOT NULL DEFAULT '[]',
+ CHECK(searches_started <= selected_searches),
+ CHECK(searches_completed + searches_failed <= searches_started),
+ CHECK(cancellation_completed = 0 OR cancellation_requested = 1),
+ CHECK((status = 'running' AND completed_at IS NULL) OR
+       (status != 'running' AND completed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_scrape_runs_started ON scrape_runs(started_at);
+CREATE TABLE IF NOT EXISTS job_observations (
+ id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+ scrape_run_id TEXT NOT NULL REFERENCES scrape_runs(id) ON DELETE CASCADE,
+ observed_at TEXT NOT NULL, search_name TEXT, search_country TEXT, search_url TEXT,
+ source_url TEXT, observed_linkedin_id TEXT, observed_description_hash TEXT,
+ outcome TEXT NOT NULL CHECK(outcome IN ('new','changed','unchanged','repeated')),
+ metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_job_observations_job_time ON job_observations(job_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_job_observations_run_time ON job_observations(scrape_run_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_job_observations_time ON job_observations(observed_at);
 """
 
 REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "identifier_conflicts", "job_versions",
                    "screening_runs", "matching_runs", "applications",
-                   "application_documents", "application_events", "migration_ledger", "assessment_import_ledger"}
+                   "application_documents", "application_events", "migration_ledger", "assessment_import_ledger",
+                   "scrape_runs", "job_observations"}
 REQUIRED_COLUMNS = {
     "schema_version": {"version"}, "app_meta": {"key", "value"}, "jobs": {"id", "title", "linkedin_id", "url", "archived_at"},
     "job_identifiers": {"job_id", "kind", "normalized"}, "job_versions": {"job_id", "snapshot_json"},
     "screening_runs": {"job_id", "result_json", "status"}, "matching_runs": {"job_id", "result_json", "status"},
     "applications": {"id", "job_id", "status"}, "application_documents": {"application_id", "file_path", "version"},
     "application_events": {"application_id", "event_type"}, "migration_ledger": {"source_db", "source_row_id", "source_hash", "status"},
+    "identifier_conflicts": {"id", "job_id", "existing_job_id", "kind", "value", "normalized", "created_at"},
+    "scrape_runs": {"id", "started_at", "completed_at", "status", "jobs_discovered", "search_summary_json"},
+    "job_observations": {"id", "job_id", "scrape_run_id", "observed_at", "outcome", "metadata_json"},
 }
 
 
@@ -130,23 +172,90 @@ def initialize(path: Path) -> None:
             current = db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
             if not current or current[0] > SCHEMA_VERSION:
                 raise ValueError("Unsupported canonical database schema version")
-            # Version 2 adds the migration ledger status used by reconciliation.
-            if current[0] < 2:
-                cols = {r[1] for r in db.execute("PRAGMA table_info(migration_ledger)")}
-                if "status" not in cols:
-                    db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
-                db.execute("UPDATE schema_version SET version=2")
-                current = (2,)
-            if current[0] < 3:
-                for table in ("screening_runs", "matching_runs"):
-                    cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
-                    for col, sql_type in (("source_db", "TEXT"), ("source_row_id", "INTEGER"), ("source_hash", "TEXT"),
-                                          ("provider", "TEXT"), ("model", "TEXT"), ("prompt_hash", "TEXT")):
-                        if col not in cols:
-                            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
-                db.execute("UPDATE schema_version SET version=3")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                # Version 2 adds the migration ledger status used by reconciliation.
+                if current[0] < 2:
+                    cols = {r[1] for r in db.execute("PRAGMA table_info(migration_ledger)")}
+                    if "status" not in cols:
+                        db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
+                    db.execute("UPDATE schema_version SET version=2")
+                    current = (2,)
+                if current[0] < 3:
+                    for table in ("screening_runs", "matching_runs"):
+                        cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+                        for col, sql_type in (("source_db", "TEXT"), ("source_row_id", "INTEGER"), ("source_hash", "TEXT"),
+                                              ("provider", "TEXT"), ("model", "TEXT"), ("prompt_hash", "TEXT")):
+                            if col not in cols:
+                                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
+                    db.execute("UPDATE schema_version SET version=3")
+                    current = (3,)
+                if current[0] < 4:
+                    _migrate_to_v4(db)
+                db.execute("INSERT OR IGNORE INTO app_meta VALUES('application_id','linkedin-job-tool')")
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
             db.executescript(SCHEMA)
-            db.execute("INSERT OR IGNORE INTO app_meta VALUES('application_id','linkedin-job-tool')")
+
+
+def _migrate_to_v4(db: sqlite3.Connection) -> None:
+    """Add scrape history and retain unresolved identifier conflicts in v4."""
+    db.execute("""CREATE TABLE scrape_runs (
+        id TEXT PRIMARY KEY, started_at TEXT NOT NULL, completed_at TEXT,
+        status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','cancelled')),
+        selected_searches INTEGER NOT NULL DEFAULT 0 CHECK(selected_searches >= 0),
+        searches_started INTEGER NOT NULL DEFAULT 0 CHECK(searches_started >= 0),
+        searches_completed INTEGER NOT NULL DEFAULT 0 CHECK(searches_completed >= 0),
+        searches_failed INTEGER NOT NULL DEFAULT 0 CHECK(searches_failed >= 0),
+        jobs_discovered INTEGER NOT NULL DEFAULT 0 CHECK(jobs_discovered >= 0),
+        new_jobs INTEGER NOT NULL DEFAULT 0 CHECK(new_jobs >= 0),
+        updated_jobs INTEGER NOT NULL DEFAULT 0 CHECK(updated_jobs >= 0),
+        unchanged_jobs INTEGER NOT NULL DEFAULT 0 CHECK(unchanged_jobs >= 0),
+        repeated_observations INTEGER NOT NULL DEFAULT 0 CHECK(repeated_observations >= 0),
+        extraction_failures INTEGER NOT NULL DEFAULT 0 CHECK(extraction_failures >= 0),
+        warnings INTEGER NOT NULL DEFAULT 0 CHECK(warnings >= 0),
+        cancellation_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancellation_requested IN (0,1)),
+        cancellation_completed INTEGER NOT NULL DEFAULT 0 CHECK(cancellation_completed IN (0,1)),
+        browser_cleanup TEXT NOT NULL DEFAULT 'not_started'
+          CHECK(browser_cleanup IN ('not_started','succeeded','failed','unknown')),
+        error_type TEXT, error_message TEXT, search_summary_json TEXT NOT NULL DEFAULT '[]',
+        CHECK(searches_started <= selected_searches),
+        CHECK(searches_completed + searches_failed <= searches_started),
+        CHECK(cancellation_completed = 0 OR cancellation_requested = 1),
+        CHECK((status = 'running' AND completed_at IS NULL) OR
+              (status != 'running' AND completed_at IS NOT NULL))
+    )""")
+    db.execute("CREATE INDEX idx_scrape_runs_started ON scrape_runs(started_at)")
+    db.execute("""CREATE TABLE job_observations (
+        id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        scrape_run_id TEXT NOT NULL REFERENCES scrape_runs(id) ON DELETE CASCADE,
+        observed_at TEXT NOT NULL, search_name TEXT, search_country TEXT, search_url TEXT,
+        source_url TEXT, observed_linkedin_id TEXT, observed_description_hash TEXT,
+        outcome TEXT NOT NULL CHECK(outcome IN ('new','changed','unchanged','repeated')),
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+    )""")
+    db.execute("CREATE INDEX idx_job_observations_job_time ON job_observations(job_id, observed_at)")
+    db.execute("CREATE INDEX idx_job_observations_run_time ON job_observations(scrape_run_id, observed_at)")
+    db.execute("CREATE INDEX idx_job_observations_time ON job_observations(observed_at)")
+
+    # Older schema required two canonical jobs even for a not-yet-resolved conflict.
+    # Nullable anchors preserve unresolved evidence without inventing a job record.
+    db.execute("""CREATE TABLE identifier_conflicts_v4 (
+        id INTEGER PRIMARY KEY,
+        job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+        existing_job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL, value TEXT NOT NULL, normalized TEXT NOT NULL, source TEXT,
+        source_row_id INTEGER, created_at TEXT NOT NULL, resolution TEXT
+    )""")
+    db.execute("""INSERT INTO identifier_conflicts_v4
+        (id,job_id,existing_job_id,kind,value,normalized,source,source_row_id,created_at,resolution)
+        SELECT id,job_id,existing_job_id,kind,value,normalized,source,source_row_id,created_at,resolution
+        FROM identifier_conflicts""")
+    db.execute("DROP TABLE identifier_conflicts")
+    db.execute("ALTER TABLE identifier_conflicts_v4 RENAME TO identifier_conflicts")
+    db.execute("UPDATE schema_version SET version=4")
 
 
 def validate_application_database(path: Path) -> dict:
