@@ -16,7 +16,11 @@ root = Path(os.environ["SCRAPER_TEST_ROOT"]).resolve()
 master, shortlist = root / "master.sqlite", root / "shortlist.sqlite"
 logfile = root / "scraper.log"
 opened = []
-real_connect = sqlite3.connect
+_sqlite_connect = sqlite3.connect
+def real_connect(path, *args, **kwargs):
+    connection = _sqlite_connect(path, *args, **kwargs)
+    connection.row_factory = sqlite3.Row
+    return connection
 def safe_connect(path, *args, **kwargs):
     resolved = Path(path).resolve()
     assert resolved.is_relative_to(root), resolved
