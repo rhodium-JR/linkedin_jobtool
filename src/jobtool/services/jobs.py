@@ -58,8 +58,11 @@ def read_screening_snapshot(db: sqlite3.Connection, job_id: int) -> ScreeningJob
         FROM jobs j LEFT JOIN job_versions v ON v.id=(
             SELECT MAX(id) FROM job_versions WHERE job_id=j.id)
         WHERE j.id=?""", (job_id,)).fetchone()
-    if row is None:
-        return None
+    return screening_snapshot_from_row(row) if row is not None else None
+
+
+def screening_snapshot_from_row(row: sqlite3.Row) -> ScreeningJobSnapshot:
+    """Decode the shared job/version query shape without inventing provenance."""
     fields = ("title", "description", "location", "company")
     version_id = row["version_id"]
     if version_id is not None:
@@ -71,7 +74,7 @@ def read_screening_snapshot(db: sqlite3.Connection, job_id: int) -> ScreeningJob
             field not in snapshot or snapshot[field] != row[field] for field in fields
         ):
             version_id = None
-    return ScreeningJobSnapshot(job_id, version_id, row["archived_at"] is not None,
+    return ScreeningJobSnapshot(int(row["id"]), version_id, row["archived_at"] is not None,
                                 *(row[field] for field in fields))
 
 

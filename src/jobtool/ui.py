@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -9,14 +10,19 @@ from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
-    QListWidget, QListWidgetItem, QGroupBox)
+    QListWidget, QListWidgetItem, QGroupBox, QTabWidget)
 
 from .data import (activate_staging, backup_database, compare_import,
-                   default_data_dir, initialize, inspect_sources, list_jobs,
+                   default_data_dir, initialize, inspect_sources,
                    restore_database, stage_import)
 from .readiness import readiness
 from .qt_tasks import TaskWorker
 from .qt_scrape import ScrapeProcess
+from .qt_screening import FilteringPanel, ScreeningPhase
+from .qt_job_database import JobDatabasePanel
+from .services.ai_screening_provider import OpenAIScreeningProvider
+from .services.screening import ScreeningService
+from .services.screening_workspace import read_workspace
 from .services.contracts import ProgressEvent, TaskContext
 from .services.search_config import SearchConfigError, SearchConfigService
 from .services.tasks import TaskCoordinator, TaskResult, TaskState
@@ -24,51 +30,86 @@ from profile_config import resolve_linkedin_profile_dir
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, *, project_root=None, database_path=None, ai_provider_factory=OpenAIScreeningProvider):
         super().__init__()
         self.setWindowTitle("LinkedIn Job Tool")
         self.resize(1040, 700)
-        self.db_path = default_data_dir() / "jobtool.sqlite3"
-        initialize(self.db_path)
+        self.db_path = Path(database_path) if database_path is not None else default_data_dir() / "jobtool.sqlite3"
+        startup_error = None
+        try:
+            initialize(self.db_path)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            startup_error = f"Canonical database unavailable ({type(exc).__name__})"
         self.task_coordinator = TaskCoordinator()
-        self.project_root = Path(__file__).resolve().parents[2]
+        self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+        self.ai_provider_factory = ai_provider_factory
         self.scrape_process: ScrapeProcess | None = None
         self._scrape_task_id: str | None = None
         self._close_when_scrape_done = False
+        self._threads: list[TaskWorker] = []
+        self._task_success_callbacks = {}
+        self._close_when_idle = False
+        self._background_cancelled = False
+        self._workspace_dirty = True
+        self._pending_detail = None
+        self._detail_dirty = False
+        self._db_available = startup_error is None
         root = QWidget()
         layout = QVBoxLayout(root)
         self.setCentralWidget(root)
         heading = QLabel("Job Search Workspace")
         heading.setObjectName("heading")
-        layout.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.addWidget(heading, 1)
+        self.readiness_button = QPushButton("Workspace readiness")
+        self.readiness_button.setCheckable(True)
+        heading_row.addWidget(self.readiness_button)
+        layout.addLayout(heading_row)
         self.readiness_view = QTextEdit()
         self.readiness_view.setReadOnly(True)
-        self.readiness_view.setMaximumHeight(120)
+        self.readiness_view.setMaximumHeight(75)
         layout.addWidget(self.readiness_view)
-        self.task_status = QLabel("Ready")
+        self.readiness_view.hide()
+        self.readiness_button.toggled.connect(self.readiness_view.setVisible)
+        self.task_status = QLabel(startup_error or "Ready")
+        self.task_status.setWordWrap(True)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         layout.addWidget(self.task_status)
-        layout.addWidget(self.progress_bar)
+        progress_row = QHBoxLayout()
+        progress_row.addWidget(self.progress_bar, 1)
+        self.cancel_background_button = QPushButton("Cancel operation")
+        self.cancel_background_button.clicked.connect(self.request_background_cancellation)
+        self.cancel_background_button.hide()
+        progress_row.addWidget(self.cancel_background_button)
+        layout.addLayout(progress_row)
         buttons = QHBoxLayout()
+        self.database_buttons = []
         for label, fn in (("Import legacy databases…", self.import_databases),
                           ("Back up…", self.backup), ("Restore…", self.restore),
-                          ("Refresh jobs", self.refresh_jobs)):
+                          ("Refresh jobs", lambda: self.refresh_jobs(force=True))):
             button = QPushButton(label)
             button.clicked.connect(fn)
             buttons.addWidget(button)
+            self.database_buttons.append(button)
         layout.addLayout(buttons)
         self.cancel_task_button = QPushButton("Cancel scrape")
         self.cancel_task_button.setEnabled(False)
         self.cancel_task_button.clicked.connect(self.request_scrape_cancellation)
-        scrape_box = QGroupBox("Find Jobs — LinkedIn scraping")
+        self.workspace_tabs = QTabWidget()
+        self.find_tabs = QTabWidget()
+        self.workspace_tabs.addTab(self.find_tabs, "Find Jobs")
+        layout.addWidget(self.workspace_tabs, 1)
+        scrape_box = QGroupBox("LinkedIn scraping")
         scrape_layout = QVBoxLayout(scrape_box)
         self.search_config_status = QLabel("Loading configured searches…")
         scrape_layout.addWidget(self.search_config_status)
-        scrape_layout.addWidget(QLabel(
+        profile_note = QLabel(
             "The desktop and terminal workflows share the persistent Chrome profile "
-            "(LINKEDIN_PROFILE_DIR or the project default); run only one at a time."))
+            "(LINKEDIN_PROFILE_DIR or the project default); run only one at a time.")
+        profile_note.setWordWrap(True)
+        scrape_layout.addWidget(profile_note)
         self.search_list = QListWidget()
         self.search_list.setMaximumHeight(150)
         scrape_layout.addWidget(self.search_list)
@@ -93,54 +134,114 @@ class MainWindow(QMainWindow):
         self.scrape_issues.setReadOnly(True)
         self.scrape_issues.setMaximumHeight(100)
         scrape_layout.addWidget(self.scrape_issues)
-        layout.addWidget(scrape_box)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Last seen", "LinkedIn ID", "URL"])
-        self.table.setAlternatingRowColors(True)
-        self.table.setSortingEnabled(True)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.table, 1)
+        scrape_layout.addStretch()
+        self.find_tabs.addTab(scrape_box, "Scraping")
+        self.filtering_panel = FilteringPanel(self)
+        self.find_tabs.addTab(self.filtering_panel, "Filtering")
+        self.jobs_panel = JobDatabasePanel()
+        self.workspace_tabs.addTab(self.jobs_panel, "Job Database")
+        self.table = self.jobs_panel.table
+        self.jobs_panel.filter_selected.connect(self.open_filter_selection)
+        self.jobs_panel.request_detail.connect(self.open_job_detail)
+        self.filtering_panel.open_job.connect(self.open_job_from_issue)
+        self.workspace_tabs.currentChanged.connect(self.maybe_refresh_workspace)
+        self.find_tabs.currentChanged.connect(self.maybe_refresh_workspace)
         self.setStyleSheet("""
             QWidget { background:#171a21; color:#e7eaf0; font-size:10pt; }
             QMainWindow { background:#11141a; }
-            QLabel#heading { font-size:20pt; font-weight:600; padding:8px; }
-            QTextEdit, QTableWidget { background:#202530; border:1px solid #343b49; border-radius:5px; }
-            QPushButton { background:#2b3443; border:1px solid #465267; border-radius:5px; padding:8px 12px; }
+            QLabel#heading { font-size:18pt; font-weight:600; padding:4px; }
+            QLabel#section { font-weight:600; color:#d5e6f4; }
+            QTextEdit, QPlainTextEdit, QTableWidget, QListWidget, QLineEdit, QComboBox, QSpinBox { background:#202530; border:1px solid #343b49; border-radius:4px; }
+            QTableWidget { alternate-background-color:#252c38; selection-background-color:#355a79; selection-color:#eff4fa; gridline-color:#343b49; }
+            QPushButton { background:#2b3443; border:1px solid #465267; border-radius:5px; padding:6px 9px; }
             QPushButton:hover { background:#39475c; }
+            QPushButton:checked { background:#39475c; }
+            QPushButton:disabled { color:#7f8999; background:#242832; border-color:#303641; }
+            QTabBar::tab { background:#252c38; color:#b9c3d2; padding:7px 16px; }
+            QTabBar::tab:selected { background:#33445a; color:#f0f5ff; border-bottom:2px solid #64a7d8; }
+            QProgressBar { background:#202530; border:1px solid #343b49; border-radius:4px; text-align:center; }
+            QProgressBar::chunk { background:#376c94; }
+            QScrollBar:vertical { background:#202530; width:12px; margin:0; }
+            QScrollBar:horizontal { background:#202530; height:12px; margin:0; }
+            QScrollBar::handle { background:#465267; border-radius:4px; min-height:18px; min-width:18px; }
+            QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }
+            QScrollBar::add-page, QScrollBar::sub-page { background:#202530; }
             QHeaderView::section { background:#252c38; padding:6px; border:0; }
         """)
         self.show_readiness()
-        self.refresh_jobs()
-        self._threads: list[TaskWorker] = []
-        self._task_success_callbacks = {}
-        self._close_when_idle = False
         self.load_searches()
+        self.update_actions()
 
-    def run_background(self, label, work, success, *, cancellable=False):
-        if self.scrape_process is not None:
-            raise RuntimeError("A scrape process already owns the application task slot")
-        self.task_status.setText(label)
-        self.progress_bar.setRange(0, 0)
-        self._set_actions_enabled(False)
-        self.cancel_task_button.setEnabled(False)
+    @property
+    def busy(self):
+        return bool(self._threads or self.scrape_process is not None or self.task_coordinator.is_active
+                    or (hasattr(self, "filtering_panel") and self.filtering_panel.phase is not ScreeningPhase.IDLE))
 
-        thread = TaskWorker(self.task_coordinator, label, work)
+    @property
+    def closing_after_task(self):
+        return self._close_when_idle or self._close_when_scrape_done
+
+    @property
+    def cancellation_requested(self):
+        return self._background_cancelled
+
+    @property
+    def background_cancellable(self):
+        return (bool(self._threads) and self._task_success_callbacks[self._threads[-1]][2]
+                and not self._background_cancelled)
+
+    def run_background(self, label, work, success, *, cancellable=False, result_callback=None,
+                       detail_callback=None, screening=False, silent=False):
+        if (self._threads or self.scrape_process is not None or self.task_coordinator.is_active
+                or (not screening and self.filtering_panel.phase is not ScreeningPhase.IDLE)):
+            raise RuntimeError("Another operation owns the application task slot")
+        if not silent:
+            self.task_status.setText(label)
+            self.progress_bar.setRange(0, 0)
+        self._background_cancelled = False
+        thread = TaskWorker(self.task_coordinator, label, work, with_details=detail_callback is not None, retain_result=not silent)
         self._threads.append(thread)
-        self._task_success_callbacks[thread] = success
-        thread.progress.connect(self._progress_event)
+        self._task_success_callbacks[thread] = (success, result_callback, cancellable, silent)
+        if not silent:
+            thread.progress.connect(self._progress_event)
+        if detail_callback is not None:
+            thread.detail_progress.connect(detail_callback, Qt.ConnectionType.QueuedConnection)
         thread.completed.connect(self._task_completed)
+        self.update_actions()
         thread.start()
 
-    def _set_actions_enabled(self, enabled):
-        for button in self.findChildren(QPushButton):
+    def update_actions(self):
+        enabled = not self.busy
+        for button in self.database_buttons:
             button.setEnabled(enabled)
-        if enabled and hasattr(self, "search_definitions") and not self.search_definitions:
-            self.start_selected_button.setEnabled(False)
-            self.start_all_button.setEnabled(False)
-        self.cancel_task_button.setEnabled(False)
+        scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
+        for button in (self.select_all_button, self.start_selected_button, self.start_all_button):
+            button.setEnabled(scrape_enabled)
+        self.search_list.setEnabled(enabled)
+        self.cancel_task_button.setEnabled(self.scrape_process is not None and not self._close_when_scrape_done
+                                           and not (self.task_coordinator.current and self.task_coordinator.current.state is TaskState.CANCELLATION_REQUESTED))
+        self.cancel_background_button.setVisible(self.background_cancellable or self._background_cancelled)
+        self.cancel_background_button.setEnabled(self.background_cancellable)
+        if hasattr(self, "filtering_panel"):
+            self.filtering_panel.set_actions_enabled(enabled)
+        if hasattr(self, "jobs_panel"):
+            self.jobs_panel.set_actions_enabled(enabled and self._db_available)
+
+    def _set_actions_enabled(self, _enabled):
+        self.update_actions()
+
+    def request_background_cancellation(self):
+        if self.background_cancellable:
+            self._background_cancelled = True
+            self._threads[-1].request_cancel()
+            text = "Cancelling after the current safe checkpoint; an in-flight AI request may still need to finish."
+            self.task_status.setText(text)
+            self.filtering_panel.operation_label.setText(text)
+            self.update_actions()
 
     def _progress_event(self, event: ProgressEvent):
-        self.task_status.setText(event.message or event.stage)
+        if not self._background_cancelled:
+            self.task_status.setText(event.message or event.stage)
         if event.total is None:
             self.progress_bar.setRange(0, 0)
         else:
@@ -149,15 +250,29 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(min(event.current or 0, maximum))
 
     def _task_completed(self, thread, result: TaskResult):
-        callback = self._task_success_callbacks.pop(thread)
-        self._finish_task(thread)
-        if result.state is TaskState.SUCCEEDED:
-            callback(result.value)
-        elif result.state is TaskState.CANCELLED:
-            QMessageBox.information(self, "Task cancelled", "The task reached a safe cancellation point and stopped.")
-        else:
-            QMessageBox.critical(self, "Operation failed", f"{result.error_type or 'Error'}: {result.error_message or 'Unknown failure'}")
-        self._maybe_close_when_idle()
+        callback, result_callback, _, silent = self._task_success_callbacks.pop(thread)
+        self._finish_task(thread, silent=silent)
+        try:
+            if result_callback is not None:
+                result_callback(result)
+            elif result.state is TaskState.SUCCEEDED:
+                if callback:
+                    callback(result.value)
+            elif result.state is TaskState.CANCELLED:
+                QMessageBox.information(self, "Task cancelled", "The task reached a safe cancellation point and stopped.")
+            else:
+                QMessageBox.critical(self, "Operation failed", f"{result.error_type or 'Error'}: {result.error_message or 'Unknown failure'}")
+        except Exception as exc:
+            # A presentation failure cannot leave the sequence locked. The
+            # coordinator still retains the actual worker result and any usage.
+            if not self._threads and self.filtering_panel.phase is not ScreeningPhase.IDLE:
+                self.filtering_panel.phase = ScreeningPhase.IDLE
+                self.invalidate_workspace()
+            self.task_status.setText(f"Could not display operation result ({type(exc).__name__})")
+        finally:
+            self.update_actions()
+            self._maybe_close_when_idle()
+            self.maybe_refresh_workspace()
 
     def closeEvent(self, event):
         if (self.scrape_process and self.scrape_process.process
@@ -174,39 +289,47 @@ class MainWindow(QMainWindow):
                 self.request_scrape_cancellation()
             event.ignore()
             return
-        active = [thread for thread in self._threads if thread.isRunning()]
+        active = list(self._threads)
         if not active:
+            if self.filtering_panel.phase is ScreeningPhase.CONFIRMING:
+                self._close_when_idle = True
+                event.ignore()
+                return
+            self._close_when_idle = False
             event.accept()
             return
+        cancellable = self.background_cancellable or self._background_cancelled
         answer = QMessageBox.question(
             self, "Operation in progress",
-            "A database or file operation is still running. Wait for it to finish, then close the application?\n\n"
-            "The operation will not be interrupted, and this window will remain open until it completes.",
+            ("Request cancellation and close after the current operation reaches a safe checkpoint? An in-flight AI request may need to finish."
+             if cancellable else "An operation is still running. Wait for it to finish, then close the application?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         if answer == QMessageBox.StandardButton.Yes:
             self._close_when_idle = True
+            if cancellable:
+                self.request_background_cancellation()
             self.task_status.setText("Closing after the current operation finishes…")
         else:
             self._close_when_idle = False
         event.ignore()
 
     def _maybe_close_when_idle(self):
-        if self._close_when_idle and not any(t.isRunning() for t in self._threads):
-            self._close_when_idle = False
+        if self._close_when_idle and not self._threads and self.filtering_panel.phase is ScreeningPhase.IDLE:
             QTimer.singleShot(0, self.close)
 
-    def _finish_task(self, thread):
-        thread.quit()
+    def _finish_task(self, thread, *, silent=False):
         thread.wait()
         if thread in self._threads:
             self._threads.remove(thread)
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
-        self.task_status.setText("Ready")
-        self._set_actions_enabled(True)
-        self.cancel_task_button.setEnabled(False)
+        self._background_cancelled = False
+        if not silent:
+            if self.progress_bar.maximum() == 0:
+                self.progress_bar.setRange(0, 1)
+                self.progress_bar.setValue(0)
+            self.task_status.setText("Ready")
+        self.update_actions()
 
     def load_searches(self):
         self.search_list.clear()
@@ -241,8 +364,11 @@ class MainWindow(QMainWindow):
         self._start_scrape(tuple(self.search_definitions))
 
     def _start_scrape(self, searches):
-        if self.task_coordinator.is_active or self._threads:
+        if self.busy:
             QMessageBox.warning(self, "Another task is active", "Wait for the current database task to finish first.")
+            return
+        if not self._db_available:
+            QMessageBox.warning(self, "Database unavailable", "Restore or refresh the canonical database before scraping.")
             return
         if not searches:
             QMessageBox.warning(self, "No searches selected", "Select at least one configured search before starting.")
@@ -371,20 +497,96 @@ class MainWindow(QMainWindow):
         lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]
         self.readiness_view.setPlainText("\n".join(lines))
 
-    def refresh_jobs(self):
-        records = list_jobs(self.db_path)
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(records))
-        keys = ("title", "company", "location", "last_seen", "linkedin_id", "url")
-        for i, row in enumerate(records):
-            for j, key in enumerate(keys):
-                cell = QTableWidgetItem(str(row.get(key) or ""))
-                if key == "id":
-                    cell.setData(Qt.ItemDataRole.UserRole, row.get("id"))
-                self.table.setItem(i, j, cell)
-        self.table.setSortingEnabled(True)
+    def invalidate_workspace(self):
+        self._workspace_dirty = True
+        self._detail_dirty = True
+        self.filtering_panel.invalidate_preflight("Canonical data changed or was refreshed")
+
+    def refresh_jobs(self, *, force=False):
+        self.invalidate_workspace()
+        self.maybe_refresh_workspace(force=force)
+
+    def maybe_refresh_workspace(self, *_, force=False):
+        if self.busy or self.closing_after_task:
+            return
+        if not self._workspace_dirty:
+            if self._detail_dirty and self.workspace_tabs.currentWidget() is self.jobs_panel and self.jobs_panel.detail_job_id is not None:
+                self.open_job_detail(self.jobs_panel.detail_job_id)
+            return
+        visible = self.workspace_tabs.currentWidget() is self.jobs_panel or self.find_tabs.currentWidget() is self.filtering_panel
+        if not visible and not force:
+            return
+        self._workspace_dirty = False
+        self.filtering_panel.config_label.setText("Inspecting screening configuration and canonical database…")
+        self.jobs_panel.count_label.setText("Loading canonical vacancies…")
+        database, root = self.db_path, self.project_root
+        self.run_background("Inspecting screening workspace…", lambda _ctx: read_workspace(database, root), None,
+                            result_callback=lambda result: self._workspace_loaded(database, result), silent=True)
+
+    def _workspace_loaded(self, database, result):
+        if database != self.db_path:
+            self._workspace_dirty = True
+            return
+        if result.state is not TaskState.SUCCEEDED:
+            self._db_available = False
+            self.filtering_panel.config_label.setText(f"Screening workspace inspection failed ({result.error_type or 'error'}). Reload to retry.")
+            self.jobs_panel.load_rows(())
+            self.jobs_panel.clear_detail("Canonical database unavailable.")
+            self.update_actions()
+            return
+        data = result.value
+        self._db_available = data.overview is not None
+        self.filtering_panel.set_workspace(data)
+        self.jobs_panel.load_rows(data.rows)
+        if not self._db_available:
+            self.jobs_panel.clear_detail("Canonical database unavailable.")
+            self.jobs_panel.count_label.setText(data.database_error or "Canonical database unavailable")
+        if self.workspace_tabs.currentWidget() is self.jobs_panel and not self.closing_after_task:
+            pending = self._pending_detail
+            job_id = pending if pending is not None else self.jobs_panel.detail_job_id
+            self._pending_detail = None
+            found = self.jobs_panel.focus_job(job_id) if pending is not None else any(row.job_id == job_id for row in data.rows)
+            if job_id is not None and found:
+                self.open_job_detail(job_id)
+            elif job_id is not None:
+                self.jobs_panel.clear_detail("Vacancy is no longer available.")
+
+    def open_filter_selection(self, ids):
+        if self.busy:
+            return
+        self.filtering_panel.set_selection(ids)
+        self.workspace_tabs.setCurrentWidget(self.find_tabs)
+        self.find_tabs.setCurrentWidget(self.filtering_panel)
+
+    def open_job_from_issue(self, job_id):
+        if self.busy:
+            return
+        self._pending_detail = job_id
+        self.workspace_tabs.setCurrentWidget(self.jobs_panel)
+        if not self.busy and not self._workspace_dirty:
+            self._pending_detail = None
+            if self.jobs_panel.focus_job(job_id):
+                self.open_job_detail(job_id)
+            else:
+                self.jobs_panel.detail_view.setPlainText("Vacancy is no longer available.")
+
+    def open_job_detail(self, job_id):
+        if self.busy:
+            return
+        self._detail_dirty = False
+        database = self.db_path
+        def loaded(result):
+            if result.state is TaskState.SUCCEEDED and database == self.db_path:
+                state, history = result.value
+                self.jobs_panel.set_detail(job_id, state, history)
+            else:
+                self.jobs_panel.clear_detail("Could not load vacancy screening history.")
+        self.run_background("Reading vacancy assessment history…", lambda _ctx: ScreeningService(database).get_job_detail(job_id),
+                            None, result_callback=loaded, silent=True)
 
     def import_databases(self):
+        if self.busy:
+            return
         paths = []
         for caption in ("Select legacy all_jobs.db (Cancel to skip)", "Select legacy jobs.db (Cancel to finish)"):
             name, _ = QFileDialog.getOpenFileName(self, caption, str(Path.home()), "SQLite databases (*.db *.sqlite *.sqlite3)")
@@ -460,6 +662,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Staging retained", f"No activation occurred. Candidate database remains at:\n{staging}")
             return
         backup_dir = default_data_dir() / "backups"
+        self.invalidate_workspace()
         self.run_background("Activating validated database…",
             lambda _context: activate_staging(staging, self.db_path, backup_dir),
             lambda prior: self._activation_done(staging, prior))
@@ -470,6 +673,8 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Migration activated", f"The validated database is active.\nPrevious active database backup: {prior or 'none'}")
 
     def backup(self):
+        if self.busy:
+            return
         default = default_data_dir() / "backups" / f"jobtool-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
         name, _ = QFileDialog.getSaveFileName(self, "Save database backup", str(default), "SQLite database (*.sqlite3)")
         if not name:
@@ -478,11 +683,14 @@ class MainWindow(QMainWindow):
                             lambda result: QMessageBox.information(self, "Backup complete", f"Integrity-checked backup saved:\n{result}\n\nExternal document files are not included."))
 
     def restore(self):
+        if self.busy:
+            return
         name, _ = QFileDialog.getOpenFileName(self, "Select database backup", str(default_data_dir() / "backups"), "SQLite database (*.sqlite3 *.db)")
         if not name:
             return
         if QMessageBox.question(self, "Confirm restore", "Restore replaces the active database after validation. The current database will first be saved alongside it. Continue?") != QMessageBox.StandardButton.Yes:
             return
+        self.invalidate_workspace()
         self.run_background("Validating and restoring backup…", lambda _context: restore_database(Path(name), self.db_path),
                             lambda prior: self._restore_done(prior))
 

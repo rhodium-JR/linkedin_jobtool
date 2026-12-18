@@ -1,0 +1,307 @@
+"""Canonical vacancy table and screening detail/history presentation."""
+from __future__ import annotations
+
+import json
+
+from PySide6.QtCore import Qt, Signal, QItemSelectionModel
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit,
+    QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QHeaderView)
+
+from .qt_screening import usage_text
+from .services.ai_usage import AIUsageTotals
+from .services.screening import (AIScreeningResult, DeterministicScreeningResult, ImportedScreeningResult,
+    ScreeningAttempt, ScreeningFailure, ScreeningSkipped, ScreeningStage, ScreeningState)
+from .services.screening_workspace import ScreeningRow
+
+
+STATE_LABELS = {ScreeningState.UNPROCESSED: "Unprocessed", ScreeningState.BASIC_PASSED: "Basic passed",
+    ScreeningState.BASIC_REJECTED: "Basic rejected", ScreeningState.AI_ACCEPTED: "AI accepted",
+    ScreeningState.AI_REJECTED: "AI rejected", ScreeningState.FAILED: "Failed", ScreeningState.SKIPPED: "Skipped"}
+STAGE_LABELS = {ScreeningStage.DETERMINISTIC: "Basic", ScreeningStage.AI: "AI", ScreeningStage.LEGACY_IMPORT: "Imported"}
+
+
+def _show(value):
+    if value is None or value == "":
+        return "Unknown"
+    return str(getattr(value, "value", value))
+
+
+def attempt_label(attempt):
+    if attempt is None:
+        return "No assessment"
+    return STATE_LABELS.get(attempt.state, "Unknown outcome")
+
+
+def applicability(attempt, state):
+    if state.effective_attempt is not None and attempt.attempt_id == state.effective_attempt.attempt_id:
+        return "Current effective assessment"
+    if attempt.inapplicable_reason:
+        return "Superseded response — history only"
+    if attempt.input_version_id is None:
+        return "Uncertain version provenance"
+    if attempt.input_version_id != state.current_version_id:
+        return "Historical vacancy version"
+    if attempt.preserved_ai_attempt_id is not None:
+        return "Basic pass preserved an AI decision"
+    if attempt.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
+        return "Unsuccessful attempt — effective decision retained" if state.effective_attempt else "Unsuccessful attempt"
+    return "Earlier assessment"
+
+
+def assessment_text(attempt: ScreeningAttempt, state) -> str:
+    lines = [f"{STAGE_LABELS[attempt.stage]} · {attempt_label(attempt)} · {applicability(attempt, state)}",
+             f"Timestamp: {_show(attempt.run_at)}", f"Version: {_show(attempt.input_version_id)} · Origin: {'Imported' if attempt.source_db is not None else 'Native'}",
+             f"Provider: {_show(attempt.provider)} · Model: {_show(attempt.model)}"]
+    result = attempt.result
+    if isinstance(result, AIScreeningResult):
+        lines += [f"AI summary: {result.summary}", f"Job type: {result.job_type.value}",
+                  f"PhD requirement: {result.phd_requirement.value}", f"Subject area: {result.subject_area}",
+                  f"Seniority: {result.seniority.value}", f"Experience requirement (years): {_show(result.experience_years)}",
+                  f"Working language: {result.working_language.value}", f"AI decision: {result.decision.value}",
+                  f"Rejection category: {_show(result.bin_reason) if result.bin_reason else 'Not applicable'}", f"Rationale: {result.reason}"]
+    elif isinstance(result, DeterministicScreeningResult):
+        lines.append(f"Deterministic rejection reason: {_show(result.reason)}" if not result.passed else "Deterministic rules passed.")
+    elif isinstance(result, ScreeningFailure):
+        lines.append(f"Failure: {result.error_type} — {result.error_message}")
+    elif isinstance(result, ScreeningSkipped):
+        lines.append(f"Skipped: {result.reason}")
+    elif isinstance(result, ImportedScreeningResult):
+        # Show known fields only; original imported evidence remains in history.
+        data = json.loads(result.raw_json)
+        lines += [f"Original status: {_show(result.legacy_status)}", f"Decision: {_show(result.decision)}",
+                  f"Rejection reason: {_show(result.rejection_reason)}", f"AI summary: {_show(data.get('ai_summary'))}",
+                  f"Job type: {_show(data.get('ai_job_type'))}"]
+        for label, key in (("PhD requirement", "phd_requirement"), ("Subject area", "subject_area"),
+                           ("Seniority", "seniority"), ("Experience requirement (years)", "experience_years"),
+                           ("Working language", "working_language"), ("Rejection category", "bin_reason"),
+                           ("Rationale", "reason")):
+            lines.append(f"{label}: {_show(data.get('ai_' + key, data.get(key)))}")
+        if attempt.state is ScreeningState.FAILED and attempt.error_message:
+            lines.append("Failure recorded in imported history; raw diagnostic details are omitted.")
+    if attempt.request_usage is None:
+        lines.append("Provider usage: unavailable for this assessment.")
+    else:
+        totals = AIUsageTotals()
+        for request in attempt.request_usage:
+            totals = totals.add(request)
+        lines.append(usage_text(totals))
+    return "\n".join(lines)
+
+
+FILTERS = ("All active", "Unprocessed", "Awaiting AI screening", "Basic rejected", "AI accepted", "AI rejected",
+           "Failed or skipped assessments", "Matching eligible", "Archived", "All including archived")
+
+
+class JobDatabasePanel(QWidget):
+    filter_selected = Signal(object)
+    request_detail = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.rows: tuple[ScreeningRow, ...] = ()
+        self.detail_job_id: int | None = None
+        self._detail_state = None
+        self._history: tuple[ScreeningAttempt, ...] = ()
+        layout = QVBoxLayout(self)
+        actions = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search title, company, location or ID")
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(FILTERS)
+        self.filter_button = QPushButton("Filter selected vacancies")
+        self.detail_button = QPushButton("View screening details")
+        for widget in (self.search, self.filter_combo):
+            actions.addWidget(widget, 1 if widget is self.search else 0)
+        layout.addLayout(actions)
+        job_actions = QHBoxLayout()
+        job_actions.addWidget(self.filter_button)
+        job_actions.addWidget(self.detail_button)
+        job_actions.addStretch()
+        layout.addLayout(job_actions)
+        self.count_label = QLabel("Job database has not been loaded.")
+        layout.addWidget(self.count_label)
+        split = QSplitter(Qt.Orientation.Vertical)
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Screening", "Latest attempt", "Match eligible", "Last seen", "LinkedIn ID", "URL"])
+        self.table.horizontalHeaderItem(4).setToolTip("Latest current-version screening attempt")
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 200)
+        self.table.setColumnWidth(1, 105)
+        self.table.setColumnWidth(2, 90)
+        self.table.setColumnWidth(3, 125)
+        self.table.setColumnWidth(4, 130)
+        self.table.setColumnWidth(5, 105)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        split.addWidget(self.table)
+        self.detail_tabs = QTabWidget()
+        self.detail_view = QPlainTextEdit()
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setPlainText("Select a vacancy and choose View screening details.")
+        self.detail_tabs.addTab(self.detail_view, "Vacancy details")
+        history_panel = QSplitter(Qt.Orientation.Horizontal)
+        self.history_table = QTableWidget(0, 7)
+        self.history_table.setHorizontalHeaderLabels(["Time", "Stage", "Outcome", "Version", "Applicability", "Provider / model", "Origin"])
+        self.history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.history_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.history_table.setColumnWidth(4, 205)
+        self.history_table.horizontalHeader().setStretchLastSection(True)
+        self.history_detail = QPlainTextEdit()
+        self.history_detail.setReadOnly(True)
+        history_panel.addWidget(self.history_table); history_panel.addWidget(self.history_detail)
+        history_panel.setStretchFactor(0, 3); history_panel.setStretchFactor(1, 2)
+        self.detail_tabs.addTab(history_panel, "Screening history")
+        split.addWidget(self.detail_tabs)
+        split.setStretchFactor(0, 3); split.setStretchFactor(1, 2)
+        layout.addWidget(split, 1)
+        self.search.textChanged.connect(self.render)
+        self.filter_combo.currentIndexChanged.connect(self.render)
+        self.filter_button.clicked.connect(lambda: self.filter_selected.emit(self.selected_ids()))
+        self.detail_button.clicked.connect(self._request_current)
+        self.table.cellDoubleClicked.connect(lambda *_: self._request_current())
+        self.history_table.itemSelectionChanged.connect(self._history_selected)
+
+    def selected_ids(self) -> tuple[int, ...]:
+        return tuple(sorted({int(self.table.item(index.row(), 0).data(Qt.ItemDataRole.UserRole))
+                             for index in self.table.selectionModel().selectedRows() if self.table.item(index.row(), 0)}))
+
+    def _request_current(self):
+        cell = self.table.item(self.table.currentRow(), 0)
+        if cell:
+            self.request_detail.emit(int(cell.data(Qt.ItemDataRole.UserRole)))
+
+    def set_actions_enabled(self, enabled):
+        self.filter_button.setEnabled(enabled)
+        self.detail_button.setEnabled(enabled)
+
+    def load_rows(self, rows):
+        self.rows = rows
+        self.render()
+
+    def clear_detail(self, message):
+        self.detail_job_id = None
+        self._detail_state = None
+        self._history = ()
+        self.detail_view.setPlainText(message)
+        self.history_table.setRowCount(0)
+        self.history_detail.clear()
+
+    def _matches(self, row, mode, text):
+        job = row.job
+        state = job.state
+        if mode == "Archived" and not state.archived:
+            return False
+        if state.archived and mode not in {"Archived", "All including archived"}:
+            return False
+        predicate = {"Unprocessed": state.state is ScreeningState.UNPROCESSED,
+                     "Awaiting AI screening": row.awaits_ai is True,
+                     "Basic rejected": state.state is ScreeningState.BASIC_REJECTED,
+                     "AI accepted": state.state is ScreeningState.AI_ACCEPTED,
+                     "AI rejected": state.state is ScreeningState.AI_REJECTED,
+                     "Failed or skipped assessments": row.unsuccessful,
+                     "Matching eligible": state.matching_eligible}.get(mode, True)
+        return predicate and (not text or text in " ".join(str(v or "") for v in
+            (job.snapshot.title, job.snapshot.company, job.snapshot.location, job.linkedin_id, job.url, job.job_id)).casefold())
+
+    def render(self, *_):
+        ids = self.selected_ids()
+        mode = self.filter_combo.currentText()
+        visible = [row for row in self.rows if self._matches(row, mode, self.search.text().strip().casefold())]
+        header = self.table.horizontalHeader()
+        sort_col, direction = header.sortIndicatorSection(), header.sortIndicatorOrder()
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(visible))
+        for i, row in enumerate(visible):
+            job = row.job
+            state = job.state
+            latest = state.latest_current_attempt
+            latest_label = attempt_label(latest)
+            if latest is not None and latest.inapplicable_reason:
+                latest_label = "Superseded response"
+            elif latest is not None and latest.preserved_ai_attempt_id:
+                latest_label = "Basic pass (AI retained)"
+            values = (job.snapshot.title, job.snapshot.company, job.snapshot.location,
+                      ("Archived · " if state.archived else "") + STATE_LABELS[state.state], latest_label,
+                      "Yes" if state.matching_eligible else "No", job.last_seen, job.linkedin_id, job.url)
+            for col, value in enumerate(values):
+                cell = QTableWidgetItem(str(value or ""))
+                cell.setToolTip(str(value or ""))
+                cell.setData(Qt.ItemDataRole.UserRole, job.job_id)
+                if col == 3 and not state.archived:
+                    colour = {ScreeningState.AI_ACCEPTED: "#91d5b5", ScreeningState.BASIC_PASSED: "#9ecee8",
+                              ScreeningState.BASIC_REJECTED: "#e4a6a6", ScreeningState.AI_REJECTED: "#e4a6a6",
+                              ScreeningState.FAILED: "#e2c28a", ScreeningState.SKIPPED: "#e2c28a"}.get(state.state)
+                    if colour:
+                        cell.setForeground(QColor(colour))
+                self.table.setItem(i, col, cell)
+        self.table.setSortingEnabled(True)
+        if sort_col >= 0:
+            self.table.sortItems(sort_col, direction)
+        self.table.clearSelection()
+        for i in range(self.table.rowCount()):
+            if self.table.item(i, 0).data(Qt.ItemDataRole.UserRole) in ids:
+                self.table.selectionModel().select(self.table.model().index(i, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        self.count_label.setText(f"{len(visible)} of {len(self.rows)} vacancies · Select rows to filter or view details")
+        if mode == "Awaiting AI screening" and any(row.awaits_ai is None for row in self.rows):
+            self.count_label.setText("Awaiting AI requires validated deterministic rules. Reload configuration.")
+
+    def focus_job(self, job_id):
+        def find():
+            return next((i for i in range(self.table.rowCount()) if self.table.item(i, 0).data(Qt.ItemDataRole.UserRole) == job_id), None)
+        index = find()
+        if index is None:
+            self.search.clear(); self.filter_combo.setCurrentText("All including archived")
+            index = find()
+        if index is not None:
+            self.table.setCurrentCell(index, 0)
+            self.table.selectRow(index)
+            self.table.scrollToItem(self.table.item(index, 0))
+            return True
+        return False
+
+    def set_detail(self, job_id, state, history):
+        selected = self.history_table.currentRow()
+        previous_id = self._history[selected].attempt_id if self.detail_job_id == job_id and 0 <= selected < len(self._history) else None
+        self.detail_job_id = job_id
+        self._detail_state, self._history = state, tuple(reversed(history))
+        job = next((row.job for row in self.rows if row.job_id == job_id), None)
+        latest_label = attempt_label(state.latest_attempt)
+        if state.latest_attempt is not None:
+            latest_label += f" · {applicability(state.latest_attempt, state)}"
+        lines = [f"Job {job_id} · {STATE_LABELS[state.state]}", f"Matching eligible: {'Yes' if state.matching_eligible else 'No'}",
+                 f"Latest attempt: {latest_label}"]
+        if job:
+            lines.insert(0, f"{_show(job.snapshot.title)} — {_show(job.snapshot.company)} · {_show(job.snapshot.location)}")
+        if state.effective_attempt is not None:
+            lines.append("\nEffective assessment\n" + assessment_text(state.effective_attempt, state))
+        if state.latest_attempt is not None and state.latest_attempt != state.effective_attempt:
+            lines.append("\nLatest assessment\n" + assessment_text(state.latest_attempt, state))
+        if job:
+            lines.append(f"\nVacancy description\n{_show(job.snapshot.description)}")
+        self.detail_view.setPlainText("\n".join(lines))
+        self.history_table.blockSignals(True)
+        self.history_table.setRowCount(len(self._history))
+        for i, attempt in enumerate(self._history):
+            values = (_show(attempt.run_at), STAGE_LABELS[attempt.stage], attempt_label(attempt), _show(attempt.input_version_id),
+                      applicability(attempt, state), f"{_show(attempt.provider)} / {_show(attempt.model)}", "Native" if attempt.source_db is None else "Imported")
+            for j, value in enumerate(values):
+                self.history_table.setItem(i, j, QTableWidgetItem(value))
+        self.history_table.blockSignals(False)
+        if self._history:
+            index = next((i for i, item in enumerate(self._history) if item.attempt_id == previous_id), 0)
+            self.history_table.selectRow(index)
+            self._history_selected()
+        else:
+            self.history_detail.setPlainText("No assessments recorded.")
+
+    def _history_selected(self):
+        i = self.history_table.currentRow()
+        if self._detail_state is not None and 0 <= i < len(self._history):
+            self.history_detail.setPlainText(assessment_text(self._history[i], self._detail_state))

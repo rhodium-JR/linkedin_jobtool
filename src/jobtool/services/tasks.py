@@ -43,6 +43,20 @@ class TaskResult(Generic[T]):
     error_message: str | None = None
 
 
+@dataclass(frozen=True)
+class TaskOutcome(Generic[T]):
+    """A returned terminal outcome that retains a useful partial result."""
+
+    state: TaskState
+    value: T
+    error_type: str | None = None
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.state not in {TaskState.SUCCEEDED, TaskState.CANCELLED, TaskState.FAILED}:
+            raise ValueError("Task outcome must be terminal")
+
+
 class TaskCoordinator:
     """Run one operation at a time and retain its last snapshot/result."""
 
@@ -128,6 +142,7 @@ class TaskCoordinator:
         name: str,
         operation: TaskOperation[T],
         progress_callback: Callable[[ProgressEvent], None] | None = None,
+        *, retain_result: bool = True,
     ) -> TaskResult[T]:
         """Execute a task synchronously; callers may put this call on a worker."""
         if not name.strip():
@@ -137,6 +152,7 @@ class TaskCoordinator:
         with self._lock:
             if self._active_id is not None:
                 raise TaskAlreadyRunning(f"Task already active: {self._snapshot.name if self._snapshot else self._active_id}")
+            previous_snapshot = self._snapshot
             self._active_id = task_id
             self._cancel_event = cancel_event
             self._snapshot = TaskSnapshot(task_id, name, TaskState.RUNNING)
@@ -153,14 +169,21 @@ class TaskCoordinator:
         context = TaskContext(report, cancel_event.is_set)
         try:
             value = operation(context)
-            result: TaskResult[T] = TaskResult(task_id, name, TaskState.SUCCEEDED, value=value)
+            if isinstance(value, TaskOutcome):
+                result: TaskResult[T] = TaskResult(task_id, name, value.state, value.value,
+                                                  value.error_type, value.error_message)
+            else:
+                result = TaskResult(task_id, name, TaskState.SUCCEEDED, value=value)
         except TaskCancelled as exc:
             result = TaskResult(task_id, name, TaskState.CANCELLED, error_type=type(exc).__name__, error_message=str(exc))
         except Exception as exc:
             result = TaskResult(task_id, name, TaskState.FAILED, error_type=type(exc).__name__, error_message=str(exc))
         with self._lock:
-            self._snapshot = TaskSnapshot(task_id, name, result.state, self._snapshot.progress if self._snapshot else None)
-            self._last_result = result  # type: ignore[assignment]
+            if retain_result:
+                self._snapshot = TaskSnapshot(task_id, name, result.state, self._snapshot.progress if self._snapshot else None)
+                self._last_result = result  # type: ignore[assignment]
+            else:
+                self._snapshot = previous_snapshot
             self._active_id = None
             self._cancel_event = None
         return result

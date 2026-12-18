@@ -187,7 +187,19 @@ class AIScreeningConfigService:
 
     def resolve_api_key(self) -> str:
         """Resolve credentials only at the first actual request, without storing or logging them."""
-        key = self._environ.get("OPENAI_API_KEY") if "OPENAI_API_KEY" in self._environ else self._dotenv().get("OPENAI_API_KEY")
-        if not isinstance(key, str) or not key.strip() or key == "replace_with_your_api_key":
+        key = self._configured_key()
+        if not self._usable_key(key):
             raise AIScreeningConfigError("OpenAI API key is missing or unset")
         return key
+
+    def credentials_available(self) -> bool:
+        """Local presence check only. Never return credentials to the interface."""
+        return self._usable_key(self._configured_key())
+
+    def _configured_key(self) -> str | None:
+        key = self._environ.get("OPENAI_API_KEY") if "OPENAI_API_KEY" in self._environ else self._dotenv().get("OPENAI_API_KEY")
+        return key
+
+    @staticmethod
+    def _usable_key(key) -> bool:
+        return isinstance(key, str) and bool(key.strip()) and key != "replace_with_your_api_key"

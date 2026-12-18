@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from jobtool.services.contracts import TaskCancelled
-from jobtool.services.tasks import TaskAlreadyRunning, TaskCoordinator, TaskState
+from jobtool.services.tasks import TaskAlreadyRunning, TaskCoordinator, TaskOutcome, TaskState
 
 
 def test_task_reports_progress_and_succeeds():
@@ -28,6 +28,18 @@ def test_failure_cleans_active_state():
     assert result.state is TaskState.FAILED
     assert result.error_type == "ValueError"
     assert result.error_message == "bad"
+    assert not coordinator.is_active
+
+
+@pytest.mark.parametrize("state", [TaskState.CANCELLED, TaskState.FAILED, TaskState.SUCCEEDED])
+def test_terminal_outcome_preserves_value_and_silent_read_does_not_replace_it(state):
+    coordinator = TaskCoordinator()
+    partial = {"usage": 12, "processed": 1}
+    result = coordinator.run("screening", lambda _: TaskOutcome(state, partial, "Failure" if state is TaskState.FAILED else None))
+    assert result.state is state and result.value is partial
+    assert coordinator.current.state is state and coordinator.last_result is result
+    assert coordinator.run("refresh", lambda _: 5, retain_result=False).value == 5
+    assert coordinator.current.state is state and coordinator.last_result is result
     assert not coordinator.is_active
 
 

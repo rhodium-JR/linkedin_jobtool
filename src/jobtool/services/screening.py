@@ -11,7 +11,7 @@ import sqlite3
 
 from ..data import connect, validate_application_database
 from .ai_usage import AIRequestUsage, TokenUsage
-from .jobs import read_screening_snapshot
+from .jobs import ScreeningJobSnapshot, read_screening_snapshot, screening_snapshot_from_row
 
 
 class ScreeningStage(str, Enum):
@@ -282,6 +282,16 @@ class ScreeningCurrentState:
     latest_current_attempt: ScreeningAttempt | None
     latest_successful_attempt: ScreeningAttempt | None
     archived: bool = False
+    latest_current_deterministic: ScreeningAttempt | None = None
+
+    @property
+    def has_ai_decision(self) -> bool:
+        return _preservable_ai_decision(self.effective_attempt)
+
+    def deterministic_current(self, fingerprint: str) -> bool:
+        attempt = self.latest_current_deterministic
+        return (attempt is not None and attempt.prompt_hash == fingerprint
+                and attempt.state in {ScreeningState.BASIC_PASSED, ScreeningState.BASIC_REJECTED})
 
     @property
     def has_successful_current_decision(self) -> bool:
@@ -294,6 +304,19 @@ class ScreeningCurrentState:
                 and self.effective_attempt is not None
                 and self.effective_attempt.input_version_id == self.current_version_id
                 and _is_matching_eligible(self.effective_attempt))
+
+
+@dataclass(frozen=True)
+class ScreeningJobView:
+    snapshot: ScreeningJobSnapshot
+    state: ScreeningCurrentState
+    last_seen: str | None
+    url: str | None
+    linkedin_id: str | None
+
+    @property
+    def job_id(self) -> int:
+        return self.snapshot.job_id
 
 
 _SUCCESSFUL_STATES = {
@@ -506,6 +529,46 @@ class ScreeningService:
             row = self._require_job(db, job_id)
             return self._current_state(db, row)
 
+    def get_job_detail(self, job_id: int) -> tuple[ScreeningCurrentState, tuple[ScreeningAttempt, ...]]:
+        self._validate_job_id(job_id)
+        with connect(self.database_path) as db:
+            db.execute("BEGIN")
+            job = self._require_job(db, job_id)
+            version = self._current_version_id(db, job_id)
+            history = tuple(self._attempt_from_row(row) for row in db.execute(
+                "SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)))
+            return self._state_from_history(job, version, history), history
+
+    def list_job_views(self) -> tuple[ScreeningJobView, ...]:
+        """Read job data, current versions and histories in a single consistent read.
+
+        Histories are streamed in job order, decoded once per job and discarded
+        after computing the same current-state contract used by individual reads.
+        """
+        from itertools import groupby
+
+        with connect(self.database_path) as db:
+            db.execute("BEGIN")
+            rows = db.execute("""WITH versions AS (
+                SELECT job_id, MAX(id) AS version_id FROM job_versions GROUP BY job_id
+            ) SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,j.last_seen,j.url,j.linkedin_id,
+                     v.id AS version_id,v.snapshot_json
+              FROM jobs j LEFT JOIN versions cur ON cur.job_id=j.id
+              LEFT JOIN job_versions v ON v.id=cur.version_id ORDER BY j.id""")
+            histories = iter(groupby(db.execute("SELECT * FROM screening_runs ORDER BY job_id,id"),
+                                     key=lambda row: row["job_id"]))
+            group = next(histories, None)
+            views = []
+            for row in rows:
+                history = ()
+                if group is not None and group[0] == row["id"]:
+                    history = tuple(self._attempt_from_row(item) for item in group[1])
+                    group = next(histories, None)
+                state = self._state_from_history(row, row["version_id"], history)
+                views.append(ScreeningJobView(screening_snapshot_from_row(row), state,
+                                              row["last_seen"], row["url"], row["linkedin_id"]))
+            return tuple(views)
+
     def list_matching_eligible_job_ids(self) -> tuple[int, ...]:
         """Return active jobs with an effective AI KEEP for their current version."""
         with connect(self.database_path) as db:
@@ -683,12 +746,19 @@ class ScreeningService:
         version_id = self._current_version_id(db, job_id)
         rows = db.execute("SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
         history = tuple(self._attempt_from_row(row) for row in rows)
+        return self._state_from_history(job, version_id, history)
+
+    @staticmethod
+    def _state_from_history(job, version_id, history: tuple[ScreeningAttempt, ...]) -> ScreeningCurrentState:
+        job_id = int(job["id"])
         latest = history[-1] if history else None
         latest_successful = next((attempt for attempt in reversed(history)
                                   if attempt.state in _SUCCESSFUL_STATES), None)
         current_history = tuple(attempt for attempt in history
                                 if version_id is not None and attempt.input_version_id == version_id)
         latest_current = current_history[-1] if current_history else None
+        latest_deterministic = next((attempt for attempt in reversed(current_history)
+                                     if attempt.stage is ScreeningStage.DETERMINISTIC), None)
         effective = next((attempt for attempt in reversed(current_history)
                           if _is_successful_decision(attempt)), None)
         if effective is not None:
@@ -701,7 +771,8 @@ class ScreeningService:
                                  and attempt.inapplicable_reason is None), None)
             state = unsuccessful.state if unsuccessful is not None else ScreeningState.UNPROCESSED
         return ScreeningCurrentState(job_id, state, version_id, latest, effective,
-                                     latest_current, latest_successful, job["archived_at"] is not None)
+                                     latest_current, latest_successful, job["archived_at"] is not None,
+                                     latest_deterministic)
 
     def _attempt_from_row(self, row) -> ScreeningAttempt:
         source_db = row["source_db"]

@@ -75,7 +75,7 @@ class AIWorkflowStatus(str, Enum):
 
 @dataclass(frozen=True)
 class AIWorkflowIssue:
-    job_id: int
+    job_id: int | None
     category: str
     message: str
 
@@ -187,11 +187,15 @@ class AIScreeningWorkflow:
             return _Selection(AISelectionKind.NO_EXISTING_ASSESSMENT, "No effective AI decision; use pending mode", snapshot, eligibility)
         return _Selection(AISelectionKind.REQUEST, "Ready", snapshot, eligibility, outdated)
 
-    def preflight(self, config: AIScreeningConfig, rules: FilterRuleSet, *, options: AIScreeningOptions) -> AIPreflight:
+    def preflight(self, config: AIScreeningConfig, rules: FilterRuleSet, *, options: AIScreeningOptions,
+                  context: TaskContext | None = None) -> AIPreflight:
         ids = self._select_ids(config, rules, options)
         fingerprint, rules_hash = config.fingerprint, rules.fingerprint
         eligible = assessed = needs = excluded = outdated = unavailable = planned = 0
-        for job_id in ids:
+        for index, job_id in enumerate(ids):
+            if context is not None:
+                context.raise_if_cancelled()
+                context.report_progress("ai_preflight", index, len(ids), "Checking eligibility for AI screening")
             item = self._inspect(job_id, config, fingerprint, rules_hash, options.mode)
             eligible += int(item.eligible)
             assessed += int(item.eligible and item.eligibility.has_ai_decision)
@@ -200,6 +204,9 @@ class AIScreeningWorkflow:
             excluded += int(item.kind is AISelectionKind.EXCLUDED)
             unavailable += int(item.kind is AISelectionKind.UNAVAILABLE)
             planned += int(item.kind is AISelectionKind.REQUEST)
+        if context is not None:
+            context.raise_if_cancelled()
+            context.report_progress("ai_preflight", len(ids), len(ids), "Preflight complete")
         within_limit = planned if options.max_assessments is None else min(planned, options.max_assessments)
         return AIPreflight(len(ids), eligible, assessed, needs, excluded, outdated, unavailable, planned, within_limit)
 
@@ -215,8 +222,12 @@ class AIScreeningWorkflow:
         usage = AIUsageTotals()
         issues: list[AIWorkflowIssue] = []
         status = AIWorkflowStatus.COMPLETED
+        progress_failed = False
 
         def emit(stage: str, job_id=None) -> None:
+            nonlocal status, progress_failed
+            if progress_failed:
+                return
             message = (f"Job {job_id}: " if job_id is not None else "") + (
                 f"Eligible {counts.eligible}, requests {usage.request_attempts}, retries {counts.retries}, "
                 f"accepted {counts.accepted}, rejected {counts.rejected}, failed {counts.failed}, "
@@ -224,15 +235,24 @@ class AIScreeningWorkflow:
                 f"preserved {counts.ai_preserved}, limit remaining {counts.limit_unprocessed}, "
                 f"reported total tokens {usage.total_tokens.total} ({usage.total_tokens.reported_requests} requests)"
             )
-            context.report_progress(stage, counts.processed, len(ids), message)
-            if progress is not None:
-                progress(AIScreeningProgress(stage, len(ids), counts, usage, job_id))
+            try:
+                context.report_progress(stage, counts.processed, len(ids), message)
+                if progress is not None:
+                    progress(AIScreeningProgress(stage, len(ids), counts, usage, job_id))
+            except Exception as exc:
+                # Delivery failure is terminal, but completed assessments and
+                # available usage must still be returned to the caller.
+                progress_failed = True
+                status = AIWorkflowStatus.FAILED
+                issues.append(AIWorkflowIssue(job_id, "progress", f"Progress delivery failed ({type(exc).__name__})"))
 
         def issue(job_id, category, message) -> None:
             issues.append(AIWorkflowIssue(job_id, category, message))
 
         emit("ai_selected")
         for job_id in ids:
+            if progress_failed:
+                break
             if context.cancellation_requested:
                 status = AIWorkflowStatus.CANCELLED
                 break
@@ -268,11 +288,8 @@ class AIScreeningWorkflow:
                 if context.cancellation_requested:
                     status = AIWorkflowStatus.CANCELLED
                     break
-                try:
-                    emit("ai_request_starting", job_id)
-                except Exception as exc:
-                    issue(job_id, "progress", f"Request progress callback failed ({type(exc).__name__})")
-                    status = AIWorkflowStatus.FAILED
+                emit("ai_request_starting", job_id)
+                if progress_failed:
                     fatal = True
                     break
                 if context.cancellation_requested:
@@ -331,6 +348,9 @@ class AIScreeningWorkflow:
                     delay = max(delay, error.retry_after)
                 try:
                     emit("ai_retry_wait", job_id)
+                    if progress_failed:
+                        fatal = True
+                        break
                     if not self._wait(delay, context):
                         status = AIWorkflowStatus.CANCELLED
                         break

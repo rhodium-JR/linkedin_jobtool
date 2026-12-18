@@ -531,3 +531,29 @@ def test_guarded_persistence_rejects_contradictory_typed_result(workflow):
             metadata=ScreeningMetadata(CONFIG.provider, CONFIG.model, CONFIG.fingerprint),
             request_usage=(AIRequestUsage(True, TOKENS),))
     assert len(workflow.screening.get_history(job_id)) == 1
+
+
+@pytest.mark.parametrize("stage", ["ai_selected", "ai_request_starting", "ai_job_processed", "ai_completed", "ai_retry_wait"])
+@pytest.mark.parametrize("hook", ["typed", "context"])
+def test_progress_failure_returns_failed_summary_with_available_usage(workflow, stage, hook):
+    job = ready(workflow)
+    if stage == "ai_retry_wait":
+        workflow.provider.actions = [AIProviderError(ProviderErrorKind.TIMEOUT, usage=TokenUsage(input_tokens=2))]
+
+    def broken(event):
+        if event.stage == stage:
+            raise RuntimeError("synthetic private callback error")
+
+    summary = run(workflow, progress=broken if hook == "typed" else None,
+                  context=TaskContext(progress_callback=broken) if hook == "context" else None)
+    assert summary.status is AIWorkflowStatus.FAILED
+    assert any(issue.category == "progress" for issue in summary.issues)
+    assert "private callback" not in repr(summary.issues)
+    if stage in {"ai_job_processed", "ai_completed"}:
+        assert summary.counts.accepted == 1 and summary.usage.total_tokens.total == 14
+        assert workflow.screening.get_current_state(job).state is ScreeningState.AI_ACCEPTED
+    elif stage == "ai_retry_wait":
+        assert summary.counts.failed == 1 and summary.usage.input_tokens.total == 2
+        assert len(workflow.screening.get_history(job)[-1].request_usage) == 1
+    else:
+        assert summary.usage.request_attempts == 0 and not workflow.provider.calls
