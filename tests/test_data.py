@@ -6,6 +6,7 @@ import pytest
 from jobtool.data import (activate_staging, backup_database, compare_import,
                           import_sources, initialize, inspect_sources, list_jobs,
                           restore_database, stage_import, validate_application_database)
+from jobtool.services.screening import ScreeningOrigin, ScreeningService, ScreeningState
 
 
 def legacy(path, rows):
@@ -133,6 +134,31 @@ def test_shortlist_values_are_matching_only_and_master_screening_once(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM screening_runs").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM matching_runs").fetchone()[0] == 1
         assert db.execute("SELECT rejected,processing_status FROM jobs").fetchone() == ('N','FILTERED')
+        version_id = db.execute("SELECT id FROM job_versions").fetchone()[0]
+        assert db.execute("SELECT input_version_id FROM screening_runs").fetchone()[0] == version_id
+
+
+def test_imported_screening_history_is_available_to_canonical_service(tmp_path):
+    source, target = tmp_path / "all_jobs.db", tmp_path / "canonical.db"
+    row = ("23", "https://www.linkedin.com/jobs/view/23/", "Scientist", "Firm", "Paris",
+           "Synthetic description", "2025-01-01", "2025-01-02", None)
+    legacy(source, [row])
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET rejected='N',processing_status='FILTERED',ai_decision='KEEP',last_processed='2025-01-03T10:00:00'")
+        db.commit()
+    import_sources([source], target)
+
+    service = ScreeningService(target)
+    with closing(sqlite3.connect(target)) as db:
+        job_id = db.execute("SELECT id FROM jobs").fetchone()[0]
+        version_id = db.execute("SELECT id FROM job_versions").fetchone()[0]
+    history = service.get_history(job_id)
+    assert len(history) == 1
+    assert history[0].origin is ScreeningOrigin.LEGACY_IMPORT
+    assert history[0].state is ScreeningState.AI_ACCEPTED
+    assert history[0].input_version_id == version_id
+    assert service.get_current_state(job_id).matching_eligible
+    assert service.list_matching_eligible_job_ids() == (job_id,)
 
 
 def test_identical_assessment_payloads_from_distinct_observations_are_preserved(tmp_path):

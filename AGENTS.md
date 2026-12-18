@@ -1,22 +1,19 @@
 # AGENTS.md
 
 ## Project purpose
-This repository contains a local Python workflow for collecting LinkedIn job listings, filtering and matching them, and preparing tailored CV and cover-letter documents.
+This repository is transitioning to a standalone local desktop application for collecting LinkedIn job listings, screening and matching jobs, and preparing application materials. The canonical database is the sole supported store for ongoing application operations.
 
 ## Technology and architecture
 - Python 3.10+.
 - Selenium-controlled Chrome for LinkedIn browsing and scraping.
-- SQLite for the scraped-job database and accepted-job/matching database.
+- SQLite canonical database for all ongoing desktop operations; the two legacy databases are read-only import sources.
 - OpenAI Responses API for AI filtering, matching, and application-document stages.
 - Tkinter file/folder/dialog prompts in the application pipeline.
 - LaTeX is used for CV and cover-letter source documents.
 
 ## Main entry points
-- `Find_jobs.py`: interactive launcher for scraping, filtering, matching, maintenance, and application generation.
-- `scraper.py`: scraper orchestration, event callbacks, extraction persistence, language detection, and scrape statistics.
-- `Filter.py`: basic and AI screening.
-- `matching.py`: AI assessment of accepted jobs against candidate evidence.
-- `application_pipeline.py`: staged CV and cover-letter generation, including quick and finalisation modes.
+- `launch_jobtool.py`: PySide6 desktop application entry point.
+- `Find_jobs.py`, `scraper.py`, `Filter.py`, `matching.py`, and `application_pipeline.py`: historical script workflows retained during the staged desktop replacement; they are not supported for ongoing application operations.
 - `setup_local.py`: creates local runtime folders and initialises/migrates personal profile files.
 
 ## Important modules and data flow
@@ -24,10 +21,10 @@ This repository contains a local Python workflow for collecting LinkedIn job lis
 - `config.py`: project paths, local/example configuration selection, and model settings.
 - `database.py`: SQLite schemas, connections, and synchronisation helpers.
 - `progress_tracker.py`: terminal progress and local runtime history.
-- Scraping writes discovered jobs to `Output/all_jobs.db`.
-- Filtering updates screening state in the master database and synchronises accepted jobs to `Output/jobs.db`.
-- Matching stores scores and explanations in the accepted-jobs database.
-- Application generation reads candidate material from `My_Profile/` and prompt stages from `examples/application_pipeline/`, then writes generated documents under `Applications/`.
+- Ongoing desktop operations use the canonical SQLite database behind services and repositories.
+- `Output/all_jobs.db` and `Output/jobs.db` are historical import sources only. Do not use them for new application operations, write to them, or overwrite/delete them.
+- Retain the manual import path for one-off historical migration. Preserve import review, backups, validation, canonical schema migrations, and recovery safeguards.
+- Candidate files and generated documents remain local and are accessed only by the workflow that needs them.
 
 ## Local/private data and security
 - Never commit `.env`, API keys, LinkedIn browser-session data, personal candidate material, generated applications, databases, logs, or other user-specific data.
@@ -38,9 +35,9 @@ This repository contains a local Python workflow for collecting LinkedIn job lis
 - LinkedIn automation must respect applicable terms, rate limits, and law.
 
 ## Development conventions
-- Keep changes focused and compatible with the existing script-based architecture.
+- Keep changes focused and aligned with the standalone desktop and canonical-service architecture. Do not preserve legacy CLI interfaces solely for backward compatibility.
 - Reuse the shared configuration and database helpers rather than duplicating paths or schemas.
-- Preserve existing database records and schema compatibility. Do not perform destructive migrations without explicit approval and a backup plan.
+- Preserve imported historical records and canonical database compatibility. Do not perform destructive migrations without explicit approval, a backup, and a recovery plan. Never modify or delete original legacy database files.
 - Keep personal configuration separate from public example defaults.
 - Do not claim live LinkedIn or OpenAI integration tests have passed unless they were actually run.
 
@@ -49,9 +46,9 @@ This repository contains a local Python workflow for collecting LinkedIn job lis
 - Create the environment once with an installed compatible runtime, for example `py -3.12 -m venv .venv` (this bootstrap is only used when `.venv` does not exist).
 - Install dependencies with `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 - Initialise local folders and example profile files with `.venv\Scripts\python.exe setup_local.py`.
-- Add a valid `OPENAI_API_KEY` to the root `.env` file.
-- Launch the interactive workflow with `.venv\Scripts\python.exe Find_jobs.py`.
-- Run the application pipeline with `.venv\Scripts\python.exe application_pipeline.py`, `.venv\Scripts\python.exe application_pipeline.py --quick`, or `.venv\Scripts\python.exe application_pipeline.py --finalise`.
+- Configure API access only for desktop workflows that need it; secrets must remain in local environment/configuration and must never be logged or committed.
+- Launch the supported desktop application with `.venv\Scripts\python.exe launch_jobtool.py`.
+- Historical script entry points are not supported for ongoing operations. Keep them only as source material until replacement desktop workflows are implemented; do not make a broad removal exercise part of an unrelated change.
 - Run automated tests with `.venv\Scripts\python.exe -m pytest`.
 - For Codex tasks, pass the explicit `.venv\Scripts\python.exe` path in every command. Desktop Codex has no repository setting documented here that guarantees automatic interpreter selection.
 
@@ -65,7 +62,7 @@ The declared runtime dependencies in `requirements.txt` are:
 Chrome is also required for the Selenium workflow. Use a compatible installed Chrome/ChromeDriver setup.
 
 ## Testing
-No automated test suite or test command has yet been verified in this repository. Before changes, inspect for tests and CI workflows. At minimum, run Python syntax compilation on changed Python files and relevant focused checks. Do not run live scraping or API calls as routine tests.
+Automated tests are under `tests/` and are run with `.venv\Scripts\python.exe -m pytest`. Use temporary databases and synthetic fixtures; mock browser and API dependencies. Do not run live scraping or API calls as routine tests.
 
 ## Documentation and handoff
 Keep `README.md` accurate for user-facing setup and operation. Update `CODEX_HANDOFF.md` after substantial development work with verified status, decisions, risks, and next steps.

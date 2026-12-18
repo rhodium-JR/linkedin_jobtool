@@ -1,0 +1,591 @@
+"""Canonical, append-only screening history and current-state projection."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+import json
+import math
+from pathlib import Path
+import sqlite3
+
+from ..data import connect, validate_application_database
+
+
+class ScreeningStage(str, Enum):
+    DETERMINISTIC = "DETERMINISTIC"
+    AI = "AI"
+    LEGACY_IMPORT = "LEGACY_IMPORT"
+
+
+class ScreeningState(str, Enum):
+    UNPROCESSED = "UNPROCESSED"
+    BASIC_PASSED = "BASIC_PASSED"
+    BASIC_REJECTED = "BASIC_REJECTED"
+    AI_ACCEPTED = "AI_ACCEPTED"
+    AI_REJECTED = "AI_REJECTED"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+
+
+class AIDecision(str, Enum):
+    KEEP = "KEEP"
+    BIN = "BIN"
+
+
+class JobType(str, Enum):
+    INDUSTRY = "Industry"
+    ACADEMIC = "Academic"
+    POSTDOC = "Postdoc"
+    PHD = "PhD"
+    INTERNSHIP = "Internship"
+    OTHER = "Other"
+
+
+class PhDRequirement(str, Enum):
+    REQUIRED = "Required"
+    PREFERRED = "Preferred"
+    NOT_REQUIRED = "Not required"
+    UNCLEAR = "Unclear"
+
+
+class Seniority(str, Enum):
+    ENTRY = "Entry"
+    JUNIOR = "Junior"
+    MID = "Mid"
+    SENIOR = "Senior"
+    PRINCIPAL_LEAD = "Principal/Lead"
+    UNCLEAR = "Unclear"
+
+
+class WorkingLanguage(str, Enum):
+    ENGLISH = "English"
+    GERMAN = "German"
+    FRENCH = "French"
+    OTHER = "Other"
+    MULTIPLE = "Multiple"
+    UNCLEAR = "Unclear"
+
+
+class BinReason(str, Enum):
+    PHD = "PhD"
+    DATA_SCIENCE = "Data science"
+    SOFTWARE = "Software"
+    OFF_TOPIC = "Off-topic"
+    INSUFFICIENT_SENIORITY = "Insufficient seniority"
+    LANGUAGE = "Language"
+    INTERNSHIP = "Internship"
+    OTHER = "Other"
+
+
+class ScreeningOrigin(str, Enum):
+    NATIVE = "NATIVE"
+    LEGACY_IMPORT = "LEGACY_IMPORT"
+
+
+def _required_text(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a non-empty string")
+    return value.strip()
+
+
+def _optional_text(value: object, field: str) -> str | None:
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError(f"{field} must be a non-empty string or None")
+    return value.strip() if isinstance(value, str) else None
+
+
+def _enum(value: object, enum_type: type[Enum], field: str):
+    if not isinstance(value, enum_type):
+        raise TypeError(f"{field} must be a {enum_type.__name__}")
+    return value
+
+
+@dataclass(frozen=True)
+class ScreeningMetadata:
+    """Optional provenance supplied by the screening caller."""
+
+    provider: str | None = None
+    model: str | None = None
+    prompt_hash: str | None = None
+
+    def __post_init__(self) -> None:
+        for field in ("provider", "model", "prompt_hash"):
+            object.__setattr__(self, field, _optional_text(getattr(self, field), field))
+
+
+@dataclass(frozen=True)
+class DeterministicScreeningResult:
+    passed: bool
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.passed, bool):
+            raise TypeError("passed must be a boolean")
+        if self.passed and self.reason is not None:
+            raise ValueError("A passing deterministic result cannot have a rejection reason")
+        if not self.passed:
+            object.__setattr__(self, "reason", _required_text(self.reason, "reason"))
+
+
+@dataclass(frozen=True)
+class AIScreeningResult:
+    decision: AIDecision
+    summary: str
+    job_type: JobType
+    phd_requirement: PhDRequirement
+    subject_area: str
+    seniority: Seniority
+    experience_years: int | float | None
+    working_language: WorkingLanguage
+    bin_reason: BinReason | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name, kind in (
+            ("decision", AIDecision), ("job_type", JobType),
+            ("phd_requirement", PhDRequirement), ("seniority", Seniority),
+            ("working_language", WorkingLanguage),
+        ):
+            _enum(getattr(self, name), kind, name)
+        if self.bin_reason is not None:
+            _enum(self.bin_reason, BinReason, "bin_reason")
+        for name in ("summary", "subject_area", "reason"):
+            object.__setattr__(self, name, _required_text(getattr(self, name), name))
+        years = self.experience_years
+        if years is not None:
+            if isinstance(years, bool) or not isinstance(years, (int, float)):
+                raise TypeError("experience_years must be a number or None")
+            if not math.isfinite(years) or years < 0:
+                raise ValueError("experience_years must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class ScreeningFailure:
+    error_type: str
+    error_message: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "error_type", _required_text(self.error_type, "error_type"))
+        object.__setattr__(self, "error_message", _required_text(self.error_message, "error_message"))
+
+
+@dataclass(frozen=True)
+class ScreeningSkipped:
+    reason: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reason", _required_text(self.reason, "reason"))
+
+
+@dataclass(frozen=True)
+class ImportedScreeningResult:
+    """Known legacy fields plus original JSON, retained without lossy conversion."""
+
+    legacy_status: str
+    decision: str | None
+    rejected: str | None
+    rejection_point: str | None
+    rejection_reason: str | None
+    raw_json: str
+
+
+ScreeningResult = (DeterministicScreeningResult | AIScreeningResult |
+                   ScreeningFailure | ScreeningSkipped | ImportedScreeningResult)
+
+
+@dataclass(frozen=True)
+class ScreeningAttempt:
+    attempt_id: int
+    job_id: int
+    stage: ScreeningStage
+    state: ScreeningState | None
+    run_at: str | None
+    result: ScreeningResult
+    error_message: str | None
+    provider: str | None
+    model: str | None
+    prompt_hash: str | None
+    input_version_id: int | None
+    origin: ScreeningOrigin
+    source_db: str | None
+    source_row_id: int | None
+
+
+@dataclass(frozen=True)
+class ScreeningCurrentState:
+    job_id: int
+    state: ScreeningState
+    current_version_id: int | None
+    latest_attempt: ScreeningAttempt | None
+    effective_attempt: ScreeningAttempt | None
+
+    @property
+    def has_successful_current_decision(self) -> bool:
+        return self.effective_attempt is not None
+
+    @property
+    def matching_eligible(self) -> bool:
+        return (
+            self.state is ScreeningState.AI_ACCEPTED
+            and self.effective_attempt is not None
+            and self.effective_attempt.stage in {ScreeningStage.AI, ScreeningStage.LEGACY_IMPORT}
+            and self.effective_attempt.state is ScreeningState.AI_ACCEPTED
+        )
+
+
+_SUCCESSFUL_STATES = {
+    ScreeningState.BASIC_PASSED,
+    ScreeningState.BASIC_REJECTED,
+    ScreeningState.AI_ACCEPTED,
+    ScreeningState.AI_REJECTED,
+}
+_HISTORY_STATUS = {state.value: state for state in ScreeningState if state is not ScreeningState.UNPROCESSED}
+
+
+class ScreeningService:
+    """Persist typed screening attempts and maintain the effective job projection.
+
+    A successful attempt is effective only for the current job version. A failed
+    or skipped attempt is history only when a successful current-version outcome
+    already exists. Material job-version changes invalidate the current projection
+    (the history is retained) so stale KEEP decisions cannot enable matching.
+    """
+
+    def __init__(self, database_path: Path):
+        self.database_path = Path(database_path)
+        validate_application_database(self.database_path)
+
+    def record_deterministic_result(
+        self, job_id: int, result: DeterministicScreeningResult, *,
+        input_version_id: int | None = None, metadata: ScreeningMetadata | None = None,
+    ) -> ScreeningAttempt:
+        if not isinstance(result, DeterministicScreeningResult):
+            raise TypeError("result must be a DeterministicScreeningResult")
+        state = ScreeningState.BASIC_PASSED if result.passed else ScreeningState.BASIC_REJECTED
+        return self._record(job_id, ScreeningStage.DETERMINISTIC, state, result,
+                            input_version_id=input_version_id, metadata=metadata)
+
+    def record_ai_result(
+        self, job_id: int, result: AIScreeningResult, *, metadata: ScreeningMetadata,
+        input_version_id: int | None = None,
+    ) -> ScreeningAttempt:
+        if not isinstance(result, AIScreeningResult):
+            raise TypeError("result must be an AIScreeningResult")
+        if not isinstance(metadata, ScreeningMetadata):
+            raise TypeError("metadata must be a ScreeningMetadata")
+        state = ScreeningState.AI_ACCEPTED if result.decision is AIDecision.KEEP else ScreeningState.AI_REJECTED
+        return self._record(job_id, ScreeningStage.AI, state, result,
+                            input_version_id=input_version_id, metadata=metadata)
+
+    def record_failed_attempt(
+        self, job_id: int, stage: ScreeningStage, error_type: str, error_message: str, *,
+        metadata: ScreeningMetadata | None = None, input_version_id: int | None = None,
+    ) -> ScreeningAttempt:
+        self._validate_stage(stage)
+        result = ScreeningFailure(error_type, error_message)
+        return self._record(job_id, stage, ScreeningState.FAILED, result,
+                            input_version_id=input_version_id, metadata=metadata)
+
+    def record_skipped_attempt(
+        self, job_id: int, stage: ScreeningStage, reason: str, *,
+        input_version_id: int | None = None,
+    ) -> ScreeningAttempt:
+        self._validate_stage(stage)
+        return self._record(job_id, stage, ScreeningState.SKIPPED, ScreeningSkipped(reason),
+                            input_version_id=input_version_id, metadata=None)
+
+    def get_history(self, job_id: int) -> tuple[ScreeningAttempt, ...]:
+        self._validate_job_id(job_id)
+        with connect(self.database_path) as db:
+            self._require_job(db, job_id)
+            rows = db.execute("SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
+            return tuple(self._attempt_from_row(row) for row in rows)
+
+    def get_latest_successful_decision(self, job_id: int) -> ScreeningAttempt | None:
+        """Return the newest successful outcome across versions, including history."""
+        history = self.get_history(job_id)
+        return next((attempt for attempt in reversed(history)
+                     if attempt.state in _SUCCESSFUL_STATES), None)
+
+    def get_current_state(self, job_id: int) -> ScreeningCurrentState:
+        self._validate_job_id(job_id)
+        with connect(self.database_path) as db:
+            row = self._require_job(db, job_id)
+            return self._current_state(db, row)
+
+    def list_matching_eligible_job_ids(self) -> tuple[int, ...]:
+        """Return active jobs with an effective AI KEEP for their current version."""
+        with connect(self.database_path) as db:
+            rows = db.execute("SELECT * FROM jobs WHERE archived_at IS NULL ORDER BY id").fetchall()
+            return tuple(int(row["id"]) for row in rows if self._current_state(db, row).matching_eligible)
+
+    def _record(
+        self, job_id: int, stage: ScreeningStage, state: ScreeningState,
+        result: ScreeningResult, *, input_version_id: int | None,
+        metadata: ScreeningMetadata | None,
+    ) -> ScreeningAttempt:
+        self._validate_job_id(job_id)
+        self._validate_stage(stage)
+        if not isinstance(state, ScreeningState) or state is ScreeningState.UNPROCESSED:
+            raise ValueError("A recorded attempt must have a terminal screening state")
+        if metadata is not None and not isinstance(metadata, ScreeningMetadata):
+            raise TypeError("metadata must be a ScreeningMetadata or None")
+        with connect(self.database_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = self._require_job(db, job_id)
+            current_version = self._current_version_id(db, job_id)
+            version_id = self._validate_version(db, job_id, input_version_id, current_version)
+            prior_state = self._current_state(db, job)
+            preserve_projection = (
+                state in {ScreeningState.FAILED, ScreeningState.SKIPPED}
+                and prior_state.effective_attempt is not None
+            )
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            payload = self._encode_payload(stage, state, result)
+            error = result.error_message if isinstance(result, ScreeningFailure) else None
+            cursor = db.execute(
+                """INSERT INTO screening_runs
+                   (job_id,run_at,prompt_hash,provider,model,input_version_id,result_json,status,error)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (job_id, now, metadata.prompt_hash if metadata else None,
+                 metadata.provider if metadata else None, metadata.model if metadata else None,
+                 version_id, payload, state.value, error),
+            )
+            attempt_id = int(cursor.lastrowid)
+            if not preserve_projection:
+                self._apply_projection(db, job_id, stage, state, result)
+            row = db.execute("SELECT * FROM screening_runs WHERE id=?", (attempt_id,)).fetchone()
+            return self._attempt_from_row(row)
+
+    @staticmethod
+    def _encode_payload(stage: ScreeningStage, state: ScreeningState, result: ScreeningResult) -> str:
+        if isinstance(result, DeterministicScreeningResult):
+            data = {"passed": result.passed, "reason": result.reason}
+        elif isinstance(result, AIScreeningResult):
+            data = {
+                "decision": result.decision.value, "summary": result.summary,
+                "job_type": result.job_type.value, "phd_requirement": result.phd_requirement.value,
+                "subject_area": result.subject_area, "seniority": result.seniority.value,
+                "experience_years": result.experience_years,
+                "working_language": result.working_language.value,
+                "bin_reason": result.bin_reason.value if result.bin_reason else None,
+                "reason": result.reason,
+            }
+        elif isinstance(result, ScreeningFailure):
+            data = {"error_type": result.error_type, "error_message": result.error_message}
+        elif isinstance(result, ScreeningSkipped):
+            data = {"reason": result.reason}
+        else:
+            raise TypeError("Unsupported screening result type")
+        return json.dumps({"schema_version": 1, "stage": stage.value, "state": state.value,
+                           "result": data}, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+    @staticmethod
+    def _apply_projection(
+        db: sqlite3.Connection, job_id: int, stage: ScreeningStage,
+        state: ScreeningState, result: ScreeningResult,
+    ) -> None:
+        values: dict[str, object] = {
+            "processing_status": state.value,
+            "rejected": None,
+            "rejection_point": None,
+            "rejection_reason": None,
+            "filter_reason": None,
+            "prompted": "N",
+            "ai_summary": None,
+            "ai_job_type": None,
+            "ai_decision": None,
+        }
+        if state is ScreeningState.BASIC_PASSED:
+            values["rejected"] = "N"
+        elif state is ScreeningState.BASIC_REJECTED:
+            assert isinstance(result, DeterministicScreeningResult)
+            values.update(rejected="Y", rejection_point="BASIC_FILTER",
+                          rejection_reason=result.reason, filter_reason=result.reason)
+        elif state in {ScreeningState.AI_ACCEPTED, ScreeningState.AI_REJECTED}:
+            assert isinstance(result, AIScreeningResult)
+            values.update(prompted="Y", ai_summary=result.summary,
+                          ai_job_type=result.job_type.value, ai_decision=result.decision.value)
+            if state is ScreeningState.AI_ACCEPTED:
+                values["rejected"] = "N"
+            else:
+                values.update(rejected="Y", rejection_point="AI_FILTER",
+                              rejection_reason=(result.bin_reason.value if result.bin_reason else result.reason))
+        elif state is ScreeningState.FAILED:
+            if stage is ScreeningStage.AI:
+                values["prompted"] = "Y"
+        elif state is not ScreeningState.SKIPPED:
+            raise ValueError(f"Unsupported projection state: {state}")
+        assignments = ",".join(f"{field}=?" for field in values)
+        db.execute(f"UPDATE jobs SET {assignments} WHERE id=?", (*values.values(), job_id))
+
+    def _current_state(self, db: sqlite3.Connection, job) -> ScreeningCurrentState:
+        job_id = int(job["id"])
+        version_id = self._current_version_id(db, job_id)
+        rows = db.execute("SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
+        history = tuple(self._attempt_from_row(row) for row in rows)
+        latest = history[-1] if history else None
+        effective = next((attempt for attempt in reversed(history)
+                          if attempt.state in _SUCCESSFUL_STATES
+                          and attempt.input_version_id == version_id), None)
+        if effective is not None:
+            state = effective.state
+        elif latest is not None and latest.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
+            state = latest.state
+        else:
+            state = self._state_from_projection(job)
+            # A legacy assessment with no version association cannot establish
+            # validity against a known current version.
+            if state in _SUCCESSFUL_STATES and version_id is not None:
+                state = ScreeningState.UNPROCESSED
+        return ScreeningCurrentState(job_id, state, version_id, latest, effective)
+
+    def _attempt_from_row(self, row) -> ScreeningAttempt:
+        source_db = row["source_db"]
+        if source_db is not None:
+            raw_json = row["result_json"] or "{}"
+            try:
+                payload = json.loads(raw_json)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Imported screening result {row['id']} contains invalid JSON") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"Imported screening result {row['id']} must be a JSON object")
+            imported = ImportedScreeningResult(
+                legacy_status=str(row["status"] or "IMPORTED"),
+                decision=_json_optional_text(payload.get("ai_decision")),
+                rejected=_json_optional_text(payload.get("rejected")),
+                rejection_point=_json_optional_text(payload.get("rejection_point")),
+                rejection_reason=_json_optional_text(payload.get("rejection_reason")),
+                raw_json=raw_json,
+            )
+            state = self._state_from_legacy(imported)
+            return ScreeningAttempt(
+                int(row["id"]), int(row["job_id"]), ScreeningStage.LEGACY_IMPORT, state,
+                row["run_at"], imported, row["error"], row["provider"], row["model"],
+                row["prompt_hash"], row["input_version_id"], ScreeningOrigin.LEGACY_IMPORT,
+                source_db, row["source_row_id"],
+            )
+
+        try:
+            payload = json.loads(row["result_json"])
+            stage = ScreeningStage(payload["stage"])
+            state = ScreeningState(payload["state"])
+            data = payload["result"]
+            if payload.get("schema_version") != 1 or not isinstance(data, dict):
+                raise ValueError("Unsupported screening result payload")
+            if state.value != row["status"]:
+                raise ValueError("Screening history status does not match its result payload")
+            if state is ScreeningState.BASIC_PASSED or state is ScreeningState.BASIC_REJECTED:
+                result: ScreeningResult = DeterministicScreeningResult(**data)
+            elif state in {ScreeningState.AI_ACCEPTED, ScreeningState.AI_REJECTED}:
+                result = AIScreeningResult(
+                    decision=AIDecision(data["decision"]), summary=data["summary"],
+                    job_type=JobType(data["job_type"]),
+                    phd_requirement=PhDRequirement(data["phd_requirement"]),
+                    subject_area=data["subject_area"], seniority=Seniority(data["seniority"]),
+                    experience_years=data["experience_years"],
+                    working_language=WorkingLanguage(data["working_language"]),
+                    bin_reason=BinReason(data["bin_reason"]) if data["bin_reason"] is not None else None,
+                    reason=data["reason"],
+                )
+            elif state is ScreeningState.FAILED:
+                result = ScreeningFailure(**data)
+            elif state is ScreeningState.SKIPPED:
+                result = ScreeningSkipped(**data)
+            else:
+                raise ValueError("UNPROCESSED is not a screening attempt")
+            expected_stage = ScreeningStage.DETERMINISTIC if state in {
+                ScreeningState.BASIC_PASSED, ScreeningState.BASIC_REJECTED,
+            } else ScreeningStage.AI if state in {
+                ScreeningState.AI_ACCEPTED, ScreeningState.AI_REJECTED,
+            } else stage
+            if stage is not expected_stage:
+                raise ValueError("Screening stage does not match result state")
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Screening result {row['id']} is invalid: {exc}") from exc
+        return ScreeningAttempt(
+            int(row["id"]), int(row["job_id"]), stage, state, row["run_at"], result,
+            row["error"], row["provider"], row["model"], row["prompt_hash"],
+            row["input_version_id"], ScreeningOrigin.NATIVE, None, None,
+        )
+
+    @staticmethod
+    def _state_from_projection(job) -> ScreeningState:
+        status = str(job["processing_status"] or "").upper()
+        rejection_point = str(job["rejection_point"] or "").upper()
+        decision = str(job["ai_decision"] or "").upper()
+        rejected = str(job["rejected"] or "").upper()
+        if status in {"FAILED", "FAILED_AI", "FAILED_BASIC"}:
+            return ScreeningState.FAILED
+        if status in {"SKIPPED", "SKIPPED_MISSING_DATA"}:
+            return ScreeningState.SKIPPED
+        if status in {"BASIC_REJECTED", "REJECTED_BASIC"} or rejection_point == "BASIC_FILTER":
+            return ScreeningState.BASIC_REJECTED
+        if status in {"AI_REJECTED", "REJECTED_AI"} or decision == "BIN":
+            return ScreeningState.AI_REJECTED
+        if status == "BASIC_PASSED" or status == "BASIC_FILTERED":
+            return ScreeningState.BASIC_PASSED
+        if status == "AI_ACCEPTED" or (decision == "KEEP" and rejected != "Y"):
+            return ScreeningState.AI_ACCEPTED
+        return ScreeningState.UNPROCESSED
+
+    @staticmethod
+    def _state_from_legacy(result: ImportedScreeningResult) -> ScreeningState | None:
+        status = result.legacy_status.upper()
+        rejection_point = (result.rejection_point or "").upper()
+        decision = (result.decision or "").upper()
+        rejected = (result.rejected or "").upper()
+        if status in {"FAILED", "FAILED_AI", "FAILED_BASIC"}:
+            return ScreeningState.FAILED
+        if status in {"SKIPPED", "SKIPPED_MISSING_DATA"}:
+            return ScreeningState.SKIPPED
+        if status in {"BASIC_REJECTED", "REJECTED_BASIC"} or rejection_point == "BASIC_FILTER":
+            return ScreeningState.BASIC_REJECTED
+        if status in {"AI_REJECTED", "REJECTED_AI"} or decision == "BIN":
+            return ScreeningState.AI_REJECTED
+        if status in {"BASIC_PASSED", "BASIC_FILTERED"}:
+            return ScreeningState.BASIC_PASSED
+        if status == "AI_ACCEPTED" or (decision == "KEEP" and rejected != "Y"):
+            return ScreeningState.AI_ACCEPTED
+        return None
+
+    @staticmethod
+    def _validate_job_id(job_id: object) -> None:
+        if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1:
+            raise ValueError("job_id must be a positive integer")
+
+    @staticmethod
+    def _validate_stage(stage: object) -> None:
+        if not isinstance(stage, ScreeningStage) or stage is ScreeningStage.LEGACY_IMPORT:
+            raise ValueError("New screening attempts must use DETERMINISTIC or AI stage")
+
+    @staticmethod
+    def _require_job(db: sqlite3.Connection, job_id: int):
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Canonical job not found: {job_id}")
+        return row
+
+    @staticmethod
+    def _current_version_id(db: sqlite3.Connection, job_id: int) -> int | None:
+        row = db.execute("SELECT id FROM job_versions WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        return int(row[0]) if row is not None else None
+
+    @classmethod
+    def _validate_version(
+        cls, db: sqlite3.Connection, job_id: int, requested: int | None,
+        current: int | None,
+    ) -> int | None:
+        if requested is None:
+            return current
+        if isinstance(requested, bool) or not isinstance(requested, int) or requested < 1:
+            raise ValueError("input_version_id must be a positive integer or None")
+        row = db.execute("SELECT 1 FROM job_versions WHERE id=? AND job_id=?", (requested, job_id)).fetchone()
+        if row is None:
+            raise ValueError("input_version_id must refer to a version of this job")
+        return requested
+
+
+def _json_optional_text(value: object) -> str | None:
+    return value if isinstance(value, str) else None

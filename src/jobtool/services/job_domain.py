@@ -304,6 +304,10 @@ class SQLiteJobDomainService:
             version_id = None
             if is_new or material_changed:
                 version_id = self._insert_version(db, job_id, job, now)
+                if not is_new:
+                    # A material version change makes prior screening decisions
+                    # historical only; clear the current projection atomically.
+                    self._invalidate_screening_projection(db, job_id)
             repeated = db.execute(
                 "SELECT 1 FROM job_observations WHERE scrape_run_id=? AND job_id=? LIMIT 1",
                 (run_id, job_id),
@@ -317,6 +321,15 @@ class SQLiteJobDomainService:
             final_decision = (JobIdentityDecision(JobIdentityKind.NEW_JOB, job_id=job_id)
                               if is_new else decision)
             return JobObservationResult(final_decision, outcome, job_id, observation_id, version_id)
+
+    @staticmethod
+    def _invalidate_screening_projection(db: sqlite3.Connection, job_id: int) -> None:
+        db.execute(
+            """UPDATE jobs SET rejected=NULL,rejection_point=NULL,rejection_reason=NULL,
+               filter_reason=NULL,processing_status='UNPROCESSED',prompted='N',
+               ai_summary=NULL,ai_job_type=NULL,ai_decision=NULL WHERE id=?""",
+            (job_id,),
+        )
 
     def get_observations(self, *, job_id: int | None = None, run_id: str | None = None) -> list[dict[str, object]]:
         if job_id is not None and (isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1):

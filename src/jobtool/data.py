@@ -591,15 +591,20 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                         else:
                             dst.execute("INSERT INTO job_identifiers(job_id,kind,value,normalized,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
                                         (job_id, kind, value, normalized, source_key, row.get("first_seen"), row.get("last_seen")))
-                    dst.execute("INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
-                                (job_id, row.get("last_seen") or now, hashlib.sha256((row.get("description") or "").encode()).hexdigest(), json.dumps(row, default=str)))
+                    version_cursor = dst.execute(
+                        "INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
+                        (job_id, row.get("last_seen") or now,
+                         hashlib.sha256((row.get("description") or "").encode()).hexdigest(),
+                         json.dumps(row, default=str)),
+                    )
+                    imported_version_id = int(version_cursor.lastrowid)
                     if Path(path).name.casefold() == "all_jobs.db" and any(row.get(k) is not None for k in ("rejected", "rejection_reason", "ai_decision", "processing_status")):
                         screening_json = json.dumps({k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None})
                         screening_status = row.get("processing_status") or "IMPORTED"
                         already_recorded = dst.execute("SELECT 1 FROM assessment_import_ledger WHERE source_db=? AND source_row_id=? AND source_hash=? AND assessment_type='screening'", (source_key,row_id,digest)).fetchone()
                         if not already_recorded:
-                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status,source_db,source_row_id,source_hash,provider,model,prompt_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                                        (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status,source_key,row_id,digest,row.get("ai_provider"),row.get("ai_model"),row.get("ai_prompt_hash")))
+                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status,source_db,source_row_id,source_hash,provider,model,prompt_hash,input_version_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                        (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status,source_key,row_id,digest,row.get("ai_provider"),row.get("ai_model"),row.get("ai_prompt_hash"),imported_version_id))
                             dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"screening",now))
                     if Path(path).name.casefold() == "jobs.db" and any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
                         matching_json = json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None})
