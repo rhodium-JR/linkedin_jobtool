@@ -47,25 +47,6 @@ LOG_FILE = str(LOG_FILE)
 # Define the SQLite database path.
 DATABASE = str(ALL_JOBS_DB)
 
-# Track the current country being scraped.
-CURRENT_COUNTRY = None
-
-# Track the current search URL.
-CURRENT_SEARCH_URL = None
-
-# Track when the complete script started.
-SCRIPT_START_TIME = None
-
-# Track jobs processed on the current pagination page.
-CURRENT_PAGE_JOBS = 0
-
-# Track the current pagination URL.
-CURRENT_PAGE_URL = None
-CURRENT_SEARCH_NAME = None
-CURRENT_SEARCH_TRACKER = None
-CURRENT_SEARCH_JOBS = 0
-
-
 # Configure basic logging.
 logging.basicConfig(level=logging.WARNING)
 
@@ -166,8 +147,16 @@ class PaginationMonitor(logging.Handler):
                 raise EmptyPaginationPage()
 
 
-# Create the pagination-monitoring handler.
-pagination_monitor = None
+run_state = ScrapeRunState(
+    searches=SEARCHES,
+    database=DATABASE,
+    log_file=LOG_FILE,
+)
+for _, country, _ in SEARCHES:
+    run_state.stats['countries'].setdefault(country, {'found': 0, 'valid': 0})
+
+# Create the pagination-monitoring handler for this run.
+pagination_monitor = PaginationMonitor(run_state)
 
 # Set the logging level for the monitor.
 pagination_monitor.setLevel(logging.INFO)
@@ -709,13 +698,13 @@ atexit.register(scraper.close)
 # Register the search-start callback.
 scraper.on(
     Events.BEGIN,
-    on_begin
+    lambda data: on_begin(run_state, data)
 )
 
 # Register the job callback.
 scraper.on(
     Events.DATA,
-    on_data
+    lambda data: on_data(run_state, data)
 )
 
 # Register the scraper error callback.
@@ -727,30 +716,8 @@ scraper.on(
 
 
 
-# Store statistics for the current scraping run.
-run_stats = {
-    'jobs_found': 0,
-    'duplicates': 0,
-    'english': 0,
-    'undetected': 0,
-    'final_count': 0,
-    'search_times': [],
-    'countries': {}
-}
-
-
-# Create counters for every searched country.
-for _, country, _ in SEARCHES:
-
-    # Initialise counters for this country.
-    run_stats['countries'][country] = {
-        'found': 0,
-        'valid': 0
-    }
-
-
 # Record when the complete scraping script starts.
-SCRIPT_START_TIME = time.perf_counter()
+run_state.script_start_time = time.perf_counter()
 
 
 # Run each search sequentially.
@@ -760,19 +727,17 @@ for search_number, (search_name, country, search_url) in enumerate(SEARCHES, sta
     search_start_time = time.perf_counter()
 
     # Reset the current pagination counter.
-    CURRENT_PAGE_JOBS = 0
-
-    # Reset the current pagination URL.
-    CURRENT_PAGE_URL = None
-    CURRENT_SEARCH_JOBS = 0
+    run_state.current_page_jobs = 0
+    run_state.current_page_url = None
+    run_state.current_search_jobs = 0
 
     # Update the current country.
-    CURRENT_COUNTRY = country
-    CURRENT_SEARCH_NAME = search_name
+    run_state.current_country = country
+    run_state.current_search_name = search_name
     print(f"\nSEARCH {search_number}/{len(SEARCHES)}: {search_name} ({country})")
 
     # Update the current search URL.
-    CURRENT_SEARCH_URL = search_url
+    run_state.current_search_url = search_url
 
     # Create a query using the supplied URL.
     query = Query(
@@ -801,8 +766,8 @@ for search_number, (search_name, country, search_url) in enumerate(SEARCHES, sta
         )
 
     # Finish the per-search progress display.
-    if CURRENT_SEARCH_TRACKER:
-        CURRENT_SEARCH_TRACKER.finish()
+    if run_state.current_search_tracker:
+        run_state.current_search_tracker.finish()
 
     # Calculate how long this search took.
     search_time = (
@@ -810,7 +775,7 @@ for search_number, (search_name, country, search_url) in enumerate(SEARCHES, sta
     )
 
     # Store the search duration.
-    run_stats['search_times'].append(
+    run_state.stats['search_times'].append(
         (
             search_name,
             search_time
@@ -825,9 +790,9 @@ for search_number, (search_name, country, search_url) in enumerate(SEARCHES, sta
 scraper.close()
 
 # Record the complete scraper runtime for future estimates.
-SCRAPER_DURATION = time.perf_counter() - SCRIPT_START_TIME
+SCRAPER_DURATION = time.perf_counter() - run_state.script_start_time
 save_sample("runs", "Scraping", SCRAPER_DURATION)
 print(f"✓ Scraping finished in {format_duration(SCRAPER_DURATION)}")
 
 # Generate the final statistics after all searches finish.
-print_final_statistics()
+print_final_statistics(run_state)

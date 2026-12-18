@@ -106,9 +106,10 @@ spec=importlib.util.spec_from_file_location("scraper_under_test",source); module
 spec.loader.exec_module(module)
 
 # Callback checks against the actual loaded functions and temporary DBs.
-module.DATABASE=str(master); module.CURRENT_COUNTRY="DE"; module.CURRENT_SEARCH_URL="https://example.test/search"; module.CURRENT_SEARCH_NAME="Alpha"
-module.run_stats["countries"]={"DE":{"found":0,"valid":0}}
-module.CURRENT_SEARCH_TRACKER=None
+state = module.ScrapeRunState([("Alpha", "DE", "https://example.test/search")], str(master), str(logfile))
+state.current_country="DE"; state.current_search_url="https://example.test/search"; state.current_search_name="Alpha"
+state.stats["countries"]={"DE":{"found":0,"valid":0}}
+module.on_begin(state, EventBegin(3))
 def seed_shortlist(identifier, seen="old"):
     with real_connect(shortlist) as c:
         c.execute("INSERT INTO jobs(linkedin_id,title,last_seen) VALUES(?,?,?)",(identifier,"Synthetic",seen))
@@ -116,7 +117,7 @@ def row(identifier):
     with real_connect(master) as c:
         return c.execute("SELECT * FROM jobs WHERE linkedin_id IS ? ORDER BY id DESC LIMIT 1",(identifier,)).fetchone()
 def callback(link, description, title="Engineer", insights=None):
-    module.on_data(EventData(link=link,title=title,company="Example Co",place=123,date_text="2 days ago",description=description,company_link="https://example.test/company",insights=insights or ["Hybrid"]))
+    module.on_data(state, EventData(link=link,title=title,company="Example Co",place=123,date_text="2 days ago",description=description,company_link="https://example.test/company",insights=insights or ["Hybrid"]))
 
 english_description = "Synthetic English description used in characterization; this paragraph is deliberately longer than eighty weighted characters."
 callback("https://www.linkedin.com/jobs/view/101/",english_description)
@@ -147,7 +148,7 @@ assert len(opened)==before
 os.environ["SCRAPER_LANGUAGE"]="unknown"; callback("https://www.linkedin.com/jobs/view/203/","Unclassified synthetic content")
 assert row("203")["LangDet"]=="N"
 
-print(json.dumps({"opened":opened,"runs":[list(x) for x in instances[0].runs],"close_count":instances[0].close_count,"atexit_count":len(atexit_calls),"sync":sync,"stats":module.run_stats,"sample_count":len(samples),"log_exists":logfile.exists()}))
+print(json.dumps({"opened":opened,"runs":[list(x) for x in instances[0].runs],"close_count":instances[0].close_count,"atexit_count":len(atexit_calls),"sync":sync,"stats":state.stats,"search_jobs":state.current_search_jobs,"sample_count":len(samples),"log_exists":logfile.exists()}))
 '''
 
 
@@ -171,4 +172,10 @@ def test_legacy_scraper_characterization_is_isolated(tmp_path):
     assert outcome["close_count"] == 1
     assert outcome["atexit_count"] == 1
     assert outcome["sample_count"] == 1  # total run duration; no BEGIN event in normal fake runs
+    assert outcome["stats"]["jobs_found"] == 8
+    assert outcome["stats"]["duplicates"] == 3
+    assert outcome["stats"]["english"] == 2
+    assert outcome["stats"]["undetected"] == 5
+    assert outcome["stats"]["countries"]["DE"] == {"found": 8, "valid": 2}
+    assert outcome["search_jobs"] == 8
     assert all(Path(path).is_relative_to(tmp_path) for path in outcome["opened"])
