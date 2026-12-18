@@ -214,11 +214,15 @@ class ScreeningAttempt:
 
 @dataclass(frozen=True)
 class ScreeningCurrentState:
+    """Historical and current-version views, ordered by recorded attempt ID."""
+
     job_id: int
     state: ScreeningState
     current_version_id: int | None
     latest_attempt: ScreeningAttempt | None
     effective_attempt: ScreeningAttempt | None
+    latest_current_attempt: ScreeningAttempt | None
+    latest_successful_attempt: ScreeningAttempt | None
 
     @property
     def has_successful_current_decision(self) -> bool:
@@ -226,12 +230,11 @@ class ScreeningCurrentState:
 
     @property
     def matching_eligible(self) -> bool:
-        return (
-            self.state is ScreeningState.AI_ACCEPTED
-            and self.effective_attempt is not None
-            and self.effective_attempt.stage in {ScreeningStage.AI, ScreeningStage.LEGACY_IMPORT}
-            and self.effective_attempt.state is ScreeningState.AI_ACCEPTED
-        )
+        return (self.state is ScreeningState.AI_ACCEPTED
+                and self.current_version_id is not None
+                and self.effective_attempt is not None
+                and self.effective_attempt.input_version_id == self.current_version_id
+                and _is_matching_eligible(self.effective_attempt))
 
 
 _SUCCESSFUL_STATES = {
@@ -240,7 +243,17 @@ _SUCCESSFUL_STATES = {
     ScreeningState.AI_ACCEPTED,
     ScreeningState.AI_REJECTED,
 }
-_HISTORY_STATUS = {state.value: state for state in ScreeningState if state is not ScreeningState.UNPROCESSED}
+
+
+def _is_matching_eligible(attempt: ScreeningAttempt | None) -> bool:
+    if attempt is None or attempt.state is not ScreeningState.AI_ACCEPTED:
+        return False
+    if isinstance(attempt.result, AIScreeningResult):
+        return attempt.result.decision is AIDecision.KEEP
+    if isinstance(attempt.result, ImportedScreeningResult):
+        return ((attempt.result.decision or "").upper() == "KEEP"
+                and (attempt.result.rejected or "").upper() != "Y")
+    return False
 
 
 class ScreeningService:
@@ -311,14 +324,50 @@ class ScreeningService:
     def get_current_state(self, job_id: int) -> ScreeningCurrentState:
         self._validate_job_id(job_id)
         with connect(self.database_path) as db:
+            db.execute("BEGIN")
             row = self._require_job(db, job_id)
             return self._current_state(db, row)
 
     def list_matching_eligible_job_ids(self) -> tuple[int, ...]:
         """Return active jobs with an effective AI KEEP for their current version."""
         with connect(self.database_path) as db:
-            rows = db.execute("SELECT * FROM jobs WHERE archived_at IS NULL ORDER BY id").fetchall()
-            return tuple(int(row["id"]) for row in rows if self._current_state(db, row).matching_eligible)
+            # Native success is identified by its stored status. Imported rows
+            # need the legacy decoder, and only those newer than the latest
+            # native success can affect the decision.
+            statuses = sorted(state.value for state in _SUCCESSFUL_STATES)
+            placeholders = ",".join("?" for _ in statuses)
+            rows = db.execute(f"""
+                WITH current_versions AS (
+                    SELECT job_id, MAX(id) AS version_id FROM job_versions GROUP BY job_id
+                ), candidates AS (
+                    SELECT s.id, s.job_id, s.source_db
+                    FROM screening_runs s
+                    JOIN current_versions v ON v.job_id=s.job_id AND v.version_id=s.input_version_id
+                    JOIN jobs j ON j.id=s.job_id
+                    WHERE j.archived_at IS NULL
+                      AND (s.source_db IS NOT NULL OR s.status IN ({placeholders}))
+                ), latest_native AS (
+                    SELECT job_id, MAX(id) AS attempt_id FROM candidates
+                    WHERE source_db IS NULL GROUP BY job_id
+                )
+                SELECT s.* FROM candidates c
+                JOIN screening_runs s ON s.id=c.id
+                LEFT JOIN latest_native n ON n.job_id=c.job_id
+                WHERE c.id=n.attempt_id OR (c.source_db IS NOT NULL
+                      AND (n.attempt_id IS NULL OR c.id>n.attempt_id))
+                ORDER BY c.job_id, c.id DESC
+                """, statuses)
+            eligible = []
+            decided_job_id = None
+            for row in rows:
+                if row["job_id"] == decided_job_id:
+                    continue
+                attempt = self._attempt_from_row(row)
+                if attempt.state in _SUCCESSFUL_STATES:
+                    decided_job_id = attempt.job_id
+                    if _is_matching_eligible(attempt):
+                        eligible.append(attempt.job_id)
+            return tuple(eligible)
 
     def _record(
         self, job_id: int, stage: ScreeningStage, state: ScreeningState,
@@ -336,11 +385,11 @@ class ScreeningService:
             job = self._require_job(db, job_id)
             current_version = self._current_version_id(db, job_id)
             version_id = self._validate_version(db, job_id, input_version_id, current_version)
-            prior_state = self._current_state(db, job)
-            preserve_projection = (
-                state in {ScreeningState.FAILED, ScreeningState.SKIPPED}
-                and prior_state.effective_attempt is not None
-            )
+            # A missing version cannot establish current vacancy provenance.
+            # Historical and unversioned attempts remain in history only.
+            update_projection = current_version is not None and version_id == current_version
+            if update_projection and state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
+                update_projection = not self._current_state(db, job).has_successful_current_decision
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             payload = self._encode_payload(stage, state, result)
             error = result.error_message if isinstance(result, ScreeningFailure) else None
@@ -353,7 +402,7 @@ class ScreeningService:
                  version_id, payload, state.value, error),
             )
             attempt_id = int(cursor.lastrowid)
-            if not preserve_projection:
+            if update_projection:
                 self._apply_projection(db, job_id, stage, state, result)
             row = db.execute("SELECT * FROM screening_runs WHERE id=?", (attempt_id,)).fetchone()
             return self._attempt_from_row(row)
@@ -426,20 +475,23 @@ class ScreeningService:
         rows = db.execute("SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
         history = tuple(self._attempt_from_row(row) for row in rows)
         latest = history[-1] if history else None
-        effective = next((attempt for attempt in reversed(history)
-                          if attempt.state in _SUCCESSFUL_STATES
-                          and attempt.input_version_id == version_id), None)
+        latest_successful = next((attempt for attempt in reversed(history)
+                                  if attempt.state in _SUCCESSFUL_STATES), None)
+        current_history = tuple(attempt for attempt in history
+                                if version_id is not None and attempt.input_version_id == version_id)
+        latest_current = current_history[-1] if current_history else None
+        effective = next((attempt for attempt in reversed(current_history)
+                          if attempt.state in _SUCCESSFUL_STATES), None)
         if effective is not None:
             state = effective.state
-        elif latest is not None and latest.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
-            state = latest.state
         else:
-            state = self._state_from_projection(job)
-            # A legacy assessment with no version association cannot establish
-            # validity against a known current version.
-            if state in _SUCCESSFUL_STATES and version_id is not None:
-                state = ScreeningState.UNPROCESSED
-        return ScreeningCurrentState(job_id, state, version_id, latest, effective)
+            # Some imported attempts have no recognized outcome. Keep them
+            # visible as attempts without hiding a known failure or skip.
+            unsuccessful = next((attempt for attempt in reversed(current_history)
+                                 if attempt.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}), None)
+            state = unsuccessful.state if unsuccessful is not None else ScreeningState.UNPROCESSED
+        return ScreeningCurrentState(job_id, state, version_id, latest, effective,
+                                     latest_current, latest_successful)
 
     def _attempt_from_row(self, row) -> ScreeningAttempt:
         source_db = row["source_db"]
@@ -509,26 +561,6 @@ class ScreeningService:
             row["error"], row["provider"], row["model"], row["prompt_hash"],
             row["input_version_id"], ScreeningOrigin.NATIVE, None, None,
         )
-
-    @staticmethod
-    def _state_from_projection(job) -> ScreeningState:
-        status = str(job["processing_status"] or "").upper()
-        rejection_point = str(job["rejection_point"] or "").upper()
-        decision = str(job["ai_decision"] or "").upper()
-        rejected = str(job["rejected"] or "").upper()
-        if status in {"FAILED", "FAILED_AI", "FAILED_BASIC"}:
-            return ScreeningState.FAILED
-        if status in {"SKIPPED", "SKIPPED_MISSING_DATA"}:
-            return ScreeningState.SKIPPED
-        if status in {"BASIC_REJECTED", "REJECTED_BASIC"} or rejection_point == "BASIC_FILTER":
-            return ScreeningState.BASIC_REJECTED
-        if status in {"AI_REJECTED", "REJECTED_AI"} or decision == "BIN":
-            return ScreeningState.AI_REJECTED
-        if status == "BASIC_PASSED" or status == "BASIC_FILTERED":
-            return ScreeningState.BASIC_PASSED
-        if status == "AI_ACCEPTED" or (decision == "KEEP" and rejected != "Y"):
-            return ScreeningState.AI_ACCEPTED
-        return ScreeningState.UNPROCESSED
 
     @staticmethod
     def _state_from_legacy(result: ImportedScreeningResult) -> ScreeningState | None:
