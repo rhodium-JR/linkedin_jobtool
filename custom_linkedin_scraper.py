@@ -58,6 +58,14 @@ from selenium.common.exceptions import (
 logger = logging.getLogger("li:scraper")
 
 
+class ScraperCancelled(Exception):
+    """Cooperative cancellation observed at a scraper checkpoint."""
+
+
+class ScraperCallbackError(Exception):
+    """A desktop callback failed and must not be swallowed as a card error."""
+
+
 # Define the events supported by the existing callbacks.
 class Events(Enum):
     BEGIN = "begin"
@@ -114,6 +122,10 @@ class LinkedinScraper:
         page_load_timeout=40,
         user_data_dir=None,
         interactive_login=True,
+        cancellation_check=None,
+        status_callback=None,
+        progress_callback=None,
+        propagate_callback_errors=False,
     ):
         # Keep the optional ChromeDriver executable path.
         self.chrome_executable_path = chrome_executable_path
@@ -144,6 +156,10 @@ class LinkedinScraper:
 
         # Keep the login setting for interface compatibility.
         self.interactive_login = interactive_login
+        self.cancellation_check = cancellation_check
+        self.status_callback = status_callback
+        self.progress_callback = progress_callback
+        self.propagate_callback_errors = bool(propagate_callback_errors)
 
         # Start without a browser.
         self.driver = None
@@ -165,11 +181,24 @@ class LinkedinScraper:
         # Iterate over a copy to allow callback changes.
         for callback, once in list(self.listeners[event]):
             # Call the listener with the supplied event data.
-            callback(*args)
+            try:
+                callback(*args)
+            except Exception as exc:
+                if self.propagate_callback_errors:
+                    raise ScraperCallbackError(str(exc)) from exc
+                raise
 
             # Remove one-shot callbacks after successful execution.
             if once:
                 self.listeners[event].remove((callback, once))
+
+    def _checkpoint(self):
+        if self.cancellation_check is not None and self.cancellation_check():
+            raise ScraperCancelled("Cancellation requested")
+
+    def _status(self, value):
+        if self.status_callback is not None:
+            self.status_callback(value)
 
     # Build Chrome options without changing the user's normal profile.
     def _build_options(self):
@@ -201,6 +230,7 @@ class LinkedinScraper:
 
     # Start Chrome only when a search needs it.
     def _start_browser(self):
+        self._checkpoint()
         # Reuse the existing browser between searches.
         if self.driver is not None:
             try:
@@ -227,6 +257,7 @@ class LinkedinScraper:
 
         # Allow the browser to settle after launch.
         time.sleep(2)
+        self._status("browser_started")
 
     # Wait for authentication and reopen visibly when headless login fails.
     def _ensure_login(self, search_url=None):
@@ -238,6 +269,8 @@ class LinkedinScraper:
         # Continue immediately when LinkedIn accepted the session.
         if not login_required:
             return
+
+        self._status("login_waiting")
 
         # Headless browsers cannot support interactive authentication.
         if self.headless:
@@ -270,6 +303,7 @@ class LinkedinScraper:
         # Wait up to ten minutes for authentication to complete.
         deadline = time.time() + 600
         while time.time() < deadline:
+            self._checkpoint()
             current_url = self.driver.current_url.lower()
             if not any(marker in current_url for marker in auth_markers):
                 # Restore the original search after authentication completes.
@@ -736,6 +770,7 @@ class LinkedinScraper:
 
         # Process each query sequentially without homepage detours.
         for query in queries:
+            self._checkpoint()
             # Read the search URL.
             search_url = query.url
 
@@ -747,6 +782,7 @@ class LinkedinScraper:
             # Navigate directly to the requested search URL.
             logger.info("Opening %s", search_url)
             self.driver.get(search_url)
+            self._status("results_loading")
 
             # Check authentication only if this search was redirected.
             self._ensure_login(search_url)
@@ -793,6 +829,7 @@ class LinkedinScraper:
 
                 # Visit each currently rendered card.
                 for index in range(len(cards)):
+                    self._checkpoint()
                     # Stop when the requested limit is reached.
                     if collected >= limit:
                         break
@@ -826,6 +863,7 @@ class LinkedinScraper:
                             continue
 
                         # Extract the job and its detail pane.
+                        self._checkpoint()
                         data = self._extract_job(card, link)
 
                         # Skip cards without a title or URL.
@@ -856,6 +894,8 @@ class LinkedinScraper:
                         continue
 
                     except Exception as exc:
+                        if isinstance(exc, (ScraperCancelled, ScraperCallbackError)):
+                            raise
                         # Log one failed card without ending the whole search.
                         logger.warning("Could not extract one job: %s", exc)
 
@@ -874,6 +914,7 @@ class LinkedinScraper:
 
                 # Scroll to load additional cards on this page.
                 if collected < limit:
+                    self._checkpoint()
                     self._scroll_results()
 
             # Report the final count for this search.

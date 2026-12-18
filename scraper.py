@@ -1,5 +1,4 @@
 # Import automatic browser cleanup on process exit.
-import atexit
 
 # Import logging support.
 import logging
@@ -35,20 +34,6 @@ from custom_linkedin_scraper import Query, QueryOptions
 
 
 # Get all LinkedIn searches to run.
-from config import ALL_JOBS_DB, LINKEDIN_PROFILE_DIR, LOG_FILE, SEARCH_LIST_MODULE
-from database import initialise_databases, remove_accepted_job, update_accepted_job_seen
-from progress_tracker import ProgressTracker, save_sample, format_duration
-
-SEARCHES = SEARCH_LIST_MODULE.search_list()
-
-# Define the log file path.
-LOG_FILE = str(LOG_FILE)
-
-# Define the SQLite database path.
-DATABASE = str(ALL_JOBS_DB)
-
-# Configure basic logging.
-logging.basicConfig(level=logging.WARNING)
 
 
 # Define the exception used to stop an exhausted search.
@@ -147,34 +132,6 @@ class PaginationMonitor(logging.Handler):
                 raise EmptyPaginationPage()
 
 
-run_state = ScrapeRunState(
-    searches=SEARCHES,
-    database=DATABASE,
-    log_file=LOG_FILE,
-)
-for _, country, _ in SEARCHES:
-    run_state.stats['countries'].setdefault(country, {'found': 0, 'valid': 0})
-
-# Create the pagination-monitoring handler for this run.
-pagination_monitor = PaginationMonitor(run_state)
-
-# Set the logging level for the monitor.
-pagination_monitor.setLevel(logging.INFO)
-
-# Get the LinkedIn scraper logger.
-scraper_logger = logging.getLogger('li:scraper')
-scraper_logger.setLevel(logging.INFO)
-
-# Attach the pagination monitor to the scraper logger.
-scraper_logger.addHandler(pagination_monitor)
-# Keep library INFO messages out of the normal terminal output.
-scraper_logger.propagate = False
-# Preserve warnings and errors from the scraper library.
-warning_handler = logging.StreamHandler()
-warning_handler.setLevel(logging.WARNING)
-scraper_logger.addHandler(warning_handler)
-
-
 # Convert complex Python values into SQLite-compatible values.
 def sqlite_value(value):
 
@@ -191,6 +148,8 @@ def sqlite_value(value):
 # Create the database and jobs table.
 def initialise_database():
     # Create both shared databases with their current schemas.
+    from database import initialise_databases
+
     initialise_databases()
 
 
@@ -200,6 +159,8 @@ def on_begin(state: ScrapeRunState, data: EventBegin):
     # Print the approximate result count.
     total = int(data.job_total or 0)
     print(f"LinkedIn reports approximately {total} results.")
+    from progress_tracker import ProgressTracker
+
     state.current_search_tracker = ProgressTracker(
         f"Scraping {state.current_search_name}", total, "job"
     )
@@ -476,6 +437,8 @@ def on_data(state: ScrapeRunState, data: EventData):
     # Invalidate old screening when the description changed.
     if is_duplicate and not description_changed:
         # Keep the accepted database's last-seen date current.
+        from database import update_accepted_job_seen
+
         update_accepted_job_seen(
             linkedin_id,
             timestamp,
@@ -497,6 +460,8 @@ def on_data(state: ScrapeRunState, data: EventData):
                 (linkedin_id,)
             )
         # Remove the outdated accepted and matched record.
+        from database import remove_accepted_job
+
         remove_accepted_job(linkedin_id)
 
     # Print the saved job.
@@ -653,146 +618,86 @@ def print_final_statistics(state: ScrapeRunState):
         logfile.write(summary)
 
 
-# Create the database before scraping starts.
-initialise_database()
+def main() -> int:
+    """Run the legacy terminal workflow with its original persistence path."""
+    import atexit
+    from config import ALL_JOBS_DB, LINKEDIN_PROFILE_DIR, LOG_FILE, SEARCH_LIST_MODULE
+    from progress_tracker import save_sample, format_duration
 
+    searches = SEARCH_LIST_MODULE.search_list()
+    log_file = str(LOG_FILE)
+    database = str(ALL_JOBS_DB)
+    logging.basicConfig(level=logging.WARNING)
+    state = ScrapeRunState(searches=searches, database=database, log_file=log_file)
+    for _, country, _ in searches:
+        state.stats['countries'].setdefault(country, {'found': 0, 'valid': 0})
 
-# Create the LinkedIn scraper.
-scraper = LinkedinScraper(
+    pagination_monitor = PaginationMonitor(state)
+    pagination_monitor.setLevel(logging.INFO)
+    scraper_logger = logging.getLogger('li:scraper')
+    previous_level = scraper_logger.level
+    previous_propagate = scraper_logger.propagate
+    warning_handler = logging.StreamHandler()
+    warning_handler.setLevel(logging.WARNING)
+    scraper_logger.setLevel(logging.INFO)
+    scraper_logger.propagate = False
+    scraper_logger.addHandler(pagination_monitor)
+    scraper_logger.addHandler(warning_handler)
 
-    # Use the default ChromeDriver location.
-    chrome_executable_path=None,
-
-    # Use the default Chrome installation.
-    chrome_binary_location=None,
-
-    # Use the package's default Chrome options.
-    chrome_options=None,
-
-    # Run headlessly unless login requires a visible browser.
-    headless=True,
-
-    # Use one browser worker.
-    max_workers=1,
-
-    # Wait at least 0.8 seconds between jobs.
-    slow_mo=0.8,
-
-    # Automatically adjust scraping speed.
-    adaptive_slow_mo=True,
-
-    # Allow 40 seconds for page loads.
-    page_load_timeout=40,
-
-    # Use the existing LinkedIn Chrome profile.
-    user_data_dir=str(LINKEDIN_PROFILE_DIR),
-
-    # Allow interactive login if required.
-    interactive_login=True
-)
-
-# Close only this scraper's Chrome session on normal or error exit.
-atexit.register(scraper.close)
-
-
-# Register the search-start callback.
-scraper.on(
-    Events.BEGIN,
-    lambda data: on_begin(run_state, data)
-)
-
-# Register the job callback.
-scraper.on(
-    Events.DATA,
-    lambda data: on_data(run_state, data)
-)
-
-# Register the scraper error callback.
-scraper.on(
-    Events.ERROR,
-    on_error
-)
-
-
-
-
-# Record when the complete scraping script starts.
-run_state.script_start_time = time.perf_counter()
-
-
-# Run each search sequentially.
-for search_number, (search_name, country, search_url) in enumerate(SEARCHES, start=1):
-
-    # Record when this individual search starts.
-    search_start_time = time.perf_counter()
-
-    # Reset the current pagination counter.
-    run_state.current_page_jobs = 0
-    run_state.current_page_url = None
-    run_state.current_search_jobs = 0
-
-    # Update the current country.
-    run_state.current_country = country
-    run_state.current_search_name = search_name
-    print(f"\nSEARCH {search_number}/{len(SEARCHES)}: {search_name} ({country})")
-
-    # Update the current search URL.
-    run_state.current_search_url = search_url
-
-    # Create a query using the supplied URL.
-    query = Query(
-        url=search_url
-    )
-
-    # Try to run the LinkedIn search.
+    scraper = None
     try:
-
-        # Run the LinkedIn search.
-        # limit is important!!!!!!!! have it low for testing
-        scraper.run(
-            query,
-            options=QueryOptions(
-                limit=200
-            )
+        initialise_database()
+        scraper = LinkedinScraper(
+            chrome_executable_path=None,
+            chrome_binary_location=None,
+            chrome_options=None,
+            headless=True,
+            max_workers=1,
+            slow_mo=0.8,
+            adaptive_slow_mo=True,
+            page_load_timeout=40,
+            user_data_dir=str(LINKEDIN_PROFILE_DIR),
+            interactive_login=True,
         )
+        atexit.register(scraper.close)
+        scraper.on(Events.BEGIN, lambda data: on_begin(state, data))
+        scraper.on(Events.DATA, lambda data: on_data(state, data))
+        scraper.on(Events.ERROR, on_error)
+        state.script_start_time = time.perf_counter()
+        for search_number, (search_name, country, search_url) in enumerate(searches, start=1):
+            search_start_time = time.perf_counter()
+            state.current_page_jobs = 0
+            state.current_page_url = None
+            state.current_search_jobs = 0
+            state.current_country = country
+            state.current_search_name = search_name
+            state.current_search_url = search_url
+            print(f"\nSEARCH {search_number}/{len(searches)}: {search_name} ({country})")
+            try:
+                scraper.run(Query(url=search_url), options=QueryOptions(limit=200))
+            except EmptyPaginationPage:
+                print(f'[SEARCH COMPLETE] {search_name} reached an empty pagination page.')
+            if state.current_search_tracker:
+                state.current_search_tracker.finish()
+            search_time = time.perf_counter() - search_start_time
+            state.stats['search_times'].append((search_name, search_time))
+            print(f"✓ Search {search_number}/{len(searches)} completed in {search_time / 60:.2f} min")
+        duration = time.perf_counter() - state.script_start_time
+        save_sample("runs", "Scraping", duration)
+        print(f"✓ Scraping finished in {format_duration(duration)}")
+        print_final_statistics(state)
+        return 0
+    finally:
+        try:
+            if scraper is not None:
+                scraper.close()
+                atexit.unregister(scraper.close)
+        finally:
+            scraper_logger.removeHandler(pagination_monitor)
+            scraper_logger.removeHandler(warning_handler)
+            scraper_logger.setLevel(previous_level)
+            scraper_logger.propagate = previous_propagate
 
-    # Stop only the current search when pagination is exhausted.
-    except EmptyPaginationPage:
 
-        # Print that the search has finished normally.
-        print(
-            f'[SEARCH COMPLETE] {search_name} '
-            f'reached an empty pagination page.'
-        )
-
-    # Finish the per-search progress display.
-    if run_state.current_search_tracker:
-        run_state.current_search_tracker.finish()
-
-    # Calculate how long this search took.
-    search_time = (
-        time.perf_counter() - search_start_time
-    )
-
-    # Store the search duration.
-    run_state.stats['search_times'].append(
-        (
-            search_name,
-            search_time
-        )
-    )
-
-    # Print a concise search completion message.
-    print(f"✓ Search {search_number}/{len(SEARCHES)} completed in {search_time / 60:.2f} min")
-
-
-# Close the scraper-owned Chrome session after all searches finish.
-scraper.close()
-
-# Record the complete scraper runtime for future estimates.
-SCRAPER_DURATION = time.perf_counter() - run_state.script_start_time
-save_sample("runs", "Scraping", SCRAPER_DURATION)
-print(f"✓ Scraping finished in {format_duration(SCRAPER_DURATION)}")
-
-# Generate the final statistics after all searches finish.
-print_final_statistics(run_state)
+if __name__ == "__main__":
+    raise SystemExit(main())

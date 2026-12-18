@@ -73,7 +73,7 @@ sys.modules["custom_linkedin_scraper"] = fake_custom
 
 searches = [("Alpha", "DE", "https://example.test/a"), ("Beta", "NL", "https://example.test/b")]
 config = types.ModuleType("config"); config.ALL_JOBS_DB=master; config.LOG_FILE=logfile; config.LINKEDIN_PROFILE_DIR=root/"profile"
-config.SEARCH_LIST_MODULE=types.SimpleNamespace(search_list=lambda: list(searches)); sys.modules["config"]=config
+config.SEARCH_LIST_MODULE=types.SimpleNamespace(search_list=lambda: list(searches))
 
 dbmod = types.ModuleType("database")
 def initialize():
@@ -87,7 +87,7 @@ def remove(identifier):
 def update_seen(identifier, stamp, url):
     sync.append(("seen",identifier,stamp,url))
     with real_connect(shortlist) as c: c.execute("UPDATE jobs SET last_seen=?,search_url=COALESCE(?,search_url) WHERE linkedin_id=?",(stamp,url,identifier))
-dbmod.remove_accepted_job=remove; dbmod.update_accepted_job_seen=update_seen; dbmod.initialise_databases=initialize; sys.modules["database"]=dbmod
+dbmod.remove_accepted_job=remove; dbmod.update_accepted_job_seen=update_seen; dbmod.initialise_databases=initialize
 
 class Tracker:
     def __init__(self,*args): self.args=args; self.updates=[]; self.finished=0
@@ -97,13 +97,20 @@ tracker_instances=[]
 def tracker(*args):
     obj=Tracker(*args); tracker_instances.append(obj); return obj
 samples=[]
-progress=types.ModuleType("progress_tracker"); progress.ProgressTracker=tracker; progress.save_sample=lambda *a:samples.append(a); progress.format_duration=lambda seconds:f"{int(seconds)}s"; sys.modules["progress_tracker"]=progress
+progress=types.ModuleType("progress_tracker"); progress.ProgressTracker=tracker; progress.save_sample=lambda *a:samples.append(a); progress.format_duration=lambda seconds:f"{int(seconds)}s"
 lang=types.ModuleType("langdetect"); lang.LangDetectException=type("LangDetectException",(Exception,),{}); lang.detect=lambda text: os.environ.get("SCRAPER_LANGUAGE","en"); sys.modules["langdetect"]=lang
 import atexit; atexit.register=lambda fn: atexit_calls.append(fn)
 
 source=Path(os.environ["SCRAPER_REPO"],"scraper.py")
 spec=importlib.util.spec_from_file_location("scraper_under_test",source); module=importlib.util.module_from_spec(spec); sys.modules[spec.name]=module
 spec.loader.exec_module(module)
+assert not instances, "importing scraper.py must not construct a browser"
+assert not atexit_calls, "importing scraper.py must not register shutdown handlers"
+assert not opened, "importing scraper.py must not access the legacy databases"
+assert not logfile.exists(), "importing scraper.py must not write a log file"
+assert "config" not in sys.modules and "database" not in sys.modules and "progress_tracker" not in sys.modules
+sys.modules.update(config=config, database=dbmod, progress_tracker=progress)
+module.main()
 
 # Callback checks against the actual loaded functions and temporary DBs.
 state = module.ScrapeRunState([("Alpha", "DE", "https://example.test/search")], str(master), str(logfile))
