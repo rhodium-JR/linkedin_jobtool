@@ -6,11 +6,13 @@ import json
 from PySide6.QtCore import Qt, Signal, QItemSelectionModel
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
     QHeaderView)
 
+from .qt_matching_views import ScoreItem, assessment_text as matching_assessment_text, matching_cell, plain_tooltip
 from .qt_screening import usage_text
 from .services.ai_usage import AIUsageTotals
+from .services.matching_workspace import ASSESSMENT_LABELS
 from .services.screening import (AIScreeningResult, DeterministicScreeningResult, ImportedScreeningResult,
     ScreeningAttempt, ScreeningFailure, ScreeningSkipped, ScreeningStage, ScreeningState)
 from .services.screening_workspace import ScreeningRow
@@ -96,11 +98,13 @@ FILTERS = ("All active", "Unprocessed", "Awaiting AI screening", "Basic rejected
 
 class JobDatabasePanel(QWidget):
     filter_selected = Signal(object)
+    match_selected = Signal(object)
     request_detail = Signal(int)
 
     def __init__(self):
         super().__init__()
         self.rows: tuple[ScreeningRow, ...] = ()
+        self.matching_rows = {}
         self.detail_job_id: int | None = None
         self._detail_state = None
         self._history: tuple[ScreeningAttempt, ...] = ()
@@ -110,21 +114,33 @@ class JobDatabasePanel(QWidget):
         self.search.setPlaceholderText("Search title, company, location or ID")
         self.filter_combo = QComboBox()
         self.filter_combo.addItems(FILTERS)
+        self.match_status_filter = QComboBox()
+        self.match_status_filter.addItems(("Any matching status", *ASSESSMENT_LABELS, "Latest unsuccessful"))
+        self.match_status_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.match_status_filter.setMinimumContentsLength(12)
+        self.minimum_score = QSpinBox()
+        self.minimum_score.setRange(-1, 100)
+        self.minimum_score.setSpecialValueText("Any score")
+        self.minimum_score.setValue(-1)
+        self.minimum_score.setToolTip("Minimum numeric match score")
         self.filter_button = QPushButton("Filter selected vacancies")
+        self.match_button = QPushButton("Open in Matching")
         self.detail_button = QPushButton("View screening details")
-        for widget in (self.search, self.filter_combo):
+        for widget in (self.search, self.filter_combo, self.minimum_score, self.match_status_filter):
             actions.addWidget(widget, 1 if widget is self.search else 0)
         layout.addLayout(actions)
         job_actions = QHBoxLayout()
         job_actions.addWidget(self.filter_button)
+        job_actions.addWidget(self.match_button)
         job_actions.addWidget(self.detail_button)
         job_actions.addStretch()
         layout.addLayout(job_actions)
         self.count_label = QLabel("Job database has not been loaded.")
         layout.addWidget(self.count_label)
         split = QSplitter(Qt.Orientation.Vertical)
-        self.table = QTableWidget(0, 9)
-        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Screening", "Latest attempt", "Match eligible", "Last seen", "LinkedIn ID", "URL"])
+        self.table = QTableWidget(0, 13)
+        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Screening", "Latest attempt", "Match eligible", "Last seen", "LinkedIn ID", "URL",
+                                             "Match score", "Match level", "Matching status", "Match freshness"])
         self.table.horizontalHeaderItem(4).setToolTip("Latest current-version screening attempt")
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -138,6 +154,12 @@ class JobDatabasePanel(QWidget):
         self.table.setColumnWidth(3, 125)
         self.table.setColumnWidth(4, 130)
         self.table.setColumnWidth(5, 105)
+        self.table.setColumnWidth(9, 85)
+        self.table.setColumnWidth(10, 95)
+        self.table.setColumnWidth(11, 150)
+        header = self.table.horizontalHeader()
+        for logical, visual in ((9, 4), (10, 5), (11, 6), (12, 7)):
+            header.moveSection(header.visualIndex(logical), visual)
         self.table.horizontalHeader().setStretchLastSection(True)
         split.addWidget(self.table)
         self.detail_tabs = QTabWidget()
@@ -163,7 +185,10 @@ class JobDatabasePanel(QWidget):
         layout.addWidget(split, 1)
         self.search.textChanged.connect(self.render)
         self.filter_combo.currentIndexChanged.connect(self.render)
+        self.minimum_score.valueChanged.connect(self.render)
+        self.match_status_filter.currentIndexChanged.connect(self.render)
         self.filter_button.clicked.connect(lambda: self.filter_selected.emit(self.selected_ids()))
+        self.match_button.clicked.connect(lambda: self.match_selected.emit(self.selected_ids()))
         self.detail_button.clicked.connect(self._request_current)
         self.table.cellDoubleClicked.connect(lambda *_: self._request_current())
         self.history_table.itemSelectionChanged.connect(self._history_selected)
@@ -180,9 +205,11 @@ class JobDatabasePanel(QWidget):
     def set_actions_enabled(self, enabled):
         self.filter_button.setEnabled(enabled)
         self.detail_button.setEnabled(enabled)
+        self.match_button.setEnabled(enabled)
 
-    def load_rows(self, rows):
+    def load_rows(self, rows, matching_rows=()):
         self.rows = rows
+        self.matching_rows = {row.job_id: row for row in matching_rows}
         self.render()
 
     def clear_detail(self, message):
@@ -200,6 +227,14 @@ class JobDatabasePanel(QWidget):
             return False
         if state.archived and mode not in {"Archived", "All including archived"}:
             return False
+        matching = self.matching_rows.get(row.job_id)
+        display = matching.display if matching else None
+        if self.minimum_score.value() >= 0 and (display is None or display.score is None or display.score < self.minimum_score.value()):
+            return False
+        status_filter = self.match_status_filter.currentText()
+        if self.match_status_filter.currentIndex() and (display is None or not (
+                display.latest_unsuccessful if status_filter == "Latest unsuccessful" else display.status == status_filter)):
+            return False
         predicate = {"Unprocessed": state.state is ScreeningState.UNPROCESSED,
                      "Awaiting AI screening": row.awaits_ai is True,
                      "Basic rejected": state.state is ScreeningState.BASIC_REJECTED,
@@ -214,6 +249,7 @@ class JobDatabasePanel(QWidget):
         ids = self.selected_ids()
         mode = self.filter_combo.currentText()
         visible = [row for row in self.rows if self._matches(row, mode, self.search.text().strip().casefold())]
+        scroll = self.table.verticalScrollBar().value()
         header = self.table.horizontalHeader()
         sort_col, direction = header.sortIndicatorSection(), header.sortIndicatorOrder()
         self.table.setSortingEnabled(False)
@@ -232,7 +268,7 @@ class JobDatabasePanel(QWidget):
                       "Yes" if state.matching_eligible else "No", job.last_seen, job.linkedin_id, job.url)
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(str(value or ""))
-                cell.setToolTip(str(value or ""))
+                cell.setToolTip(plain_tooltip(value or ""))
                 cell.setData(Qt.ItemDataRole.UserRole, job.job_id)
                 if col == 3 and not state.archived:
                     colour = {ScreeningState.AI_ACCEPTED: "#91d5b5", ScreeningState.BASIC_PASSED: "#9ecee8",
@@ -241,6 +277,11 @@ class JobDatabasePanel(QWidget):
                     if colour:
                         cell.setForeground(QColor(colour))
                 self.table.setItem(i, col, cell)
+            matching = self.matching_rows.get(job.job_id)
+            display = matching.display if matching else None
+            self.table.setItem(i, 9, ScoreItem(display, job.job_id))
+            for col, value in enumerate((display.level, display.status, display.freshness) if display else ("—", "Unavailable", "Unknown"), start=10):
+                self.table.setItem(i, col, matching_cell(value, job.job_id, status=display.status if display and col == 11 else None))
         self.table.setSortingEnabled(True)
         if sort_col >= 0:
             self.table.sortItems(sort_col, direction)
@@ -248,7 +289,8 @@ class JobDatabasePanel(QWidget):
         for i in range(self.table.rowCount()):
             if self.table.item(i, 0).data(Qt.ItemDataRole.UserRole) in ids:
                 self.table.selectionModel().select(self.table.model().index(i, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-        self.count_label.setText(f"{len(visible)} of {len(self.rows)} vacancies · Select rows to filter or view details")
+        self.table.verticalScrollBar().setValue(scroll)
+        self.count_label.setText(f"{len(visible)} of {len(self.rows)} vacancies · Select rows for filtering, matching or details")
         if mode == "Awaiting AI screening" and any(row.awaits_ai is None for row in self.rows):
             self.count_label.setText("Awaiting AI requires validated deterministic rules. Reload configuration.")
 
@@ -258,6 +300,7 @@ class JobDatabasePanel(QWidget):
         index = find()
         if index is None:
             self.search.clear(); self.filter_combo.setCurrentText("All including archived")
+            self.minimum_score.setValue(-1); self.match_status_filter.setCurrentIndex(0)
             index = find()
         if index is not None:
             self.table.setCurrentCell(index, 0)
@@ -283,6 +326,11 @@ class JobDatabasePanel(QWidget):
             lines.append("\nEffective assessment\n" + assessment_text(state.effective_attempt, state))
         if state.latest_attempt is not None and state.latest_attempt != state.effective_attempt:
             lines.append("\nLatest assessment\n" + assessment_text(state.latest_attempt, state))
+        matching = self.matching_rows.get(job_id)
+        if matching is not None:
+            display = matching.display
+            lines.append(f"\nMatching · {display.status} · {display.freshness}\nLatest matching attempt: {display.latest}\n"
+                         + matching_assessment_text(display.attempt, matching.state) + "\nOpen in Matching for provenance and assessment history.")
         if job:
             lines.append(f"\nVacancy description\n{_show(job.snapshot.description)}")
         self.detail_view.setPlainText("\n".join(lines))

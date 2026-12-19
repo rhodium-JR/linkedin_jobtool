@@ -20,7 +20,10 @@ from .qt_tasks import TaskWorker
 from .qt_scrape import ScrapeProcess
 from .qt_screening import FilteringPanel, ScreeningPhase
 from .qt_job_database import JobDatabasePanel
+from .qt_matching import MatchingPanel, MatchingPhase
 from .services.ai_screening_provider import OpenAIScreeningProvider
+from .services.ai_matching_provider import OpenAIMatchingProvider
+from .services.matching_workspace import DesktopWorkspaceData, read_desktop_workspace
 from .services.screening import ScreeningService
 from .services.screening_workspace import read_workspace
 from .services.contracts import ProgressEvent, TaskContext
@@ -30,7 +33,8 @@ from profile_config import resolve_linkedin_profile_dir
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, *, project_root=None, database_path=None, ai_provider_factory=OpenAIScreeningProvider):
+    def __init__(self, *, project_root=None, database_path=None, ai_provider_factory=OpenAIScreeningProvider,
+                 matching_provider_factory=OpenAIMatchingProvider):
         super().__init__()
         self.setWindowTitle("LinkedIn Job Tool")
         self.resize(1040, 700)
@@ -43,6 +47,7 @@ class MainWindow(QMainWindow):
         self.task_coordinator = TaskCoordinator()
         self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
         self.ai_provider_factory = ai_provider_factory
+        self.matching_provider_factory = matching_provider_factory
         self.scrape_process: ScrapeProcess | None = None
         self._scrape_task_id: str | None = None
         self._close_when_scrape_done = False
@@ -51,6 +56,8 @@ class MainWindow(QMainWindow):
         self._close_when_idle = False
         self._background_cancelled = False
         self._workspace_dirty = True
+        self._matching_dirty = True
+        self._pending_matching_selection = None
         self._pending_detail = None
         self._detail_dirty = False
         self._db_available = startup_error is None
@@ -140,10 +147,15 @@ class MainWindow(QMainWindow):
         self.find_tabs.addTab(self.filtering_panel, "Filtering")
         self.jobs_panel = JobDatabasePanel()
         self.workspace_tabs.addTab(self.jobs_panel, "Job Database")
+        self.matching_panel = MatchingPanel(self)
+        self.workspace_tabs.addTab(self.matching_panel, "Matching")
         self.table = self.jobs_panel.table
         self.jobs_panel.filter_selected.connect(self.open_filter_selection)
+        self.jobs_panel.match_selected.connect(self.open_matching_selection)
         self.jobs_panel.request_detail.connect(self.open_job_detail)
         self.filtering_panel.open_job.connect(self.open_job_from_issue)
+        self.matching_panel.open_job.connect(self.open_job_from_issue)
+        self.matching_panel.open_filtering.connect(self.open_matching_prerequisites)
         self.workspace_tabs.currentChanged.connect(self.maybe_refresh_workspace)
         self.find_tabs.currentChanged.connect(self.maybe_refresh_workspace)
         self.setStyleSheet("""
@@ -153,6 +165,7 @@ class MainWindow(QMainWindow):
             QLabel#section { font-weight:600; color:#d5e6f4; }
             QTextEdit, QPlainTextEdit, QTableWidget, QListWidget, QLineEdit, QComboBox, QSpinBox { background:#202530; border:1px solid #343b49; border-radius:4px; }
             QTableWidget { alternate-background-color:#252c38; selection-background-color:#355a79; selection-color:#eff4fa; gridline-color:#343b49; }
+            QTableWidget::item:selected { background:#355a79; color:#eff4fa; }
             QPushButton { background:#2b3443; border:1px solid #465267; border-radius:5px; padding:6px 9px; }
             QPushButton:hover { background:#39475c; }
             QPushButton:checked { background:#39475c; }
@@ -175,7 +188,8 @@ class MainWindow(QMainWindow):
     @property
     def busy(self):
         return bool(self._threads or self.scrape_process is not None or self.task_coordinator.is_active
-                    or (hasattr(self, "filtering_panel") and self.filtering_panel.phase is not ScreeningPhase.IDLE))
+                    or (hasattr(self, "filtering_panel") and self.filtering_panel.phase is not ScreeningPhase.IDLE)
+                    or (hasattr(self, "matching_panel") and self.matching_panel.phase is not MatchingPhase.IDLE))
 
     @property
     def closing_after_task(self):
@@ -191,9 +205,10 @@ class MainWindow(QMainWindow):
                 and not self._background_cancelled)
 
     def run_background(self, label, work, success, *, cancellable=False, result_callback=None,
-                       detail_callback=None, screening=False, silent=False):
+                       detail_callback=None, screening=False, matching=False, silent=False):
         if (self._threads or self.scrape_process is not None or self.task_coordinator.is_active
-                or (not screening and self.filtering_panel.phase is not ScreeningPhase.IDLE)):
+                or (not screening and self.filtering_panel.phase is not ScreeningPhase.IDLE)
+                or (not matching and self.matching_panel.phase is not MatchingPhase.IDLE)):
             raise RuntimeError("Another operation owns the application task slot")
         if not silent:
             self.task_status.setText(label)
@@ -226,6 +241,8 @@ class MainWindow(QMainWindow):
             self.filtering_panel.set_actions_enabled(enabled)
         if hasattr(self, "jobs_panel"):
             self.jobs_panel.set_actions_enabled(enabled and self._db_available)
+        if hasattr(self, "matching_panel"):
+            self.matching_panel.set_actions_enabled(enabled)
 
     def _set_actions_enabled(self, _enabled):
         self.update_actions()
@@ -236,7 +253,10 @@ class MainWindow(QMainWindow):
             self._threads[-1].request_cancel()
             text = "Cancelling after the current safe checkpoint; an in-flight AI request may still need to finish."
             self.task_status.setText(text)
-            self.filtering_panel.operation_label.setText(text)
+            if self.matching_panel.phase is not MatchingPhase.IDLE:
+                self.matching_panel.operation_label.setText(text)
+            else:
+                self.filtering_panel.operation_label.setText(text)
             self.update_actions()
 
     def _progress_event(self, event: ProgressEvent):
@@ -268,6 +288,9 @@ class MainWindow(QMainWindow):
             if not self._threads and self.filtering_panel.phase is not ScreeningPhase.IDLE:
                 self.filtering_panel.phase = ScreeningPhase.IDLE
                 self.invalidate_workspace()
+            if not self._threads and self.matching_panel.phase is not MatchingPhase.IDLE:
+                self.matching_panel._set_phase(MatchingPhase.IDLE)
+                self.invalidate_workspace()
             self.task_status.setText(f"Could not display operation result ({type(exc).__name__})")
         finally:
             self.update_actions()
@@ -291,7 +314,8 @@ class MainWindow(QMainWindow):
             return
         active = list(self._threads)
         if not active:
-            if self.filtering_panel.phase is ScreeningPhase.CONFIRMING:
+            if (self.filtering_panel.phase is ScreeningPhase.CONFIRMING
+                    or self.matching_panel.phase is MatchingPhase.CONFIRMING):
                 self._close_when_idle = True
                 event.ignore()
                 return
@@ -316,7 +340,8 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def _maybe_close_when_idle(self):
-        if self._close_when_idle and not self._threads and self.filtering_panel.phase is ScreeningPhase.IDLE:
+        if (self._close_when_idle and not self._threads and self.filtering_panel.phase is ScreeningPhase.IDLE
+                and self.matching_panel.phase is MatchingPhase.IDLE):
             QTimer.singleShot(0, self.close)
 
     def _finish_task(self, thread, *, silent=False):
@@ -501,6 +526,12 @@ class MainWindow(QMainWindow):
         self._workspace_dirty = True
         self._detail_dirty = True
         self.filtering_panel.invalidate_preflight("Canonical data changed or was refreshed")
+        self.invalidate_matching_workspace()
+
+    def invalidate_matching_workspace(self):
+        self._matching_dirty = True
+        self.matching_panel.invalidate_preflight("Canonical data or matching configuration changed")
+        self.matching_panel.clear_history()
 
     def refresh_jobs(self, *, force=False):
         self.invalidate_workspace()
@@ -509,35 +540,58 @@ class MainWindow(QMainWindow):
     def maybe_refresh_workspace(self, *_, force=False):
         if self.busy or self.closing_after_task:
             return
-        if not self._workspace_dirty:
+        matching_visible = self.workspace_tabs.currentWidget() in (self.jobs_panel, self.matching_panel)
+        if not self._workspace_dirty and not (matching_visible and self._matching_dirty):
             if self._detail_dirty and self.workspace_tabs.currentWidget() is self.jobs_panel and self.jobs_panel.detail_job_id is not None:
                 self.open_job_detail(self.jobs_panel.detail_job_id)
             return
-        visible = self.workspace_tabs.currentWidget() is self.jobs_panel or self.find_tabs.currentWidget() is self.filtering_panel
+        visible = matching_visible or (self.workspace_tabs.currentWidget() is self.find_tabs
+                                      and self.find_tabs.currentWidget() is self.filtering_panel)
         if not visible and not force:
             return
         self._workspace_dirty = False
         self.filtering_panel.config_label.setText("Inspecting screening configuration and canonical database…")
         self.jobs_panel.count_label.setText("Loading canonical vacancies…")
         database, root = self.db_path, self.project_root
-        self.run_background("Inspecting screening workspace…", lambda _ctx: read_workspace(database, root), None,
-                            result_callback=lambda result: self._workspace_loaded(database, result), silent=True)
+        if matching_visible:
+            self._matching_dirty = False
+            options = self.matching_panel.config_options()
+            self.matching_panel.config_label.setText("Inspecting matching configuration and canonical vacancies…")
+            self.run_background("Inspecting matching workspace…", lambda _ctx: read_desktop_workspace(database, root, options), None,
+                                result_callback=lambda result: self._workspace_loaded(database, result, combined=True), silent=True)
+        else:
+            self.run_background("Inspecting screening workspace…", lambda _ctx: read_workspace(database, root), None,
+                                result_callback=lambda result: self._workspace_loaded(database, result), silent=True)
 
-    def _workspace_loaded(self, database, result):
+    def _workspace_loaded(self, database, result, *, combined=False):
         if database != self.db_path:
             self._workspace_dirty = True
+            self._matching_dirty = True
             return
         if result.state is not TaskState.SUCCEEDED:
             self._db_available = False
             self.filtering_panel.config_label.setText(f"Screening workspace inspection failed ({result.error_type or 'error'}). Reload to retry.")
             self.jobs_panel.load_rows(())
             self.jobs_panel.clear_detail("Canonical database unavailable.")
+            if combined:
+                self.matching_panel.rows = ()
+                self.matching_panel._data = None
+                self.matching_panel.overview_label.setText("Matching workspace inspection failed. Reload to retry.")
+                self.matching_panel.config_label.setText("Configuration unavailable")
+                self.matching_panel.render()
             self.update_actions()
             return
-        data = result.value
+        matching_data = result.value.matching if isinstance(result.value, DesktopWorkspaceData) else None
+        data = result.value.screening if matching_data is not None else result.value
         self._db_available = data.overview is not None
         self.filtering_panel.set_workspace(data)
-        self.jobs_panel.load_rows(data.rows)
+        self.jobs_panel.load_rows(data.rows, matching_data.rows if matching_data is not None else ())
+        if matching_data is not None:
+            self.matching_panel.set_workspace(matching_data)
+            if self._pending_matching_selection is not None:
+                ids = self._pending_matching_selection
+                self._pending_matching_selection = None
+                self.matching_panel.set_selection(ids)
         if not self._db_available:
             self.jobs_panel.clear_detail("Canonical database unavailable.")
             self.jobs_panel.count_label.setText(data.database_error or "Canonical database unavailable")
@@ -557,6 +611,24 @@ class MainWindow(QMainWindow):
         self.filtering_panel.set_selection(ids)
         self.workspace_tabs.setCurrentWidget(self.find_tabs)
         self.find_tabs.setCurrentWidget(self.filtering_panel)
+
+    def open_matching_selection(self, ids):
+        if self.busy:
+            return
+        self._pending_matching_selection = tuple(ids)
+        self.workspace_tabs.setCurrentWidget(self.matching_panel)
+        self.maybe_refresh_workspace()
+        if not self.busy and not self._matching_dirty:
+            self.matching_panel.set_selection(self._pending_matching_selection)
+            self._pending_matching_selection = None
+
+    def open_matching_prerequisites(self):
+        if self.busy:
+            return
+        ids = self.matching_panel.selected_ids()
+        self.open_filter_selection(ids)
+        if not ids:
+            self.filtering_panel.scope_combo.setCurrentIndex(0)
 
     def open_job_from_issue(self, job_id):
         if self.busy:

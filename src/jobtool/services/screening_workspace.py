@@ -103,6 +103,11 @@ def read_workspace(database: Path, root: Path) -> ScreeningWorkspaceData:
         jobs = ScreeningService(database).list_job_views()
     except (ValueError, OSError, sqlite3.Error) as exc:
         return ScreeningWorkspaceData(readiness, (), None, f"Canonical database unavailable ({type(exc).__name__})")
+    return build_workspace(readiness, jobs)
+
+
+def build_workspace(readiness: ScreeningReadiness, jobs: tuple[ScreeningJobView, ...]) -> ScreeningWorkspaceData:
+    """Build screening presentation from a caller's consistent read of vacancies."""
     rule_hash = readiness.rules.fingerprint if readiness.rules else None
     ai_config = readiness.ai_config
     ai_hash = ai_config.fingerprint if ai_config else None

@@ -1,7 +1,7 @@
 """Canonical matching contracts and append-only assessment persistence."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 import json
@@ -12,7 +12,7 @@ import sqlite3
 from ..data import connect, material_text, _source_hash
 from .ai_usage import AIRequestUsage, TokenUsage
 from .jobs import ScreeningJobSnapshot, read_screening_snapshot
-from .screening import ScreeningCurrentState, ScreeningService, ScreeningState
+from .screening import ScreeningCurrentState, ScreeningJobView, ScreeningService, ScreeningState
 
 
 PAYLOAD_VERSION = 1
@@ -424,6 +424,12 @@ class MatchingExecutionCandidate:
     guard: MatchingGuard | None
 
 
+@dataclass(frozen=True)
+class MatchingJobView:
+    job: ScreeningJobView
+    state: MatchingCurrentState
+
+
 class MatchingService:
     """Authoritative matching history. Paid writes always revalidate their guard."""
 
@@ -489,6 +495,13 @@ class MatchingService:
     def list_states(self, job_ids: tuple[int, ...] | None = None, *, rule_fingerprint: str | None = None,
                     provenance: MatchingProvenance | None = None,
                     allow_missing: bool = False) -> tuple[MatchingCurrentState, ...]:
+        return tuple(view.state for view in self.list_job_views(job_ids, rule_fingerprint=rule_fingerprint,
+                                                               provenance=provenance, allow_missing=allow_missing))
+
+    def list_job_views(self, job_ids: tuple[int, ...] | None = None, *, rule_fingerprint: str | None = None,
+                       provenance: MatchingProvenance | None = None,
+                       allow_missing: bool = False) -> tuple[MatchingJobView, ...]:
+        """Matching and screening read models from one consistent bulk read."""
         self._validate_inputs(rule_fingerprint, provenance)
         if job_ids is not None:
             for job_id in job_ids:
@@ -503,9 +516,22 @@ class MatchingService:
                     raise KeyError(f"Canonical job not found: {min(missing)}")
             candidates = self._candidate_attempts(db, job_ids)
             historical = self._historical_imports(db, candidates, {view.job_id: view.snapshot.version_id for view in views})
-            return tuple(self._state(view.snapshot, view.state, candidates.get(view.job_id, ()),
-                                     rule_fingerprint, provenance, historical.get(view.job_id, frozenset())) for view in views
+            return tuple(MatchingJobView(view, self._state(view.snapshot, view.state, candidates.get(view.job_id, ()),
+                                     rule_fingerprint, provenance, historical.get(view.job_id, frozenset()))) for view in views
                          if selected is None or view.job_id in selected)
+
+    def get_job_detail(self, job_id: int, *, rule_fingerprint: str | None = None,
+                       provenance: MatchingProvenance | None = None):
+        """Read individual history and its applicability in one transaction."""
+        _id(job_id, "job_id")
+        self._validate_inputs(rule_fingerprint, provenance)
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN")
+            state = self._get_state(db, job_id, rule_fingerprint, provenance)
+            history = tuple(self._attempt_from_row(row) for row in db.execute(
+                "SELECT * FROM matching_runs WHERE job_id=? ORDER BY id", (job_id,)))
+            historical = self._historical_imports(db, {job_id: history}, {job_id: state.current_version_id})
+            return replace(state, historical_import_ids=historical.get(job_id, frozenset())), history
 
     def list_eligible_job_ids(self) -> tuple[int, ...]:
         if not self.database_path.is_file():

@@ -32,16 +32,17 @@ _AI_DESCRIPTIONS = {AIScreeningMode.PENDING: "Screen eligible vacancies without 
     AIScreeningMode.FORCE: "Re-screen all selected deterministically eligible vacancies."}
 
 
-def usage_text(usage: AIUsageTotals) -> str:
+def usage_text(usage: AIUsageTotals, *, include_request_counts=True) -> str:
     def tally(item):
         if item.total is None:
             return f"Unknown ({item.reported_requests}/{usage.request_attempts} reported)"
         coverage = f"{item.reported_requests}/{usage.request_attempts} reported"
         return f"{item.total:,} ({coverage}{'; partial' if item.reported_requests < usage.request_attempts else ''})"
+    counts = (f"\nProvider attempts: {usage.request_attempts} · Validated responses: {usage.successful_responses} · "
+              f"Failed requests: {usage.failed_requests}" if include_request_counts else "")
     return (f"Input tokens: {tally(usage.input_tokens)}\nOutput tokens: {tally(usage.output_tokens)}\n"
             f"Total tokens: {tally(usage.total_tokens)}\nCached input: {tally(usage.cached_input_tokens)}\n"
-            f"Reasoning: {tally(usage.reasoning_tokens)}\nProvider attempts: {usage.request_attempts} · "
-            f"Validated responses: {usage.successful_responses} · Failed requests: {usage.failed_requests}\n"
+            f"Reasoning: {tally(usage.reasoning_tokens)}{counts}\n"
             "Cached input and reasoning are component counts. Monetary cost: unavailable.")
 
 

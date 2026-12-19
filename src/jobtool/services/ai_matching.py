@@ -167,6 +167,7 @@ class MatchingCounts:
     superseded_failed: int = 0
     persisted_assessments: int = 0
     limit_excluded: int = 0
+    local_pre_request_failures: int = 0
 
     @property
     def processed(self) -> int:
@@ -411,7 +412,8 @@ class _MatchingRun:
             try:
                 request = self.plan.config.prepare_request(candidate.snapshot.title, candidate.snapshot.description)
             except MatchingConfigError:
-                self._exclude(MatchingSelection(job_id, MatchingSelectionKind.UNAVAILABLE, "Vacancy input cannot be prepared"))
+                self._increment(skipped=1, local_pre_request_failures=1)
+                self._issue(job_id, "request_preparation", "Vacancy input cannot be prepared")
                 return
             for attempt_index in range(self.plan.preflight.max_attempts):
                 if self._cancelled():
@@ -439,7 +441,7 @@ class _MatchingRun:
                     except Exception:
                         self.status = AIWorkflowStatus.FAILED
                         self._issue(job_id, "provider_initialization", "Matching provider could not be initialized")
-                        self._increment(failed=1)
+                        self._increment(failed=1, local_pre_request_failures=1)
                         return
                     latest_selection, latest_candidate = self.workflow._inspect(job_id, self.plan)
                     if latest_selection.kind is not MatchingSelectionKind.REQUEST or latest_candidate.guard != guard:
@@ -476,7 +478,7 @@ class _MatchingRun:
             self.status = AIWorkflowStatus.FAILED
             self._issue(job_id, "infrastructure", "Matching assessment could not continue safely")
             if invocations == 0:
-                self._increment(failed=1)
+                self._increment(failed=1, local_pre_request_failures=1)
         if invocations:
             self._persist(guard, result or MatchingSkip("Assessment interrupted"), tuple(records))
 
