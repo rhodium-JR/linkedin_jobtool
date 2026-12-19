@@ -19,7 +19,7 @@ class AIScreeningConfigError(ValueError):
     """Missing or unusable AI screening configuration."""
 
 
-_DEFAULT_MODEL = "gpt-6.1-terra"  # Existing project default, used only if FILTER_MODEL is unset.
+_DEFAULT_MODEL = "gpt-6.1-terra"  # Existing desktop AI default when a workflow's model setting is unset.
 _REQUIRED_PLACEHOLDERS = {"preferences", "title", "description"}
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _VACANCY_INSTRUCTION = (
@@ -138,11 +138,60 @@ class AIScreeningConfig:
                                          separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-class AIScreeningConfigService:
+class OpenAIConfigurationSource:
+    """Shared local provider settings and lazy credentials for AI workflows."""
+
     def __init__(self, project_root: Path, *, environ: Mapping[str, str] | None = None):
         self.project_root = Path(project_root)
         self._environ = os.environ if environ is None else environ
 
+    def read_dotenv(self) -> Mapping[str, str | None]:
+        from dotenv import dotenv_values
+        from dotenv.parser import parse_stream
+
+        try:
+            source = (self.project_root / ".env").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeError):
+            raise AIScreeningConfigError("Could not read project .env") from None
+        if any(binding.error for binding in parse_stream(StringIO(source))):
+            raise AIScreeningConfigError("Malformed project .env")
+        return dotenv_values(stream=StringIO(source))
+
+    def setting(self, values: Mapping[str, str | None], name: str, default: str | None = None) -> str | None:
+        return self._environ[name] if name in self._environ else values.get(name, default)
+
+    def model(self, values: Mapping[str, str | None], name: str) -> str | None:
+        return self.setting(values, name, _DEFAULT_MODEL)
+
+    def connection(self, values: Mapping[str, str | None]) -> OpenAIConnectionSettings:
+        return OpenAIConnectionSettings(self.setting(values, "OPENAI_BASE_URL"),
+                                        self.setting(values, "OPENAI_ORG_ID"),
+                                        self.setting(values, "OPENAI_PROJECT_ID"))
+
+    def resolve_api_key(self) -> str:
+        """Resolve credentials only at the first actual request, without storing or logging them."""
+        key = self._configured_key()
+        if not self._usable_key(key):
+            raise AIScreeningConfigError("OpenAI API key is missing or unset")
+        return key
+
+    def credentials_available(self, values: Mapping[str, str | None] | None = None) -> bool:
+        """Local presence check only. Never return credentials to the interface."""
+        key = self._configured_key() if values is None else self.setting(values, "OPENAI_API_KEY")
+        return self._usable_key(key)
+
+    def _configured_key(self) -> str | None:
+        key = self._environ.get("OPENAI_API_KEY") if "OPENAI_API_KEY" in self._environ else self.read_dotenv().get("OPENAI_API_KEY")
+        return key
+
+    @staticmethod
+    def _usable_key(key) -> bool:
+        return isinstance(key, str) and bool(key.strip()) and key != "replace_with_your_api_key"
+
+
+class AIScreeningConfigService(OpenAIConfigurationSource):
     def _read_prompt(self, filename: str) -> str:
         local = self.project_root / "prompts" / filename
         example = self.project_root / "examples" / "prompts" / filename
@@ -158,48 +207,10 @@ class AIScreeningConfigService:
         except (OSError, UnicodeError):
             raise AIScreeningConfigError(f"Missing or invalid active {filename}") from None
 
-    def _dotenv(self) -> Mapping[str, str | None]:
-        from dotenv import dotenv_values
-        from dotenv.parser import parse_stream
-
-        try:
-            source = (self.project_root / ".env").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return {}
-        except (OSError, UnicodeError):
-            raise AIScreeningConfigError("Could not read project .env") from None
-        if any(binding.error for binding in parse_stream(StringIO(source))):
-            raise AIScreeningConfigError("Malformed project .env")
-        return dotenv_values(stream=StringIO(source))
-
     def load(self, settings: AIRequestSettings = AIRequestSettings()) -> AIScreeningConfig:
-        values = self._dotenv()
-
-        def configured(name: str, default=None):
-            return self._environ[name] if name in self._environ else values.get(name, default)
-
+        values = self.read_dotenv()
         return AIScreeningConfig(
-            model=configured("FILTER_MODEL", _DEFAULT_MODEL), prompt=self._read_prompt("01_Filter_prompt.txt"),
+            model=self.model(values, "FILTER_MODEL"), prompt=self._read_prompt("01_Filter_prompt.txt"),
             preferences=self._read_prompt("Search_Preferences.txt"), settings=settings,
-            connection=OpenAIConnectionSettings(configured("OPENAI_BASE_URL"), configured("OPENAI_ORG_ID"),
-                                                configured("OPENAI_PROJECT_ID")),
+            connection=self.connection(values),
         )
-
-    def resolve_api_key(self) -> str:
-        """Resolve credentials only at the first actual request, without storing or logging them."""
-        key = self._configured_key()
-        if not self._usable_key(key):
-            raise AIScreeningConfigError("OpenAI API key is missing or unset")
-        return key
-
-    def credentials_available(self) -> bool:
-        """Local presence check only. Never return credentials to the interface."""
-        return self._usable_key(self._configured_key())
-
-    def _configured_key(self) -> str | None:
-        key = self._environ.get("OPENAI_API_KEY") if "OPENAI_API_KEY" in self._environ else self._dotenv().get("OPENAI_API_KEY")
-        return key
-
-    @staticmethod
-    def _usable_key(key) -> bool:
-        return isinstance(key, str) and bool(key.strip()) and key != "replace_with_your_api_key"
