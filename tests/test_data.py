@@ -297,3 +297,215 @@ def test_multiple_url_aliases_are_preserved(tmp_path):
     stage_import([source],target,stage,source_choices={f"{source.resolve()}::1":"replace"})
     with closing(sqlite3.connect(stage)) as db:
         assert db.execute("SELECT COUNT(*) FROM job_identifiers WHERE kind='url'").fetchone()[0]>=1
+
+
+def test_equivalent_master_shortlist_preserves_acceptance(tmp_path):
+    master, shortlist, target = (tmp_path / name for name in ('all_jobs.db', 'jobs.db', 'canonical.db'))
+    row = ('42', 'https://www.linkedin.com/jobs/view/42/', 'Scientist', 'Firm', 'Paris', 'Description', '2025-01-01', '2025-01-02', None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([master, shortlist], target)
+    service = ScreeningService(target)
+    job_id = list_jobs(target)[0]['id']
+    assert service.get_current_state(job_id).matching_eligible
+    assert service.list_matching_eligible_job_ids() == (job_id,)
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_versions").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM migration_ledger").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM assessment_import_ledger").fetchone()[0] == 2
+        assert db.execute("SELECT input_version_id FROM matching_runs").fetchone()[0] is None
+
+
+@pytest.mark.parametrize("difference", [None, "normalised", "description", "title", "company", "location"])
+def test_read_only_reconciliation_of_previously_imported_versions(tmp_path, difference):
+    import json
+    from jobtool.data import connect, _read_source
+    from jobtool.services.matching import MatchingService, MatchingReadinessReason
+    from jobtool.services.jobs import read_screening_snapshot
+
+    master, shortlist, target = (tmp_path / name for name in ("all_jobs.db", "jobs.db", "canonical.db"))
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    if difference:
+        field = "description" if difference == "normalised" else difference
+        value = "  ＤＥＳＣＲＩＰＴＩＯＮ  " if difference == "normalised" else "Changed value"
+        with closing(sqlite3.connect(shortlist)) as db:
+            db.execute(f"UPDATE jobs SET {field}=?", (value,))
+            db.commit()
+    report = inspect_sources([master, shortlist])
+    resolutions = {c["identity"] + ":" + c["field"]: c["values"][0] for c in report["conflicts"]}
+    if difference:
+        field = "description" if difference == "normalised" else difference
+        # Choose the master value, while preserving the original shortlist evidence.
+        original = {"description": row[5], "title": row[2], "company": row[3], "location": row[4]}[field]
+        resolutions = {c["identity"] + ":" + c["field"]: original for c in report["conflicts"]}
+    import_sources([master, shortlist], target, resolutions)
+    job = list_jobs(target)[0]["id"]
+    with connect(target) as db:
+        version_ids = [r[0] for r in db.execute("SELECT id FROM job_versions ORDER BY id")]
+        if len(version_ids) == 1:
+            # Recreate the extra version emitted by the pre-Stage-5B importer.
+            raw = _read_source(shortlist)[0][0]
+            db.execute("INSERT INTO job_versions(job_id,snapshot_json) VALUES(?,?)", (job, json.dumps(raw)))
+        db.execute("INSERT INTO applications(job_id,created_at,updated_at) VALUES(?,?,?)",
+                   (job, "2025-01-01", "2025-01-01"))
+        original_history = tuple(tuple(r) for r in db.execute("SELECT * FROM screening_runs"))
+        original_versions = tuple(tuple(r) for r in db.execute("SELECT * FROM job_versions"))
+        original_ledgers = tuple(tuple(r) for r in db.execute("SELECT * FROM migration_ledger"))
+    service = ScreeningService(target)
+    eligible = difference in {None, "normalised"}
+    for _ in range(2):
+        state = service.get_current_state(job)
+        assert state.matching_eligible is eligible
+        assert service.list_matching_eligible_job_ids() == ((job,) if eligible else ())
+        assert service.list_job_views()[0].state == state
+        if eligible:
+            assert len(state.equivalent_import_version_ids) == 2
+            assert state.effective_attempt.input_version_id != state.current_version_id
+            with connect(target) as db:
+                assert read_screening_snapshot(db, job).version_id == state.current_version_id
+            assert MatchingService(target).evaluate_readiness(job).reason is MatchingReadinessReason.DETERMINISTIC_REQUIRED
+    with connect(target) as db:
+        assert tuple(tuple(r) for r in db.execute("SELECT * FROM screening_runs")) == original_history
+        assert tuple(tuple(r) for r in db.execute("SELECT * FROM job_versions")) == original_versions
+        assert tuple(tuple(r) for r in db.execute("SELECT * FROM migration_ledger")) == original_ledgers
+        assert db.execute("SELECT COUNT(*) FROM applications").fetchone()[0] == 1
+    if eligible:
+        from jobtool.services.screening import DeterministicScreeningResult, ScreeningMetadata
+        service.record_deterministic_result(job, DeterministicScreeningResult(True),
+                                            metadata=ScreeningMetadata(prompt_hash="synthetic-rules"))
+        assert service.get_current_state(job).matching_eligible
+        assert MatchingService(target).evaluate_readiness(job, rule_fingerprint="synthetic-rules").reason is (
+            MatchingReadinessReason.PROVENANCE_UNAVAILABLE)
+        service.record_deterministic_result(job, DeterministicScreeningResult(False, "Excluded"))
+        assert not service.get_current_state(job).matching_eligible
+        assert service.list_matching_eligible_job_ids() == ()
+
+
+def test_import_reconciliation_does_not_cross_material_change_or_unverified_version(tmp_path):
+    import json
+    from jobtool.data import connect, _read_source
+
+    master, shortlist, target = (tmp_path / name for name in ("all_jobs.db", "jobs.db", "canonical.db"))
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([master, shortlist], target)
+    job = list_jobs(target)[0]["id"]
+    raw = _read_source(shortlist)[0][0]
+    with connect(target) as db:
+        db.execute("INSERT INTO job_versions(job_id,snapshot_json) VALUES(?,?)",
+                   (job, json.dumps({**raw, "description": "Intervening changed vacancy"})))
+        db.execute("INSERT INTO job_versions(job_id,snapshot_json) VALUES(?,?)", (job, json.dumps(raw)))
+    service = ScreeningService(target)
+    assert not service.get_current_state(job).matching_eligible
+    assert service.list_matching_eligible_job_ids() == ()
+    assert len(service.get_current_state(job).equivalent_import_version_ids) == 1
+
+
+def test_equivalent_import_preserves_native_rejection_and_projection(tmp_path):
+    from jobtool.data import connect
+    from jobtool.services.screening import DeterministicScreeningResult
+
+    master, shortlist, target = (tmp_path / name for name in ("all_jobs.db", "jobs.db", "canonical.db"))
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([shortlist], target)
+    job = list_jobs(target)[0]["id"]
+    service = ScreeningService(target)
+    rejection = service.record_deterministic_result(job, DeterministicScreeningResult(False, "Excluded"))
+    import_sources([master, shortlist], target)
+    state = service.get_current_state(job)
+    assert state.effective_attempt == rejection
+    assert state.latest_attempt.inapplicable_reason == "native_rejection_preserved"
+    assert not state.matching_eligible and service.list_matching_eligible_job_ids() == ()
+    with connect(target) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_versions").fetchone()[0] == 1
+        assert db.execute("SELECT processing_status FROM jobs").fetchone()[0] == "BASIC_REJECTED"
+
+
+def test_reverse_order_equivalent_import_updates_master_projection(tmp_path):
+    master, shortlist, target = (tmp_path / name for name in ("all_jobs.db", "jobs.db", "canonical.db"))
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([shortlist, master], target)
+    service = ScreeningService(target)
+    job = list_jobs(target)[0]["id"]
+    assert service.get_current_state(job).matching_eligible
+    assert service.list_matching_eligible_job_ids() == (job,)
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_versions").fetchone()[0] == 1
+        assert db.execute("SELECT ai_decision,processing_status FROM jobs").fetchone() == ("KEEP", "FILTERED")
+
+
+def test_equivalent_import_rollback_preserves_history_and_ledgers(tmp_path):
+    master, shortlist, target = (tmp_path / name for name in ("all_jobs.db", "jobs.db", "canonical.db"))
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(master, [row])
+    legacy(shortlist, [row[:-1] + (92,)])
+    with closing(sqlite3.connect(master)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([master], target)
+
+    def contents():
+        with closing(sqlite3.connect(target)) as db:
+            return [db.execute(f"SELECT * FROM {table}").fetchall() for table in
+                    ("jobs", "job_versions", "screening_runs", "matching_runs", "migration_ledger", "assessment_import_ledger")]
+
+    before = contents()
+    def fail(*args):
+        raise RuntimeError("Synthetic import interruption")
+    with pytest.raises(RuntimeError, match="Synthetic import interruption"):
+        import_sources([shortlist], target, progress=fail)
+    assert contents() == before
+    import_sources([shortlist], target)
+    assert len(contents()[1]) == 1
+
+
+def test_source_reversion_does_not_reactivate_old_imported_keep(tmp_path):
+    source, target = tmp_path / "all_jobs.db", tmp_path / "canonical.db"
+    row = ("42", "https://www.linkedin.com/jobs/view/42/", "Scientist", "Firm", "Paris", "Description",
+           "2025-01-01", "2025-01-02", None)
+    legacy(source, [row])
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE jobs SET rejected='N', ai_decision='KEEP', processing_status='FILTERED'")
+        db.commit()
+    import_sources([source], target)
+    job = list_jobs(target)[0]["id"]
+    service = ScreeningService(target)
+    assert service.get_current_state(job).matching_eligible
+    choices = {f"{source.resolve()}::1": "replace"}
+    for description, decision, rejected in (("Changed description", "BIN", "Y"), ("Description", "KEEP", "N")):
+        with closing(sqlite3.connect(source)) as db:
+            db.execute("UPDATE jobs SET description=?,ai_decision=?,rejected=?", (description, decision, rejected))
+            db.commit()
+        import_sources([source], target, source_choices=choices)
+        assert not service.get_current_state(job).matching_eligible
+        assert service.list_matching_eligible_job_ids() == ()
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_versions").fetchone()[0] == 3
+        assert db.execute("SELECT COUNT(*) FROM screening_runs").fetchone()[0] == 2

@@ -6,10 +6,11 @@ import json
 import re
 import shutil
 import sqlite3
+import unicodedata
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse, urlsplit
 
 APP_NAME = "LinkedInJobTool"
 SCHEMA_VERSION = 4
@@ -144,9 +145,12 @@ def default_data_dir() -> Path:
 
 
 @contextmanager
-def connect(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(str(path), timeout=15)
+def connect(path: Path, *, require_existing: bool = False):
+    if require_existing:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=15)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(str(path), timeout=15)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA busy_timeout=15000")
@@ -439,6 +443,100 @@ def _source_hash(row: dict) -> str:
     return hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
+def material_text(value: str | None) -> str | None:
+    """The canonical scraper's material text comparison."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid material text")
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()) or None
+
+
+def invalidate_screening_projection(db: sqlite3.Connection, job_id: int) -> None:
+    db.execute("""UPDATE jobs SET rejected=NULL,rejection_point=NULL,rejection_reason=NULL,
+        filter_reason=NULL,processing_status='UNPROCESSED',prompted='N',
+        ai_summary=NULL,ai_job_type=NULL,ai_decision=NULL WHERE id=?""", (job_id,))
+
+
+def _import_material_key(row, *, source: bool):
+    """A conservative comparison of identified LinkedIn import snapshots."""
+    try:
+        lid = str(row.get("linkedin_id") or "").strip()
+        url = row.get("link" if source else "url")
+        parsed = urlsplit(url or "")
+        parsed.port  # reject malformed ports
+        host = parsed.hostname or ""
+        match = re.fullmatch(r"/jobs/view/(\d+)/?", parsed.path)
+        if (not lid.isascii() or not lid.isdigit() or not match or match[1] != lid
+                or parsed.scheme not in {"http", "https"} or parsed.username is not None or parsed.password is not None
+                or any(value != lid for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                       if key.casefold() == "currentjobid")
+                or not (host == "linkedin.com" or host.endswith(".linkedin.com"))):
+            return None
+        fields = tuple(material_text(row.get(field)) for field in
+                       ("title", "company", "location", "country", "date_text", "description"))
+        if not all(fields[index] for index in (0, 1, 2, 5)):
+            return None
+        key = (lid, *fields)
+        return (*key, material_text(row.get("company_link")), material_text(row.get("insights"))) if source else key
+    except (ValueError, TypeError):
+        return None
+
+
+def imported_version_scopes(db: sqlite3.Connection, job_ids: tuple[int, ...] | None = None) -> dict[int, tuple[int, ...]]:
+    """Recognise the contiguous equivalent tail of ledger-backed legacy snapshots.
+
+    The returned IDs are ordered newest first. No historical records are rewritten.
+    A missing ledger, conflicting identity or material difference stops the tail.
+    """
+    condition = " AND m.job_id IN (SELECT value FROM json_each(?))" if job_ids is not None else ""
+    args = (json.dumps(job_ids),) if job_ids is not None else ()
+    provenance = {}
+    for row in db.execute(f"""SELECT m.job_id,m.source_db,m.source_row_id,m.source_hash
+        FROM migration_ledger m WHERE m.status IN ('imported','source_removed'){condition}
+        UNION SELECT m.job_id,a.source_db,a.source_row_id,a.source_hash
+        FROM migration_ledger m JOIN assessment_import_ledger a
+          ON a.source_db=m.source_db AND a.source_row_id=m.source_row_id
+        WHERE m.status IN ('imported','source_removed','kept_changed'){condition}""", args + args):
+        if Path(row['source_db']).name.casefold() in {'all_jobs.db', 'jobs.db'}:
+            provenance.setdefault(row['job_id'], set()).add((row['source_row_id'], row['source_hash']))
+    if not provenance:
+        return {}
+    rows = db.execute("""WITH imported_jobs AS (SELECT value AS job_id FROM json_each(?)),
+        unresolved AS (
+            SELECT job_id FROM identifier_conflicts WHERE resolution IS NULL
+            UNION SELECT existing_job_id FROM identifier_conflicts WHERE resolution IS NULL
+        )
+        SELECT j.id,j.linkedin_id,j.url,j.title,j.company,j.location,j.country,j.date_text,j.description,
+               v.id AS version_id,v.snapshot_json
+        FROM imported_jobs i JOIN jobs j ON j.id=i.job_id JOIN job_versions v ON v.job_id=j.id
+        LEFT JOIN unresolved u ON u.job_id=j.id WHERE u.job_id IS NULL
+        ORDER BY j.id,v.id DESC""", (json.dumps(list(provenance)),))
+    from itertools import groupby
+
+    scopes = {}
+    for owner, versions in groupby(rows, key=lambda row: row['id']):
+        ids = []
+        previous_key = None
+        for version in versions:
+            try:
+                snapshot = json.loads(version['snapshot_json'])
+                if not isinstance(snapshot, dict) or (snapshot.get('id'), _source_hash(snapshot)) not in provenance.get(owner, ()):
+                    break
+                key = _import_material_key(snapshot, source=True)
+                if key is None or key[:-2] != _import_material_key(dict(version), source=False):
+                    break
+                if previous_key is not None and key != previous_key:
+                    break
+            except (TypeError, ValueError):
+                break
+            ids.append(version['version_id'])
+            previous_key = key
+        if ids:
+            scopes[owner] = tuple(ids)
+    return scopes
+
+
 def compare_import(paths: list[Path], canonical: Path) -> dict:
     """Dry-run source-to-canonical comparison, including changes and removals."""
     report = inspect_sources(paths)
@@ -505,6 +603,10 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
     # Init then transact all imported rows. A failed import removes only this newly-created target.
     initialize(target)
     try:
+        from .services.jobs import read_screening_snapshot
+        from .services.screening import ScreeningOrigin, ScreeningService, ScreeningState
+
+        screening = ScreeningService(target)
         with connect(target) as dst:
             dst.execute("BEGIN IMMEDIATE")
             total_rows = sum((len(_read_source(p)[0]) for p in paths), 0)
@@ -591,20 +693,43 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                         else:
                             dst.execute("INSERT INTO job_identifiers(job_id,kind,value,normalized,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
                                         (job_id, kind, value, normalized, source_key, row.get("first_seen"), row.get("last_seen")))
-                    version_cursor = dst.execute(
-                        "INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
-                        (job_id, row.get("last_seen") or now,
-                         hashlib.sha256((row.get("description") or "").encode()).hexdigest(),
-                         json.dumps(row, default=str)),
-                    )
-                    imported_version_id = int(version_cursor.lastrowid)
+                    # Preserve a single material version for equivalent ledger-backed observations.
+                    # The source and assessment ledgers still retain each source identity/hash.
+                    scope = imported_version_scopes(dst, (job_id,)).get(job_id, ()) if existing else ()
+                    imported_version_id = None
+                    if scope:
+                        snapshot = json.loads(dst.execute("SELECT snapshot_json FROM job_versions WHERE id=?",
+                                                          (scope[0],)).fetchone()[0])
+                        key = _import_material_key(row, source=True)
+                        if key is not None and key == _import_material_key(snapshot, source=True):
+                            imported_version_id = scope[0]
+                    if imported_version_id is None:
+                        if existing:
+                            invalidate_screening_projection(dst, job_id)
+                        version_cursor = dst.execute(
+                            "INSERT INTO job_versions(job_id,observed_at,description_hash,snapshot_json) VALUES(?,?,?,?)",
+                            (job_id, row.get("last_seen") or now,
+                             hashlib.sha256((row.get("description") or "").encode()).hexdigest(),
+                             json.dumps(row, default=str)),
+                        )
+                        imported_version_id = int(version_cursor.lastrowid)
+                    imported_screening_id = None
                     if Path(path).name.casefold() == "all_jobs.db" and any(row.get(k) is not None for k in ("rejected", "rejection_reason", "ai_decision", "processing_status")):
-                        screening_json = json.dumps({k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None})
+                        screening_data = {k: row.get(k) for k in ("rejected","rejection_point","rejection_reason","filter_reason","ai_summary","ai_job_type","ai_decision") if row.get(k) is not None}
+                        # A newly imported historical KEEP must not undo a native exclusion
+                        # for an equivalent material version.
+                        if scope and imported_version_id == scope[0] and str(row.get("ai_decision") or "").upper() == "KEEP":
+                            prior = screening._current_state(dst, screening._require_job(dst, job_id)).effective_attempt
+                            if prior and prior.origin is ScreeningOrigin.NATIVE and prior.state in {
+                                    ScreeningState.BASIC_REJECTED, ScreeningState.AI_REJECTED}:
+                                screening_data["inapplicable_reason"] = "native_rejection_preserved"
+                        screening_json = json.dumps(screening_data)
                         screening_status = row.get("processing_status") or "IMPORTED"
                         already_recorded = dst.execute("SELECT 1 FROM assessment_import_ledger WHERE source_db=? AND source_row_id=? AND source_hash=? AND assessment_type='screening'", (source_key,row_id,digest)).fetchone()
                         if not already_recorded:
-                            dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status,source_db,source_row_id,source_hash,provider,model,prompt_hash,input_version_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            imported_screening_id = dst.execute("INSERT INTO screening_runs(job_id,run_at,result_json,status,source_db,source_row_id,source_hash,provider,model,prompt_hash,input_version_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                                         (job_id,row.get("last_processed") or row.get("last_seen") or now,screening_json,screening_status,source_key,row_id,digest,row.get("ai_provider"),row.get("ai_model"),row.get("ai_prompt_hash"),imported_version_id))
+                            imported_screening_id = imported_screening_id.lastrowid
                             dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"screening",now))
                     if Path(path).name.casefold() == "jobs.db" and any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
                         matching_json = json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None})
@@ -615,6 +740,14 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                                         (job_id,row.get("matched_at") or row.get("last_seen") or now,matching_json,matching_status,row.get("match_score"),row.get("match_level"),row.get("match_strengths"),row.get("match_gaps"),row.get("match_reason"),source_key,row_id,digest,row.get("matching_provider"),row.get("matching_model"),row.get("matching_prompt_hash")))
                             dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"matching",now))
                     dst.execute("INSERT INTO migration_ledger(source_db,source_row_id,job_id,source_hash,imported_at,status) VALUES(?,?,?,?,?,'imported') ON CONFLICT(source_db,source_row_id) DO UPDATE SET source_hash=excluded.source_hash,imported_at=excluded.imported_at,status=excluded.status", (source_key,row_id,job_id,digest,now))
+                    if existing and imported_screening_id is not None:
+                        state = screening._current_state(dst, screening._require_job(dst, job_id))
+                        if (state.effective_attempt and state.effective_attempt.attempt_id == imported_screening_id
+                                and read_screening_snapshot(dst, job_id).version_id == imported_version_id):
+                            columns = ("rejected", "rejection_point", "rejection_reason", "filter_reason",
+                                       "processing_status", "prompted", "ai_summary", "ai_job_type", "ai_decision")
+                            dst.execute("UPDATE jobs SET " + ",".join(f"{field}=?" for field in columns) + " WHERE id=?",
+                                        (*[row.get(field) for field in columns], job_id))
                     processed += 1
                     if progress: progress(processed, total_rows, f"Imported row {row_id}")
             # Missing source rows are recorded as removed, but their canonical jobs/history remain.

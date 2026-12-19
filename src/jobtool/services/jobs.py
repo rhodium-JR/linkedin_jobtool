@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 from typing import Mapping, Protocol
 
-from ..data import connect, validate_application_database
+from ..data import connect, imported_version_scopes, material_text, normalize_url, validate_application_database
 
 JobValues = Mapping[str, object]
 JobRecord = dict[str, object]
@@ -54,14 +54,21 @@ class ScreeningJobSnapshot:
 def read_screening_snapshot(db: sqlite3.Connection, job_id: int) -> ScreeningJobSnapshot | None:
     """Read and verify a screening snapshot using the caller's transaction."""
     row = db.execute("""SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,
+                               j.country,j.date_text,j.linkedin_id,j.url,
                                v.id AS version_id,v.snapshot_json
         FROM jobs j LEFT JOIN job_versions v ON v.id=(
             SELECT MAX(id) FROM job_versions WHERE job_id=j.id)
         WHERE j.id=?""", (job_id,)).fetchone()
-    return screening_snapshot_from_row(row) if row is not None else None
+    if row is None:
+        return None
+    snapshot = screening_snapshot_from_row(row)
+    if (snapshot.version_id is None and row["version_id"] is not None
+            and row["version_id"] in imported_version_scopes(db, (job_id,)).get(job_id, ())):
+        snapshot = screening_snapshot_from_row(row, verified_import=True)
+    return snapshot
 
 
-def screening_snapshot_from_row(row: sqlite3.Row) -> ScreeningJobSnapshot:
+def screening_snapshot_from_row(row: sqlite3.Row, *, verified_import: bool = False) -> ScreeningJobSnapshot:
     """Decode the shared job/version query shape without inventing provenance."""
     fields = ("title", "description", "location", "company")
     version_id = row["version_id"]
@@ -70,9 +77,23 @@ def screening_snapshot_from_row(row: sqlite3.Row) -> ScreeningJobSnapshot:
             snapshot = json.loads(row["snapshot_json"])
         except (TypeError, ValueError):
             snapshot = None
-        if not isinstance(snapshot, dict) or any(
-            field not in snapshot or snapshot[field] != row[field] for field in fields
-        ):
+        equivalent = (isinstance(snapshot, dict) and all(field in snapshot and
+                      (material_text(snapshot[field]) == material_text(row[field]) if verified_import
+                       else snapshot[field] == row[field]) for field in fields))
+        # A legacy source snapshot can disagree with the reconciled projection on
+        # context that is outside the four screening text inputs.
+        if equivalent and "id" in snapshot and "link" in snapshot:
+            try:
+                equivalent = all(field not in snapshot or material_text(snapshot[field]) == material_text(row[field])
+                                 for field in ("country", "date_text", "linkedin_id"))
+                if equivalent and snapshot["link"]:
+                    source_url = normalize_url(snapshot["link"])
+                    equivalent = source_url == normalize_url(row["url"])
+                    if equivalent and source_url.startswith("linkedin:") and row["linkedin_id"]:
+                        equivalent = source_url == f"linkedin:{row['linkedin_id']}"
+            except (TypeError, ValueError, AttributeError):
+                equivalent = False
+        if not equivalent:
             version_id = None
     return ScreeningJobSnapshot(int(row["id"]), version_id, row["archived_at"] is not None,
                                 *(row[field] for field in fields))

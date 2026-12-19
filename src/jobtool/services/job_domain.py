@@ -7,14 +7,14 @@ from enum import Enum
 import hashlib
 import json
 import re
-import unicodedata
 from pathlib import Path
 import sqlite3
 from typing import Protocol, Sequence, runtime_checkable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
-from ..data import connect, fingerprint, validate_application_database
+from ..data import (connect, fingerprint, invalidate_screening_projection,
+                    material_text as _normalise_text, validate_application_database)
 from .scraping import (
     ExtractedJob,
     JobIdentityDecision,
@@ -95,12 +95,6 @@ class JobDomainService(Protocol):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _normalise_text(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()) or None
 
 
 def _description_hash(value: str | None) -> str | None:
@@ -307,7 +301,7 @@ class SQLiteJobDomainService:
                 if not is_new:
                     # A material version change makes prior screening decisions
                     # historical only; clear the current projection atomically.
-                    self._invalidate_screening_projection(db, job_id)
+                    invalidate_screening_projection(db, job_id)
             repeated = db.execute(
                 "SELECT 1 FROM job_observations WHERE scrape_run_id=? AND job_id=? LIMIT 1",
                 (run_id, job_id),
@@ -321,15 +315,6 @@ class SQLiteJobDomainService:
             final_decision = (JobIdentityDecision(JobIdentityKind.NEW_JOB, job_id=job_id)
                               if is_new else decision)
             return JobObservationResult(final_decision, outcome, job_id, observation_id, version_id)
-
-    @staticmethod
-    def _invalidate_screening_projection(db: sqlite3.Connection, job_id: int) -> None:
-        db.execute(
-            """UPDATE jobs SET rejected=NULL,rejection_point=NULL,rejection_reason=NULL,
-               filter_reason=NULL,processing_status='UNPROCESSED',prompted='N',
-               ai_summary=NULL,ai_job_type=NULL,ai_decision=NULL WHERE id=?""",
-            (job_id,),
-        )
 
     def get_observations(self, *, job_id: int | None = None, run_id: str | None = None) -> list[dict[str, object]]:
         if job_id is not None and (isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1):

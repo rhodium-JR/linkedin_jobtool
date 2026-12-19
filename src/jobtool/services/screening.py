@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import sqlite3
 
-from ..data import connect, validate_application_database
+from ..data import connect, imported_version_scopes, validate_application_database
 from .ai_usage import AIRequestUsage, TokenUsage
 from .jobs import ScreeningJobSnapshot, read_screening_snapshot, screening_snapshot_from_row
 
@@ -283,6 +283,7 @@ class ScreeningCurrentState:
     latest_successful_attempt: ScreeningAttempt | None
     archived: bool = False
     latest_current_deterministic: ScreeningAttempt | None = None
+    equivalent_import_version_ids: tuple[int, ...] = ()
 
     @property
     def has_ai_decision(self) -> bool:
@@ -302,7 +303,8 @@ class ScreeningCurrentState:
         return (not self.archived and self.state is ScreeningState.AI_ACCEPTED
                 and self.current_version_id is not None
                 and self.effective_attempt is not None
-                and self.effective_attempt.input_version_id == self.current_version_id
+                and (self.effective_attempt.input_version_id == self.current_version_id
+                     or self.effective_attempt.input_version_id in self.equivalent_import_version_ids)
                 and _is_matching_eligible(self.effective_attempt))
 
 
@@ -537,7 +539,9 @@ class ScreeningService:
             version = self._current_version_id(db, job_id)
             history = tuple(self._attempt_from_row(row) for row in db.execute(
                 "SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)))
-            return self._state_from_history(job, version, history), history
+            scope = imported_version_scopes(db, (job_id,)).get(job_id, ())
+            verified = read_screening_snapshot(db, job_id).version_id is not None
+            return self._state_from_history(job, version, history, scope, verified), history
 
     def list_job_views(self) -> tuple[ScreeningJobView, ...]:
         """Read job data, current versions and histories in a single consistent read.
@@ -545,33 +549,47 @@ class ScreeningService:
         Histories are streamed in job order, decoded once per job and discarded
         after computing the same current-state contract used by individual reads.
         """
-        from itertools import groupby
-
         with connect(self.database_path) as db:
             db.execute("BEGIN")
-            rows = db.execute("""WITH versions AS (
-                SELECT job_id, MAX(id) AS version_id FROM job_versions GROUP BY job_id
+            return self.read_job_views(db)
+
+    def read_job_views(self, db: sqlite3.Connection, job_ids: tuple[int, ...] | None = None) -> tuple[ScreeningJobView, ...]:
+        """Use a caller-owned consistent read transaction."""
+        from itertools import groupby
+
+        scopes = imported_version_scopes(db, job_ids)
+        args = (json.dumps(job_ids),) if job_ids is not None else ()
+        selected = "WHERE job_id IN (SELECT value FROM json_each(?))" if job_ids is not None else ""
+        jobs_selected = "WHERE j.id IN (SELECT value FROM json_each(?))" if job_ids is not None else ""
+        rows = db.execute(f"""WITH versions AS (
+            SELECT job_id, MAX(id) AS version_id FROM job_versions {selected} GROUP BY job_id
             ) SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,j.last_seen,j.url,j.linkedin_id,
-                     v.id AS version_id,v.snapshot_json
-              FROM jobs j LEFT JOIN versions cur ON cur.job_id=j.id
-              LEFT JOIN job_versions v ON v.id=cur.version_id ORDER BY j.id""")
-            histories = iter(groupby(db.execute("SELECT * FROM screening_runs ORDER BY job_id,id"),
-                                     key=lambda row: row["job_id"]))
-            group = next(histories, None)
-            views = []
-            for row in rows:
-                history = ()
-                if group is not None and group[0] == row["id"]:
-                    history = tuple(self._attempt_from_row(item) for item in group[1])
-                    group = next(histories, None)
-                state = self._state_from_history(row, row["version_id"], history)
-                views.append(ScreeningJobView(screening_snapshot_from_row(row), state,
-                                              row["last_seen"], row["url"], row["linkedin_id"]))
-            return tuple(views)
+                 j.country,j.date_text,
+                 v.id AS version_id,v.snapshot_json
+          FROM jobs j LEFT JOIN versions cur ON cur.job_id=j.id
+          LEFT JOIN job_versions v ON v.id=cur.version_id {jobs_selected} ORDER BY j.id""", args + args)
+        histories = iter(groupby(db.execute(f"SELECT * FROM screening_runs {selected} ORDER BY job_id,id", args),
+                                 key=lambda row: row["job_id"]))
+        group = next(histories, None)
+        views = []
+        for row in rows:
+            history = ()
+            if group is not None and group[0] == row["id"]:
+                history = tuple(self._attempt_from_row(item) for item in group[1])
+                group = next(histories, None)
+            scope = scopes.get(row["id"], ())
+            snapshot = screening_snapshot_from_row(row, verified_import=bool(scope))
+            state = self._state_from_history(row, row["version_id"], history, scope, snapshot.version_id is not None)
+            views.append(ScreeningJobView(snapshot, state,
+                                          row["last_seen"], row["url"], row["linkedin_id"]))
+        return tuple(views)
 
     def list_matching_eligible_job_ids(self) -> tuple[int, ...]:
         """Return active jobs with an effective AI KEEP for their current version."""
         with connect(self.database_path) as db:
+            db.execute("BEGIN")
+            scopes = imported_version_scopes(db)
+            equivalent_ids = [vid for scope in scopes.values() for vid in scope[1:]]
             # Native decision-bearing success is identified by its stored status.
             # AI-preserving passes have a separate status. Imported rows
             # need the legacy decoder, and only those newer than the latest
@@ -584,7 +602,10 @@ class ScreeningService:
                 ), candidates AS (
                     SELECT s.id, s.job_id, s.source_db
                     FROM screening_runs s
-                    JOIN current_versions v ON v.job_id=s.job_id AND v.version_id=s.input_version_id
+                    JOIN current_versions v ON v.job_id=s.job_id AND (v.version_id=s.input_version_id
+                        OR EXISTS (SELECT 1 FROM job_versions equivalent
+                          WHERE equivalent.id=s.input_version_id AND equivalent.job_id=s.job_id
+                            AND equivalent.id IN (SELECT value FROM json_each(?))))
                     JOIN jobs j ON j.id=s.job_id
                     WHERE j.archived_at IS NULL
                       AND (s.source_db IS NOT NULL OR s.status IN ({placeholders}))
@@ -592,18 +613,28 @@ class ScreeningService:
                     SELECT job_id, MAX(id) AS attempt_id FROM candidates
                     WHERE source_db IS NULL GROUP BY job_id
                 )
-                SELECT s.* FROM candidates c
+                SELECT s.*,j.archived_at,j.title,j.description,j.location,j.company,j.country,j.date_text,
+                       j.linkedin_id,j.url,cur.version_id,v.snapshot_json
+                FROM candidates c
                 JOIN screening_runs s ON s.id=c.id
+                JOIN jobs j ON j.id=c.job_id
+                JOIN current_versions cur ON cur.job_id=c.job_id
+                JOIN job_versions v ON v.id=cur.version_id
                 LEFT JOIN latest_native n ON n.job_id=c.job_id
                 WHERE c.id=n.attempt_id OR (c.source_db IS NOT NULL
                       AND (n.attempt_id IS NULL OR c.id>n.attempt_id))
                 ORDER BY c.job_id, c.id DESC
-                """, statuses)
+                """, (json.dumps(equivalent_ids), *statuses))
             eligible = []
             decided_job_id = None
             for row in rows:
                 if row["job_id"] == decided_job_id:
                     continue
+                if row["source_db"] is not None:
+                    snapshot = screening_snapshot_from_row({**dict(row), "id": row["job_id"]},
+                                                           verified_import=row["job_id"] in scopes)
+                    if snapshot.version_id is None:
+                        continue
                 attempt = self._attempt_from_row(row)
                 if _is_successful_decision(attempt):
                     decided_job_id = attempt.job_id
@@ -746,19 +777,27 @@ class ScreeningService:
         version_id = self._current_version_id(db, job_id)
         rows = db.execute("SELECT * FROM screening_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
         history = tuple(self._attempt_from_row(row) for row in rows)
-        return self._state_from_history(job, version_id, history)
+        scope = imported_version_scopes(db, (job_id,)).get(job_id, ())
+        verified = (read_screening_snapshot(db, job_id).version_id is not None
+                    if any(attempt.origin is ScreeningOrigin.LEGACY_IMPORT for attempt in history) else True)
+        return self._state_from_history(job, version_id, history, scope, verified)
 
     @staticmethod
-    def _state_from_history(job, version_id, history: tuple[ScreeningAttempt, ...]) -> ScreeningCurrentState:
+    def _state_from_history(job, version_id, history: tuple[ScreeningAttempt, ...],
+                            equivalent_import_version_ids: tuple[int, ...] = (),
+                            imported_current_verified: bool = True) -> ScreeningCurrentState:
         job_id = int(job["id"])
         latest = history[-1] if history else None
         latest_successful = next((attempt for attempt in reversed(history)
                                   if attempt.state in _SUCCESSFUL_STATES), None)
         current_history = tuple(attempt for attempt in history
-                                if version_id is not None and attempt.input_version_id == version_id)
+                                if version_id is not None and (attempt.input_version_id == version_id
+                                    or attempt.input_version_id in equivalent_import_version_ids)
+                                and (attempt.origin is ScreeningOrigin.NATIVE or imported_current_verified))
         latest_current = current_history[-1] if current_history else None
         latest_deterministic = next((attempt for attempt in reversed(current_history)
-                                     if attempt.stage is ScreeningStage.DETERMINISTIC), None)
+                                     if attempt.stage is ScreeningStage.DETERMINISTIC
+                                     and attempt.input_version_id == version_id), None)
         effective = next((attempt for attempt in reversed(current_history)
                           if _is_successful_decision(attempt)), None)
         if effective is not None:
@@ -772,7 +811,7 @@ class ScreeningService:
             state = unsuccessful.state if unsuccessful is not None else ScreeningState.UNPROCESSED
         return ScreeningCurrentState(job_id, state, version_id, latest, effective,
                                      latest_current, latest_successful, job["archived_at"] is not None,
-                                     latest_deterministic)
+                                     latest_deterministic, equivalent_import_version_ids)
 
     def _attempt_from_row(self, row) -> ScreeningAttempt:
         source_db = row["source_db"]
@@ -798,6 +837,7 @@ class ScreeningService:
                 row["run_at"], imported, row["error"], row["provider"], row["model"],
                 row["prompt_hash"], row["input_version_id"], ScreeningOrigin.LEGACY_IMPORT,
                 source_db, row["source_row_id"],
+                inapplicable_reason=_json_optional_text(payload.get("inapplicable_reason")),
             )
 
         try:
