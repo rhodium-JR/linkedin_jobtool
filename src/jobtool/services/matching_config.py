@@ -1,7 +1,7 @@
 """Prepare matching inputs locally; provider execution belongs to the workflow."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import json
 from pathlib import Path
@@ -16,12 +16,11 @@ from .candidate_evidence import (
     EvidenceOptions, EvidenceStatus, SourceOrigin, LARGE_TEXT_CHARACTERS, MAX_TEXT_BYTES,
     canonical_json, configured_path, normalized_text, read_matching_text, text_fingerprint, validate_matching_text,
 )
-from .matching import MatchingConfigurationProvenance, MatchingInstructionProvenance, MatchingProvenance, MatchingResult
+from .matching import MatchingConfigurationProvenance, MatchingInstructionProvenance, MatchingProvenance
+from .ai_matching_response import MATCHING_RESPONSE_CONTRACT_VERSION, MATCHING_RESPONSE_FIELDS, response_format
 
 
 INSTRUCTION_CONTRACT_VERSION = 1
-MATCHING_RESPONSE_CONTRACT_VERSION = 1
-MATCHING_RESPONSE_FIELDS = tuple(item.name for item in fields(MatchingResult))
 DEFAULT_APPLICANT_COMMENTS = Path("prompts/Applicant_comments.txt")
 LARGE_REQUEST_CHARACTERS = 100_000
 _REQUIRED = {"candidate_profile", "title", "description"}
@@ -156,6 +155,7 @@ class MatchingConfigSnapshot:
     guidance_path: Path | None = field(default=None, repr=False)
     response_contract_version: int = MATCHING_RESPONSE_CONTRACT_VERSION
     instructions: str = field(init=False, repr=False)
+    response_format_json: str = field(init=False, repr=False)
     provenance: MatchingProvenance = field(init=False)
 
     def __post_init__(self):
@@ -179,13 +179,15 @@ class MatchingConfigSnapshot:
         object.__setattr__(self, "prompt", prompt)
         object.__setattr__(self, "applicant_guidance", guidance)
         object.__setattr__(self, "instructions", instructions)
+        format_json = canonical_json(response_format())
+        object.__setattr__(self, "response_format_json", format_json)
         instruction_hash = text_fingerprint(canonical_json({
             "version": INSTRUCTION_CONTRACT_VERSION, "template": prompt, "instructions": instructions,
         }))
         config_hash = text_fingerprint(canonical_json({
             "provider": self.provider, "model": self.model,
             "response_contract_version": self.response_contract_version,
-            "response_fields": MATCHING_RESPONSE_FIELDS,
+            "response_format": json.loads(format_json),
             "response_parameters": self.settings.response_parameters(),
             "base_url": self.connection.base_url or "https://api.openai.com/v1",
         }))
@@ -204,6 +206,11 @@ class MatchingConfigSnapshot:
     @property
     def instruction_character_count(self) -> int:
         return len(self.instructions)
+
+    @property
+    def response_format(self) -> dict:
+        """A fresh copy of the exact schema captured in this snapshot."""
+        return json.loads(self.response_format_json)
 
     def prepare_request(self, title: str, description: str) -> PreparedMatchingRequest:
         return PreparedMatchingRequest(self, title, description)

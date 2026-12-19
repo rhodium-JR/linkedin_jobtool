@@ -243,7 +243,7 @@ def test_imported_score_is_historical_and_deliberate(ready):
                    VALUES(?,?,?,?,?,?,?,?,?)""", (job, "COMPLETED", 92, "Strong", "old strengths", "old gaps", "old reason", "jobs.db", 7))
     current = state(service, job)
     assert current.effective_score is None and current.historical_score == 92
-    assert not current.pending and current.outdated
+    assert not current.pending and not current.outdated and current.imported_only
     imported = current.latest_imported_score
     assert isinstance(imported.result, ImportedMatchingResult) and imported.result.score_level_consistent is False
     assert imported.provenance is None and imported.input_version_id is None
@@ -264,7 +264,7 @@ def test_historical_assessment_with_missing_score_still_requires_deliberate_matc
     current = state(service, job)
     assert current.latest_imported_assessment is not None
     assert current.latest_imported_score is None and current.historical_score is None
-    assert current.outdated and not current.pending
+    assert not current.outdated and not current.pending and current.imported_only
 
 
 def test_matching_service_does_not_create_database(tmp_path):

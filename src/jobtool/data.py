@@ -732,7 +732,12 @@ def import_sources(paths: list[Path], target: Path, resolutions: dict | None = N
                             imported_screening_id = imported_screening_id.lastrowid
                             dst.execute("INSERT INTO assessment_import_ledger VALUES(?,?,?,?,?)", (source_key,row_id,digest,"screening",now))
                     if Path(path).name.casefold() == "jobs.db" and any(row.get(k) is not None for k in ("match_score","match_level","match_reason","match_status")):
-                        matching_json = json.dumps({k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None})
+                        # The observed source-row version is known, but the historical
+                        # assessment's original input version and provenance remain unknown.
+                        matching_json = json.dumps({
+                            **{k: row.get(k) for k in ("match_score","match_level","match_strengths","match_gaps","match_reason") if row.get(k) is not None},
+                            "source_observation_version_id": imported_version_id,
+                        })
                         matching_status = row.get("match_status") or "IMPORTED"
                         already_recorded = dst.execute("SELECT 1 FROM assessment_import_ledger WHERE source_db=? AND source_row_id=? AND source_hash=? AND assessment_type='matching'", (source_key,row_id,digest)).fetchone()
                         if not already_recorded:

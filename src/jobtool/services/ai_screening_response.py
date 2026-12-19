@@ -1,7 +1,7 @@
 """The strict AI screening response contract shared by request and validation."""
 from __future__ import annotations
 
-import json
+from .ai_response import AIResponseError, parse_object
 
 from .screening import (
     AIDecision, AIScreeningResult, BinReason, JobType, PhDRequirement, Seniority, WorkingLanguage,
@@ -9,10 +9,6 @@ from .screening import (
 
 
 RESPONSE_CONTRACT_VERSION = 1
-
-
-class AIResponseError(ValueError):
-    """An invalid structured response. Messages never include returned content."""
 
 
 def response_schema() -> dict:
@@ -34,28 +30,8 @@ def response_schema() -> dict:
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise AIResponseError("Duplicate response field")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(_value):
-    raise AIResponseError("Non-finite response number")
-
-
 def parse_screening_response(text: str) -> AIScreeningResult:
-    if not isinstance(text, str) or not text.strip():
-        raise AIResponseError("Missing structured response text")
-    try:
-        payload = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-    except (ValueError, RecursionError):
-        raise AIResponseError("Malformed structured JSON response") from None
-    if not isinstance(payload, dict) or set(payload) != set(response_schema()["required"]):
-        raise AIResponseError("Structured response has missing or unexpected fields")
+    payload = parse_object(text, response_schema()["required"])
     try:
         decision = AIDecision(payload["decision"])
         bin_reason = BinReason(payload["bin_reason"]) if payload["bin_reason"] is not None else None

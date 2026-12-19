@@ -1,7 +1,7 @@
 """Canonical matching contracts and append-only assessment persistence."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from ..data import connect
+from ..data import connect, material_text, _source_hash
 from .ai_usage import AIRequestUsage, TokenUsage
 from .jobs import ScreeningJobSnapshot, read_screening_snapshot
 from .screening import ScreeningCurrentState, ScreeningService, ScreeningState
@@ -62,9 +62,9 @@ def match_level_for_score(score: int) -> MatchLevel:
 class MatchingResult:
     match_score: int
     match_level: MatchLevel
-    strengths: str
-    skill_gaps: str
-    match_reason: str
+    strengths: str = field(repr=False)
+    skill_gaps: str = field(repr=False)
+    match_reason: str = field(repr=False)
 
     def __post_init__(self):
         if not isinstance(self.match_level, MatchLevel) or self.match_level is not match_level_for_score(self.match_score):
@@ -191,9 +191,9 @@ class ImportedMatchingResult:
     """Historical values may violate the native contract."""
     match_score: object
     match_level: object
-    strengths: object
-    skill_gaps: object
-    match_reason: object
+    strengths: object = field(repr=False)
+    skill_gaps: object = field(repr=False)
+    match_reason: object = field(repr=False)
     legacy_status: str | None
 
     @property
@@ -242,12 +242,13 @@ class MatchingAttempt:
     provider: str | None
     model: str | None
     prompt_hash: str | None
-    source_db: str | None = None
+    source_db: str | None = field(default=None, repr=False)
     source_row_id: int | None = None
     source_hash: str | None = None
     request_usage: tuple[AIRequestUsage, ...] | None = None
     superseded_reason: str | None = None
     guard: MatchingGuard | None = None
+    source_observation_version_id: int | None = None
 
     @property
     def superseded(self) -> bool:
@@ -355,6 +356,16 @@ class MatchingCurrentState:
     freshness: MatchingFreshness
     screening_attempt_id: int | None
     deterministic_attempt_id: int | None
+    screening_state: ScreeningState
+    deterministic_ready: bool
+    historical_import_ids: frozenset[int] = frozenset()
+
+    @property
+    def imported_only(self) -> bool:
+        imported = self.latest_imported_assessment
+        return (self.current_version_successful is None and imported is not None
+                and imported.attempt_id not in self.historical_import_ids
+                and (self.latest_native_successful is None or self.latest_native_successful.attempt_id < imported.attempt_id))
 
     @property
     def effective_score(self) -> int | None:
@@ -366,19 +377,18 @@ class MatchingCurrentState:
 
     @property
     def pending(self) -> bool:
-        return (self.readiness.ready and self.current_version_successful is None
-                and (self.latest_imported_assessment is None or self.latest_native_successful is not None))
+        return self.readiness.ready and self.current_version_successful is None and not self.imported_only
 
     @property
     def outdated(self) -> bool:
-        return self.readiness.ready and (self.freshness.outdated or (
-            self.latest_native_successful is None and self.latest_imported_assessment is not None))
+        return self.readiness.ready and self.effective_assessment is not None and self.freshness.outdated
 
     def applicability(self, attempt: MatchingAttempt) -> MatchingApplicability:
         if attempt.job_id != self.job_id:
             raise ValueError("Assessment belongs to another job")
         if attempt.origin is MatchingOrigin.LEGACY_IMPORT:
-            return MatchingApplicability.IMPORTED_UNVERIFIED
+            return (MatchingApplicability.HISTORICAL if attempt.attempt_id in self.historical_import_ids
+                    else MatchingApplicability.IMPORTED_UNVERIFIED)
         if attempt.superseded:
             return MatchingApplicability.SUPERSEDED
         if not attempt.successful:
@@ -404,6 +414,14 @@ def _decode_provenance(data: dict | None) -> MatchingProvenance | None:
     return MatchingProvenance(
         CandidateEvidenceProvenance(evidence["fingerprint"], tuple(EvidenceSource(**item) for item in evidence["sources"])),
         MatchingInstructionProvenance(**data["instructions"]), MatchingConfigurationProvenance(**data["configuration"]))
+
+
+@dataclass(frozen=True)
+class MatchingExecutionCandidate:
+    """State, vacancy data and guard captured in the same read transaction."""
+    state: MatchingCurrentState
+    snapshot: ScreeningJobSnapshot = field(repr=False)
+    guard: MatchingGuard | None
 
 
 class MatchingService:
@@ -469,7 +487,8 @@ class MatchingService:
         return self.get_current_state(job_id, rule_fingerprint=rule_fingerprint, provenance=provenance).readiness
 
     def list_states(self, job_ids: tuple[int, ...] | None = None, *, rule_fingerprint: str | None = None,
-                    provenance: MatchingProvenance | None = None) -> tuple[MatchingCurrentState, ...]:
+                    provenance: MatchingProvenance | None = None,
+                    allow_missing: bool = False) -> tuple[MatchingCurrentState, ...]:
         self._validate_inputs(rule_fingerprint, provenance)
         if job_ids is not None:
             for job_id in job_ids:
@@ -480,11 +499,12 @@ class MatchingService:
             views = self.screening.read_job_views(db, job_ids)
             if selected is not None:
                 missing = selected - {view.job_id for view in views}
-                if missing:
+                if missing and not allow_missing:
                     raise KeyError(f"Canonical job not found: {min(missing)}")
             candidates = self._candidate_attempts(db, job_ids)
+            historical = self._historical_imports(db, candidates, {view.job_id: view.snapshot.version_id for view in views})
             return tuple(self._state(view.snapshot, view.state, candidates.get(view.job_id, ()),
-                                     rule_fingerprint, provenance) for view in views
+                                     rule_fingerprint, provenance, historical.get(view.job_id, frozenset())) for view in views
                          if selected is None or view.job_id in selected)
 
     def list_eligible_job_ids(self) -> tuple[int, ...]:
@@ -497,11 +517,94 @@ class MatchingService:
                      if state.readiness.ready)
 
     def _get_state(self, db, job_id, rule_fingerprint, provenance):
+        state, _ = self._read_state_and_snapshot(db, job_id, rule_fingerprint, provenance)
+        return state
+
+    def _read_state_and_snapshot(self, db, job_id, rule_fingerprint, provenance):
         job = self.screening._require_job(db, job_id)
         snapshot = read_screening_snapshot(db, job_id)
         screening = self.screening._current_state(db, job)
-        attempts = self._candidate_attempts(db, (job_id,)).get(job_id, ())
-        return self._state(snapshot, screening, attempts, rule_fingerprint, provenance)
+        candidates = self._candidate_attempts(db, (job_id,))
+        historical = self._historical_imports(db, candidates, {job_id: snapshot.version_id})
+        state = self._state(snapshot, screening, candidates.get(job_id, ()), rule_fingerprint, provenance,
+                            historical.get(job_id, frozenset()))
+        return state, snapshot
+
+    @staticmethod
+    def _historical_imports(db, candidates, current_versions):
+        """Prove historical source content without fabricating assessment provenance.
+
+        For source rows captured before observation associations were recorded, use
+        the immutable raw snapshot hash and the matching import ledger. Unknown
+        associations stay protected unless a later material scrape is proven.
+        """
+        imports = [attempt for attempts in candidates.values() for attempt in attempts
+                   if attempt.origin is MatchingOrigin.LEGACY_IMPORT and current_versions.get(attempt.job_id) is not None]
+        if not imports:
+            return {}
+        ledger = {row["id"]: bool(row["later_change"]) for row in db.execute("""SELECT m.id,
+            EXISTS(SELECT 1 FROM job_observations o WHERE o.job_id=m.job_id
+              AND julianday(o.observed_at)>julianday(a.imported_at)
+              AND CASE WHEN json_valid(o.metadata_json) THEN json_extract(o.metadata_json,'$.material_changed') END=1
+            ) AS later_change
+            FROM matching_runs m JOIN assessment_import_ledger a
+              ON a.source_db=m.source_db AND a.source_row_id=m.source_row_id AND a.source_hash=m.source_hash
+              AND a.assessment_type='matching'
+            JOIN migration_ledger l ON l.source_db=a.source_db AND l.source_row_id=a.source_row_id AND l.job_id=m.job_id
+            WHERE m.id IN (SELECT value FROM json_each(?))""", (json.dumps([a.attempt_id for a in imports]),))}
+        historical = {}
+        for attempt in imports:
+            if ledger.get(attempt.attempt_id, False):
+                historical.setdefault(attempt.job_id, set()).add(attempt.attempt_id)
+        imports = [attempt for attempt in imports if not ledger.get(attempt.attempt_id, False)
+                   and (attempt.input_version_id is not None or attempt.attempt_id in ledger)]
+        if not imports:
+            return {key: frozenset(ids) for key, ids in historical.items()}
+        versions = {}
+        native_changes = set()
+        for row in db.execute("""SELECT v.job_id,v.id,v.snapshot_json,
+            EXISTS(SELECT 1 FROM job_observations o WHERE o.job_id=v.job_id AND o.observed_at=v.observed_at
+              AND CASE WHEN json_valid(o.metadata_json) THEN json_extract(o.metadata_json,'$.material_changed') END=1
+            ) AS material_change
+            FROM job_versions v WHERE v.job_id IN (SELECT value FROM json_each(?)) ORDER BY v.job_id,v.id""",
+                              (json.dumps(sorted({a.job_id for a in imports})),)):
+            try:
+                snapshot = json.loads(row["snapshot_json"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(snapshot, dict):
+                versions.setdefault(row["job_id"], {})[row["id"]] = snapshot
+                if row["material_change"] and "search" in snapshot and "url" in snapshot:
+                    native_changes.add(row["id"])
+        for attempt in imports:
+            job_versions = versions.get(attempt.job_id, {})
+            current_id = current_versions[attempt.job_id]
+            source_id = attempt.input_version_id
+            if source_id is None and attempt.attempt_id in ledger:
+                source_id = attempt.source_observation_version_id
+                if source_id not in job_versions:
+                    source_id = next((vid for vid, raw in job_versions.items()
+                                      if raw.get("id") == attempt.source_row_id and _source_hash(raw) == attempt.source_hash), None)
+            source_snapshot = job_versions.get(source_id)
+            changed = ledger.get(attempt.attempt_id, False)
+            if source_snapshot is not None and source_id < current_id:
+                for vid, snapshot in job_versions.items():
+                    if not source_id < vid <= current_id:
+                        continue
+                    if vid in native_changes:
+                        changed = True
+                        break
+                    try:
+                        changed |= any(material_text(snapshot[key]) != material_text(source_snapshot[key])
+                                       for key in ("title", "company", "location", "country", "date_text", "description")
+                                       if key in snapshot and key in source_snapshot)
+                    except ValueError:
+                        continue
+                    if changed:
+                        break
+            if changed:
+                historical.setdefault(attempt.job_id, set()).add(attempt.attempt_id)
+        return {key: frozenset(ids) for key, ids in historical.items()}
 
     def _candidate_attempts(self, db: sqlite3.Connection, job_ids=None) -> dict[int, tuple[MatchingAttempt, ...]]:
         """Select only the IDs needed for state; decode each selected payload once."""
@@ -538,7 +641,7 @@ class MatchingService:
         return {job_id: tuple(attempts) for job_id, attempts in result.items()}
 
     @classmethod
-    def _state(cls, snapshot, screening, attempts, rule_fingerprint, provenance):
+    def _state(cls, snapshot, screening, attempts, rule_fingerprint, provenance, historical_import_ids=frozenset()):
         newest = tuple(reversed(attempts))
         latest = next(iter(newest), None)
         successful = next((attempt for attempt in newest if attempt.successful), None)
@@ -562,17 +665,28 @@ class MatchingService:
                                     current, effective, unsuccessful, imported, imported_assessment, historical,
                                     compare_provenance(current.provenance if current else None, provenance),
                                     screening.effective_attempt.attempt_id if screening.effective_attempt else None,
-                                    screening.latest_current_deterministic.attempt_id if screening.latest_current_deterministic else None)
+                                    screening.latest_current_deterministic.attempt_id if screening.latest_current_deterministic else None,
+                                    screening.state,
+                                    snapshot.version_id is not None and rule_fingerprint is not None
+                                    and screening.deterministic_current(rule_fingerprint)
+                                    and screening.latest_current_deterministic.state is ScreeningState.BASIC_PASSED,
+                                    historical_import_ids)
 
-    def capture_guard(self, job_id: int, *, rule_fingerprint: str, provenance: MatchingProvenance) -> MatchingGuard:
+    def inspect_execution(self, job_id: int, *, rule_fingerprint: str,
+                          provenance: MatchingProvenance) -> MatchingExecutionCandidate:
         _id(job_id, "job_id")
         self._validate_inputs(rule_fingerprint, provenance)
         with connect(self.database_path, require_existing=True) as db:
             db.execute("BEGIN")
-            state = self._get_state(db, job_id, rule_fingerprint, provenance)
-            if not state.readiness.ready:
-                raise ValueError(f"Matching is not ready: {state.readiness.reason.value}")
-            return self._guard_from_state(state, rule_fingerprint, provenance)
+            state, snapshot = self._read_state_and_snapshot(db, job_id, rule_fingerprint, provenance)
+            guard = self._guard_from_state(state, rule_fingerprint, provenance) if state.readiness.ready else None
+            return MatchingExecutionCandidate(state, snapshot, guard)
+
+    def capture_guard(self, job_id: int, *, rule_fingerprint: str, provenance: MatchingProvenance) -> MatchingGuard:
+        candidate = self.inspect_execution(job_id, rule_fingerprint=rule_fingerprint, provenance=provenance)
+        if candidate.guard is None:
+            raise ValueError(f"Matching is not ready: {candidate.state.readiness.reason.value}")
+        return candidate.guard
 
     @staticmethod
     def _guard_from_state(state, rule_fingerprint, provenance):
@@ -663,9 +777,15 @@ class MatchingService:
                                                           "legacy_gaps", "legacy_reason"))):
             result = ImportedMatchingResult(row["legacy_score"], row["legacy_level"], row["legacy_strengths"],
                                             row["legacy_gaps"], row["legacy_reason"], row["status"])
+            try:
+                observation_id = json.loads(row["result_json"]).get("source_observation_version_id")
+                if type(observation_id) is not int or observation_id < 1:
+                    observation_id = None
+            except (TypeError, ValueError, AttributeError):
+                observation_id = None
             return MatchingAttempt(**base, status=MatchingStatus.IMPORTED, result=result, origin=MatchingOrigin.LEGACY_IMPORT,
                                    provenance=None, source_db=row["source_db"], source_row_id=row["source_row_id"],
-                                   source_hash=row["source_hash"])
+                                   source_hash=row["source_hash"], source_observation_version_id=observation_id)
         try:
             status = MatchingStatus(row["status"])
             payload = json.loads(row["result_json"])

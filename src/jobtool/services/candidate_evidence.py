@@ -189,6 +189,10 @@ class EvidenceDocument:
 
     def __post_init__(self):
         validate_matching_text(self.text, "candidate evidence")
+        if (text_fingerprint(self.text.strip()) in {definition.bundled_digest for definition in (_PROFILE, _CV, _SKILLS)}
+                or any(marker.search(self.text) for marker in _TEMPLATE_MARKERS)):
+            raise CandidateEvidenceError("candidate evidence", EvidenceStatus.TEMPLATE,
+                                         "Recognised example or marked template")
         digest = text_fingerprint(self.text)
         EvidenceSource(self.source_id, self.role, True, digest)
         object.__setattr__(self, "content_fingerprint", digest)
@@ -210,6 +214,7 @@ class CandidateEvidenceSnapshot:
         if not any(doc.source_id == "candidate_profile" and doc.role == "candidate_profile" for doc in self.documents):
             raise ValueError("Candidate profile evidence is required")
         if (not isinstance(self.reports, tuple) or any(not isinstance(report, EvidenceSourceReport) or report.blocking
+                                                       or report.origin is SourceOrigin.EXAMPLE
                                                        for report in self.reports)):
             raise ValueError("Evidence reports must describe usable or disabled sources")
         included = {doc.source_id: doc.role for doc in self.documents}

@@ -6,7 +6,7 @@ import re
 import pytest
 
 from jobtool.services.candidate_evidence import (
-    CandidateEvidenceError, CandidateEvidenceService, EvidenceOptions, EvidenceStatus, SourceOrigin,
+    CandidateEvidenceError, CandidateEvidenceService, EvidenceDocument, EvidenceOptions, EvidenceStatus, SourceOrigin,
     EVIDENCE_FINGERPRINT_VERSION, LARGE_TEXT_CHARACTERS, MAX_TEXT_BYTES, canonical_json, text_fingerprint,
 )
 
@@ -123,6 +123,17 @@ def test_example_name_alone_does_not_reject_actual_configured_text(tmp_path):
     profile = "Synthetic candidate John Smith. Documented laboratory measurement and analysis."
     write(tmp_path, "prompts/Candidate_Profile.txt", profile)
     assert CandidateEvidenceService(tmp_path).load().documents[0].text == profile
+
+
+def test_direct_evidence_contract_rejects_recognised_example_and_template(evidence_root):
+    example = (ROOT / "examples/prompts/Candidate_Profile.txt").read_text(encoding="utf-8")
+    for text in (example, "Candidate profile template\nSynthetic content"):
+        with pytest.raises(CandidateEvidenceError):
+            EvidenceDocument("candidate_profile", "candidate_profile", text)
+    actual = CandidateEvidenceService(evidence_root).load()
+    report = replace(actual.reports[0], origin=SourceOrigin.EXAMPLE)
+    with pytest.raises(ValueError):
+        replace(actual, reports=(report, *actual.reports[1:]))
 
 
 @pytest.mark.parametrize("source,destination,options,index", [

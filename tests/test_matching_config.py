@@ -174,7 +174,7 @@ def test_separate_provenance_dimensions_and_operational_settings(configured):
     assert model.provenance.configuration != instructions.provenance.configuration
     for settings in (AIRequestSettings(reasoning_effort="low"), AIRequestSettings(max_output_tokens=500)):
         assert service.prepare(settings=settings).provenance.configuration != model.provenance.configuration
-    assert replace(model, response_contract_version=2).provenance.configuration != model.provenance.configuration
+    assert replace(model, response_contract_version=MATCHING_RESPONSE_CONTRACT_VERSION + 1).provenance.configuration != model.provenance.configuration
     assert replace(model, connection=OpenAIConnectionSettings(base_url="https://synthetic.invalid/v1")).provenance.configuration != model.provenance.configuration
     assert replace(model, connection=OpenAIConnectionSettings(organization="synthetic-org", project="synthetic-project")).provenance.configuration == model.provenance.configuration
     assert original.prepare_request("One", "First vacancy").provenance == original.prepare_request("Two", "Different vacancy").provenance

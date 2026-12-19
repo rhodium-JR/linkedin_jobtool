@@ -13,6 +13,7 @@ from .ai_screening_config import AIScreeningConfig
 from .ai_screening_provider import AIProvider, AIProviderError, AIProviderResponse, AIScreeningRequest
 from .ai_screening_response import AIResponseError, parse_screening_response
 from .ai_usage import AIRequestUsage, AIUsageTotals, TokenUsage
+from .ai_workflow_common import AIWorkflowIssue, AIWorkflowStatus, retry_delay, wait_for_retry
 from .contracts import TaskContext
 from .filter_config import FilterRuleSet
 from .filter_rules import normalise_filter_text
@@ -64,20 +65,6 @@ class AIPreflight:
     unavailable: int
     planned_assessments: int
     within_limit: int
-
-
-class AIWorkflowStatus(str, Enum):
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    LIMIT_REACHED = "limit_reached"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class AIWorkflowIssue:
-    job_id: int | None
-    category: str
-    message: str
 
 
 @dataclass(frozen=True)
@@ -339,13 +326,9 @@ class AIScreeningWorkflow:
                     request_records.append(record)
                     usage = usage.add(record)
                 # Do not publish a callback between a paid result and its persistence.
-                if error is None or fatal or not error.retryable or attempt_index + 1 >= config.settings.max_attempts:
+                delay = retry_delay(config.settings, error, attempt_index) if error is not None and not fatal else None
+                if delay is None:
                     break
-                delay = min(config.settings.initial_backoff_seconds * (2 ** attempt_index), config.settings.max_backoff_seconds)
-                if error.retry_after is not None:
-                    if error.retry_after > config.settings.max_backoff_seconds:
-                        break  # Respect longer provider guidance by declining this retry.
-                    delay = max(delay, error.retry_after)
                 try:
                     emit("ai_retry_wait", job_id)
                     if progress_failed:
@@ -405,11 +388,4 @@ class AIScreeningWorkflow:
                                   started, datetime.now(timezone.utc), len(ids), counts, usage, status, tuple(issues))
 
     def _wait(self, seconds: float, context: TaskContext) -> bool:
-        remaining = seconds
-        while remaining > 0:
-            if context.cancellation_requested:
-                return False
-            interval = min(0.1, remaining)
-            self._sleep(interval)
-            remaining -= interval
-        return not context.cancellation_requested
+        return wait_for_retry(seconds, context, self._sleep)
