@@ -121,6 +121,7 @@ def summary_text(summary):
 class MatchingPanel(QWidget):
     open_job = Signal(int)
     open_filtering = Signal()
+    prepare_application = Signal(int)
 
     def __init__(self, window):
         super().__init__(window)
@@ -204,10 +205,12 @@ class MatchingPanel(QWidget):
         review_actions = QHBoxLayout()
         review_actions.addWidget(self.count_label, 1)
         self.job_button = QPushButton("Job Database")
+        self.application_button = QPushButton("Prepare")
+        self.application_button.setToolTip("Prepare or open an application; never automatically submits")
         self.history_button = QPushButton("Load history")
         self.filtering_button = QPushButton("Filtering")
         self.filtering_button.setToolTip("Open Filtering to complete prerequisites for selected vacancies")
-        for button in (self.job_button, self.history_button, self.filtering_button):
+        for button in (self.job_button, self.history_button, self.filtering_button, self.application_button):
             review_actions.addWidget(button)
         layout.addLayout(review_actions)
         split = QSplitter(Qt.Orientation.Vertical)
@@ -279,6 +282,7 @@ class MatchingPanel(QWidget):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self._open_current())
         self.job_button.clicked.connect(self._open_current)
+        self.application_button.clicked.connect(lambda: self.prepare_application.emit(self.detail_job_id) if self.detail_job_id is not None else None)
         self.filtering_button.clicked.connect(self.open_filtering.emit)
         self.history_button.clicked.connect(self.load_history)
         self.history_table.itemSelectionChanged.connect(self._history_selected)
@@ -375,6 +379,7 @@ class MatchingPanel(QWidget):
         self.cancel_button.setEnabled(self.phase in {MatchingPhase.PREFLIGHT, MatchingPhase.RUNNING} and self.window.background_cancellable)
         self.history_button.setEnabled(idle and self.detail_job_id is not None)
         self.job_button.setEnabled(idle and self.detail_job_id is not None)
+        self.application_button.setEnabled(idle and len(self.selected_ids()) == 1)
         self.filtering_button.setEnabled(idle)
 
     def selected_ids(self):

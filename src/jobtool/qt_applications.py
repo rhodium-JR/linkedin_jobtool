@@ -1,0 +1,422 @@
+"""Canonical Applications workspace using one globally coordinated task gate."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QSpinBox,
+    QSplitter, QTabWidget, QVBoxLayout, QWidget)
+
+from .qt_application_views import (button, combo, label, table, fill, selected, date_cell, human,
+    match_label, doc_label, confirm, form_dialog, text_dialog, plain, meta, STAGES)
+from .qt_application_preparation import PreparationPane, review_text
+from .qt_application_documents import DocumentsPane
+from .qt_application_tracking import TrackingPane
+from .qt_application_runs import RunsPane, run_result_text
+from .qt_screening import usage_text
+from .services.application_workspace import ApplicationWorkspace
+from .services.applications import RecruitmentStatus, ApplicationError
+from .services.application_materials import ApplicationPreparationError
+from .services.application_working_copies import FinalisationReview
+from .services.tasks import TaskState, TaskOutcome
+
+
+class ApplicationsPanel(QWidget):
+    def __init__(self,window):
+        super().__init__(window)
+        self.window=window; self.phase="idle"; self.enabled=False
+        self.service=None; self.service_db=None; self.dirty=True; self.rows=()
+        self.current_id=None; self.detail=None; self.review=None; self.revision=0
+        self._guidance={}; self._pending_document=None; self._pending_run=None
+        self._stage_progress={}; self.generation_result=None
+        layout=QVBoxLayout(self); layout.setContentsMargins(4,4,4,4); layout.setSpacing(3)
+        self.metrics=label("Applications — not loaded"); self.metrics.setObjectName("section")
+        layout.addWidget(self.metrics)
+        row=QHBoxLayout()
+        self.new=button("New manual",self.create_manual,row)
+        self.from_job=button("From vacancy…",self.choose_vacancy,row)
+        self.refresh_button=button("Refresh",self.refresh,row)
+        self.search=QLineEdit(); self.search.setPlaceholderText("Search company, position or location"); row.addWidget(self.search,1)
+        self.filters_button=QPushButton("Filters"); self.filters_button.setCheckable(True); row.addWidget(self.filters_button)
+        self.review_button=QPushButton("Review pane"); self.review_button.setCheckable(True); self.review_button.setChecked(True); row.addWidget(self.review_button)
+        layout.addLayout(row)
+        self.filters=QWidget(); row=QHBoxLayout(self.filters); row.setContentsMargins(0,0,0,0)
+        self.status_filter=combo(("All statuses",*(s.value for s in RecruitmentStatus)))
+        self.archive_filter=combo(("Active","Archived","All applications"))
+        self.submission_filter=combo(("Any submission","Submitted","Not submitted"))
+        self.score=QSpinBox(); self.score.setRange(-1,100); self.score.setSpecialValueText("Any score"); self.score.setValue(-1)
+        self.generation_filter=combo(("Any generation","No run","Succeeded","Partial","Failed","Cancelled","Interrupted","Running","Planned"))
+        self.doc_filter=combo(("Any documents","Registered documents","Approved documents","No documents"))
+        for w in (self.status_filter,self.archive_filter,self.submission_filter,self.score,self.generation_filter,self.doc_filter):row.addWidget(w)
+        button("Reset",self.reset_filters,row)
+        layout.addWidget(self.filters); self.filters.hide(); self.filters_button.toggled.connect(self.filters.setVisible)
+        self.split=QSplitter(Qt.Orientation.Vertical)
+        self.table=table(("Company","Position","Location","Match","Status","Documents","Generation","Submitted","Updated"))
+        for i,width in enumerate((118,156,78,100,100,105,95,95,108)):self.table.setColumnWidth(i,width)
+        self.split.addWidget(self.table)
+        self.tabs=QTabWidget(); self.tabs.setDocumentMode(True)
+        overview=QWidget(); over=QVBoxLayout(overview); over.setContentsMargins(2,2,2,2)
+        row=QHBoxLayout()
+        self.overview_action=combo(("Begin preparation","Open vacancy URL","Job Database","Matching","Open application folder","Select matching advisory","Inspect historical folder"))
+        row.addWidget(self.overview_action,1); button("Go",self.overview_dispatch,row)
+        over.addLayout(row)
+        self.overview=plain("No application selected. Create a manual application or prepare one from a vacancy.")
+        over.addWidget(self.overview,1)
+        self.tabs.addTab(overview,"Overview")
+        self.preparation=PreparationPane(self); self.tabs.addTab(self.preparation,"Preparation")
+        self.documents=DocumentsPane(self); self.tabs.addTab(self.documents,"Documents")
+        self.tracking=TrackingPane(self); self.tabs.addTab(self.tracking,"Tracking")
+        self.runs=RunsPane(self); self.tabs.addTab(self.runs,"Run history")
+        self.split.addWidget(self.tabs); self.split.setStretchFactor(0,2); self.split.setStretchFactor(1,3)
+        self.split.setSizes([170,270]); layout.addWidget(self.split,1)
+        self.message_label=label("Database backups exclude private application folders.")
+        self.message_label.setToolTip("Back up the canonical SQLite database and the entire configured private Applications storage root.")
+        layout.addWidget(self.message_label)
+        self.review_button.toggled.connect(self.tabs.setVisible)
+        self.search.textChanged.connect(self.render)
+        for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter):
+            w.currentIndexChanged.connect(self.render)
+        self.score.valueChanged.connect(self.render)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
+        self.preparation.changed.connect(self.options_changed)
+
+    def title_text(self):
+        return f"{self.detail.record.vacancy.company or 'Unknown'} / {self.detail.record.vacancy.title or 'Unknown'}" if self.detail else "Selected application"
+
+    def message(self,text):
+        self.message_label.setText(str(text))
+        self.window.task_status.setText(str(text))
+
+    def set_actions_enabled(self,enabled):
+        self.enabled=enabled and self.phase=="idle"
+        for w in (self.new,self.from_job,self.refresh_button,self.search,self.filters,self.table):
+            w.setEnabled(self.enabled)
+        self.tabs.setEnabled(self.enabled and self.detail is not None and self.detail.record.id==self.current_id)
+        self.preparation.preflight.setEnabled(self.enabled and self.detail is not None and not self.detail.record.archived_at)
+        self.preparation.execute.setEnabled(self.enabled and self.review is not None and self.review.plan is not None)
+        self.documents.actions()
+        if self.detail:
+            self.tracking.submit.setEnabled(self.enabled and not self.detail.record.submitted)
+            self.tracking.save.setEnabled(self.enabled and self.detail.record.id in self.tracking.drafts)
+
+    def invalidate(self,*,database_replaced=False):
+        self.dirty=True; self.invalidate_review("Review again after data refresh.")
+        if database_replaced:
+            self.service=None; self.service_db=None; self.rows=(); self.current_id=None; self.detail=None
+            self._guidance.clear(); self.tracking.drafts.clear(); self.clear_detail()
+            fill(self.table,[])
+
+    def perform(self,label_text,work,done,*,cancellable=False,guard=True,detail_callback=None):
+        """Freeze database, selected ID and service identity; all domain work is on QThread."""
+        if self.window.busy or not self.window._db_available:return False
+        db=self.window.db_path; root=self.window.project_root; current=self.current_id
+        service=self.service if self.service_db==db else None
+        factory=self.window.application_workspace_factory
+        self.phase="working"
+        def operation(context,progress=None):
+            s=service or factory(db,root)
+            value=work(s,context,progress) if detail_callback is not None else work(s,context)
+            if isinstance(value,TaskOutcome):
+                return TaskOutcome(value.state,(s,value.value),value.error_type,value.error_message)
+            return s,value
+        def completed(result):
+            self.phase="idle"
+            if self.window.db_path!=db:
+                self.window.update_actions();return
+            value=None
+            if result.value is not None:
+                self.service,value=result.value
+                self.service_db=db
+            self.window.update_actions()
+            if self.window.closing_after_task:
+                if value is not None and hasattr(value,"state"): self.message(human(value.state))
+                return
+            if guard and current!=self.current_id:
+                self.dirty=True; self.message("Result retained for the original application; refresh selected record.");return
+            if result.state is TaskState.SUCCEEDED or result.value is not None:
+                done(value)
+            else:
+                safe=result.error_message if result.error_type in {"ApplicationError","ApplicationPreparationError","StorageError","ApplicationNotFound"} else None
+                self.message(f"{label_text}: {safe or human(result.error_type or result.state)}")
+        try:
+            self.window.run_background(label_text,operation,None,cancellable=cancellable,result_callback=completed,
+                                       detail_callback=detail_callback,applications=True,silent=False)
+        except RuntimeError:
+            self.phase="idle"; self.window.update_actions(); return False
+        return True
+
+    def refresh(self,*_,identity=None):
+        if self.window.busy:return
+        self.dirty=False
+        target=identity if identity is not None else self.current_id
+        self.invalidate_review("Application data refreshed; review again before execution.")
+        def loaded(rows):
+            self.rows=rows
+            self.render(identity=target,load=False)
+            self.selection_changed(force=True)
+        if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False):
+            self.dirty=True
+
+    def reset_filters(self):
+        self.search.clear();self.status_filter.setCurrentIndex(0);self.archive_filter.setCurrentIndex(0)
+        self.submission_filter.setCurrentIndex(0);self.score.setValue(-1);self.generation_filter.setCurrentIndex(0);self.doc_filter.setCurrentIndex(0)
+
+    def render(self,*_,identity=None,load=True):
+        active=[s for s in self.rows if s.application.archived_at is None]
+        count=lambda status:sum(s.application.status is status for s in active)
+        self.metrics.setText(f"Preparing {count(RecruitmentStatus.PREPARING)}  ·  Ready {count(RecruitmentStatus.READY)}  ·  Submitted {sum(s.application.submitted for s in active)}  ·  "
+            f"Interviews / assessments {count(RecruitmentStatus.INTERVIEW)+count(RecruitmentStatus.ASSESSMENT)}  ·  Offers {count(RecruitmentStatus.OFFER)} | Unsettled latest runs {sum(s.latest_run_status in {'planned','running','interrupted'} for s in active)}")
+        filtered=[]; query=self.search.text().strip().casefold()
+        for row in self.rows:
+            a=row.application; v=a.vacancy; match,score=match_label(a)
+            if self.archive_filter.currentIndex()==0 and a.archived_at or self.archive_filter.currentIndex()==1 and not a.archived_at:continue
+            if self.status_filter.currentIndex() and a.raw_status!=self.status_filter.currentText():continue
+            if self.submission_filter.currentIndex()==1 and not a.submitted or self.submission_filter.currentIndex()==2 and a.submitted:continue
+            if self.score.value()>=0 and (score is None or score<self.score.value()):continue
+            if self.generation_filter.currentIndex() and (row.latest_run_status or "no run")!=self.generation_filter.currentText().casefold():continue
+            if self.doc_filter.currentIndex()==1 and not row.published_documents or self.doc_filter.currentIndex()==2 and not row.approved_documents or self.doc_filter.currentIndex()==3 and row.document_count:continue
+            if query not in " ".join(str(x or "") for x in (v.company,v.title,v.location,v.country)).casefold():continue
+            filtered.append((a.id,(v.company or "Unknown",v.title or "Unknown",v.location or "—",(str(score) if score is not None else "—",score if score is not None else -1),
+                (("Archived · " if a.archived_at else "")+a.raw_status,list(RecruitmentStatus).index(a.status) if a.status else -1),
+                f"{row.published_documents} reg / {row.approved_documents} approved",
+                human(row.latest_run_status) if row.latest_run_status else "No run",
+                date_cell(a.applied_at) if a.submitted else ("Not recorded",(0,0.0)),date_cell(row.latest_activity))))
+        fill(self.table,filtered,identity=identity if identity is not None else self.current_id)
+        if load:self.selection_changed()
+
+    def selection_changed(self,*_,force=False):
+        identity=selected(self.table)
+        if identity==self.current_id and not force:return
+        if self.window.busy:
+            # Even programmatic changes cannot change the active operation target.
+            self.table.blockSignals(True)
+            self.table.clearSelection()
+            for i in range(self.table.rowCount()):
+                if self.table.item(i,0).data(Qt.ItemDataRole.UserRole) == self.current_id:
+                    self.table.selectRow(i)
+                    break
+            self.table.blockSignals(False)
+            return
+        old=self.current_id
+        if old is not None:self._guidance[old]=self.preparation.guidance.toPlainText()
+        if old != identity:
+            self.runs.detail.setPlainText("Select a run to inspect its stages or recover retained output.")
+            self.documents.status.setText("Select a document. Integrity is checked on demand.")
+            self.generation_result=None
+        self.current_id=identity
+        self.invalidate_review("Selection changed; review new inputs.")
+        self.preparation.guidance.blockSignals(True)
+        self.preparation.guidance.setPlainText(self._guidance.get(identity,""))
+        self.preparation.guidance.blockSignals(False)
+        self.clear_detail()
+        if identity is not None:
+            self.perform("Loading selected application",lambda s,c:s.detail(identity),self.show_detail)
+        else:self.window.update_actions()
+
+    def clear_detail(self):
+        self.detail=None; self.overview.setPlainText("Select an application. Tracking is available without AI or documents.")
+        self.documents.set_rows(()); self.runs.set_rows(()); self.tracking.set_detail(None)
+
+    def show_detail(self,detail):
+        if detail.record.id!=self.current_id:return
+        self.detail=detail; a=detail.record; v=a.vacancy
+        match,_=match_label(a); submission,_=match_label(a,submission=True)
+        docs=detail.documents
+        recent=detail.events[-5:]
+        text=f"{v.company or 'Unknown'} / {v.title or 'Unknown'}\n{v.location or 'Unknown location'} · {v.country or 'Unknown country'}\n"
+        text+=f"Status: {a.raw_status}{' · Archived' if a.archived_at else ''}\nURL: {v.url or 'Not recorded'}\nVacancy snapshot: {human(v.origin)} · version {v.version_id or 'unverified'}\n"
+        text+=f"Preparation match (advisory): {match}\nSubmitted: {a.applied_at or 'Unknown date' if a.submitted else 'Not recorded'}\nSubmission assessment: {submission}\n"
+        text+=f"Latest generation: {human(detail.runs[-1].status) if detail.runs else 'No run'}\n"
+        for kind in ("cv","cover_letter"):
+            registered=[d.document for d in docs if d.document.document_type==kind and d.document.publication_status.value=="published"]
+            approved=[d for d in registered if d.approved]
+            text+=f"{human(kind)}: {doc_label(registered[-1]) if registered else 'None registered'}; approved: {doc_label(approved[-1]) if approved else 'None'}\n"
+        text+="\nRecent activity\n"+"\n".join(f"{e.actual_occurred_at or 'Unknown date'} · {human(e.event_type)}" for e in recent)
+        text+="\n\nStored vacancy description\n"+(v.description or "No description. Tracking remains available.")
+        self.overview.setPlainText(text)
+        self.documents.set_rows(docs,self._pending_document); self._pending_document=None
+        self.runs.set_rows(detail.runs,self._pending_run); self._pending_run=None
+        self.tracking.set_detail(detail)
+        self.window.update_actions()
+        if self.documents.tabs.currentIndex()==1:
+            QTimer.singleShot(0,self.documents.load_copies)
+
+    def refresh_after(self,message,*,identity=None,document=None,run=None):
+        self.message(message); self._pending_document=document; self._pending_run=run
+        self.window._workspace_dirty=True; self.window._matching_dirty=True
+        if identity is not None:
+            self.search.blockSignals(True);self.search.clear();self.search.blockSignals(False)
+            for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter):
+                w.blockSignals(True); w.setCurrentIndex(0 if w is not self.archive_filter else 2); w.blockSignals(False)
+            self.score.blockSignals(True);self.score.setValue(-1);self.score.blockSignals(False)
+        self.refresh(identity=identity)
+
+    def create_manual(self):
+        fields=[QLineEdit() for _ in range(5)]
+        desc=plain(editable=True);desc.setMaximumHeight(100)
+        notes=plain(editable=True);notes.setMaximumHeight(70)
+        names=("Company (required)","Position (required)","Location","Country","Vacancy URL")
+        if not form_dialog(self,"New manual application",list(zip(names,fields))+[("Description (optional)",desc),("Initial notes",notes)],
+                hint="Tracking requires only company and position; AI generation needs sufficient vacancy information.",accept="Create"):return
+        company,title,loc,country,url=[w.text().strip() for w in fields]
+        values=dict(company=company,title=title,location=loc or None,country=country or None,url=url or None,
+                    description=desc.toPlainText().strip() or None,notes=notes.toPlainText() or None)
+        self.perform("Creating manual application",lambda s,c:s.apps.create_manual(**values),lambda a:self.refresh_after("Application created",identity=a.id),guard=False)
+
+    def choose_vacancy(self):
+        def loaded(choices):
+            labels=[f"{v.snapshot.company or 'Unknown'} · {v.snapshot.title or 'Unknown'} · #{v.job_id}" for v in choices]
+            if not labels:self.message("No canonical vacancies available.");return
+            name,ok=QInputDialog.getItem(self,"Select canonical vacancy","Vacancy",labels,0,True)
+            if ok and name in labels:self.open_vacancy(choices[labels.index(name)].job_id)
+        self.perform("Loading vacancy choices",lambda s,c:s.vacancy_choices(),loaded,guard=False)
+
+    def open_vacancy(self,job_id,provenance=None):
+        self.perform("Reviewing canonical vacancy",lambda s,c:s.vacancy_review(job_id,provenance),
+                     self.vacancy_reviewed,guard=False)
+
+    def vacancy_reviewed(self,review):
+        v=review.snapshot; d=review.assessment
+        choices=["Create separate application" if review.existing else "Create application"]
+        ids=[None]
+        for x in review.existing:
+            a=x.application; choices.append(f"Open existing #{a.id} · {a.raw_status}"+(" · Archived" if a.archived_at else ""));ids.append(a.id)
+        choice=combo(tuple(choices))
+        if review.existing:choice.setCurrentIndex(1)
+        advisory=QCheckBox("Retain displayed matching assessment as advisory"); advisory.setEnabled(d.score is not None); advisory.setChecked(d.score is not None)
+        if not form_dialog(self,"Review vacancy before application",[("Vacancy",label(f"{v.company} / {v.title}\n{v.location or 'Unknown'} · {v.country or 'Unknown'}\n{v.url or 'No URL'}")),
+            ("Snapshot",label(f"{human(v.origin)} · version {v.version_id or 'unverified'}")),
+            ("Matching",label(f"{d.score_text} · {d.level} · {d.status} · {d.freshness}")),("Action",choice),("",advisory)],
+            hint="Existing applications remain independent. Matching is advisory; rejected, unmatched and low-score vacancies may be prepared.",accept="Continue"):return
+        existing=ids[choice.currentIndex()]
+        if existing is not None:self.refresh_after("Opening existing application",identity=existing);return
+        use=advisory.isChecked()
+        self.perform("Creating application from reviewed vacancy",lambda s,c:s.create_vacancy(review,use_assessment=use),
+                     lambda a:self.refresh_after("Application created from vacancy",identity=a.id),guard=False)
+
+    def overview_dispatch(self):
+        if not self.detail:return
+        a=self.detail.record; action=self.overview_action.currentText(); identity=a.id
+        if action=="Begin preparation":self.tabs.setCurrentWidget(self.preparation)
+        elif action=="Open vacancy URL":
+            url=QUrl(a.vacancy.url or "")
+            if url.scheme() in {"http","https"} and url.host():QDesktopServices.openUrl(url)
+            else:self.message("No supported vacancy URL recorded.")
+        elif action=="Job Database":
+            if a.job_id:self.window.open_job_from_issue(a.job_id)
+            else:self.message("Manual application has no linked vacancy.")
+        elif action=="Matching":
+            if a.job_id:self.window.open_matching_selection((a.job_id,))
+            else:self.message("Manual application has no linked vacancy.")
+        elif action=="Open application folder":
+            self.perform("Opening managed application folder",lambda s,c:s.external.open_application_folder(identity),self.documents.launch_result)
+        elif action=="Inspect historical folder":self.documents.inspect_historical_folder()
+        elif action=="Select matching advisory":
+            if not a.job_id:self.message("No linked vacancy.");return
+            def history(attempts):
+                options=[x for x in attempts if hasattr(x.result,"match_score")]
+                names=["No matching advisory"]+[f"#{x.attempt_id} · {x.result.match_score} · {human(x.origin)} · {x.run_at}" for x in options]
+                entry,ok=QInputDialog.getItem(self,"Select preparation advisory","Assessment (historical selection retained)",names,0,False)
+                if ok:
+                    index=names.index(entry); aid=options[index-1].attempt_id if index else None
+                    self.perform("Recording preparation advisory",lambda s,c:s.apps.set_preparation_assessment(identity,aid),
+                                 lambda _:self.refresh_after("Preparation advisory updated"))
+            self.perform("Loading matching history",lambda s,c:s.apps.matching.get_history(a.job_id),history)
+
+    def options_changed(self):
+        if self.current_id is not None:self._guidance[self.current_id]=self.preparation.guidance.toPlainText()
+        self.invalidate_review("Preparation selections changed. Review readiness again.")
+        self.window.update_actions()
+
+    def invalidate_review(self,reason):
+        self.revision+=1;self.review=None
+        self.preparation.review_view.setPlainText(reason)
+        self.preparation.execute.setEnabled(False)
+
+    def _review_loaded(self,review,identity,revision):
+        if identity!=self.current_id or revision!=self.revision:return
+        self.review=review
+        self.preparation.review_view.setPlainText(review_text(review))
+        self.tabs.setCurrentWidget(self.preparation)
+        self.window.update_actions()
+
+    def prepare(self):
+        if self.current_id is None or self.window.busy:return
+        try:options=self.preparation.options()
+        except (ValueError,TypeError):
+            self.message("Invalid preparation settings.");return
+        identity=self.current_id
+        self.invalidate_review("Reviewing selected inputs and readiness…"); revision=self.revision
+        self.perform("Read-only generation preflight",lambda s,c:s.preflight(identity,options),
+                     lambda r:self._review_loaded(r,identity,revision),cancellable=True)
+
+    def prepare_resume(self,run_id,*,current=False,force=False):
+        identity=self.current_id
+        if identity is None:return
+        try:options=self.preparation.options() if current else None
+        except (ValueError,TypeError):self.message("Invalid preparation settings.");return
+        self.invalidate_review("Reviewing retained dependencies…");revision=self.revision
+        self.perform("Read-only linked resume preflight",lambda s,c:s.resume_preflight(identity,run_id,options=options,force=force),
+                     lambda r:self._review_loaded(r,identity,revision),cancellable=True)
+
+    def prepare_finalisation(self,document_id):
+        identity=self.current_id
+        if identity is None:return
+        try:options=self.preparation.options()
+        except (ValueError,TypeError):self.message("Invalid finalisation configuration.");return
+        self.invalidate_review("Reviewing registered annotated source…");revision=self.revision
+        self.perform("Read-only P10 preflight",lambda s,c:s.working.finalisation_preflight(identity,document_id,options),
+                     lambda r:self._review_loaded(r,identity,revision),cancellable=True)
+
+    def confirm_plan(self,review,registration):
+        plan=review.plan
+        text=self.title_text()+"\n"+review_text(review)+"\n\n"+("Register verified available documents after execution." if registration else "Document registration remains a separate explicit action.")
+        text+="\nNo automatic approval or submission."
+        paid=plan.logical_requests>0
+        return confirm(self,"Authorise paid AI generation" if paid else "Confirm local linked run",text,
+            "Authorise exact plan" if paid else "Create linked run",
+            checkbox="Use exact confirmed frozen annotated content even if its registered file has changed" if isinstance(review,FinalisationReview) else None)
+
+    def confirm_execution(self):
+        if self.review is None or self.review.plan is None or self.window.busy:return
+        review=self.review; plan=review.plan; identity=self.current_id; revision=self.revision
+        if plan.snapshot.application_id!=identity:return
+        registration=self.preparation.register.isChecked()
+        self.phase="confirming";self.window.update_actions()
+        try:answer=self.confirm_plan(review,registration)
+        finally:self.phase="idle";self.window.update_actions()
+        approved,frozen=answer if isinstance(answer,tuple) else (answer,False)
+        if not approved or self.window.closing_after_task:
+            self.invalidate_review("Confirmation declined. No request or durable run started.");self.window.update_actions();return
+        if self.review is not review or identity!=self.current_id or revision!=self.revision:return
+        self.review=None;self._stage_progress={}
+        def work(s,ctx,progress):
+            if isinstance(review,FinalisationReview):
+                auth=s.working.authorise_finalisation(review,confirmed=True)
+                result=s.working.execute_finalisation(review,auth,use_confirmed_frozen=frozen,context=ctx,progress_callback=progress)
+            else:
+                auth=s.generation.authorise(plan,confirmed=True)
+                result=s.generation.execute(plan,auth,context=ctx,progress_callback=progress)
+            package=None;issue=None
+            if registration and result.durable and not ctx.cancellation_requested:
+                try:package=s.documents.register_generated(identity,result.execution_id)
+                except (ValueError,OSError):issue="Document registration unavailable; retained generation history can be reviewed."
+            actual=result.state.value
+            status=TaskState.CANCELLED if actual=="cancelled" else (TaskState.SUCCEEDED if actual=="succeeded" else TaskState.FAILED)
+            return TaskOutcome(status,(result,package,issue))
+        def done(data):
+            result,package,issue=data;self.generation_result=result
+            text=run_result_text(result)
+            if package:text+=f"\nRegistered {len(package.documents)} document versions; {'complete package' if package.complete else 'partial outputs'}"
+            if issue:text+="\n"+issue
+            self.runs.detail.setPlainText(text);self.tabs.setCurrentWidget(self.runs)
+            self.refresh_after(f"Generation {human(result.state)} · {result.provider_invocations} provider invocations",run=result.execution_id,
+                               document=package.review_letter_id if package else None)
+        self.perform("Executing explicitly authorised generation",work,done,cancellable=True,detail_callback=self.show_progress)
+
+    def show_progress(self,p):
+        if self.phase!="working":return
+        self._stage_progress[p.stage]=p
+        lines=[f"{s.stage} · {STAGES.get(s.stage,s.stage)} · {human(s.state)} · {human(s.action)} · attempt {s.attempt}" for s in self._stage_progress.values()]
+        self.preparation.review_view.setPlainText(f"Stages completed {p.completed_stages}/{p.planned_stages}\n"+"\n".join(lines)+"\n\n"+usage_text(p.usage))

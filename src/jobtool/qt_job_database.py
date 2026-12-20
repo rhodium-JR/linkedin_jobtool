@@ -100,11 +100,14 @@ class JobDatabasePanel(QWidget):
     filter_selected = Signal(object)
     match_selected = Signal(object)
     request_detail = Signal(int)
+    prepare_application = Signal(int)
 
     def __init__(self):
         super().__init__()
         self.rows: tuple[ScreeningRow, ...] = ()
         self.matching_rows = {}
+        self.application_rows = {}
+        self._actions_enabled = False
         self.detail_job_id: int | None = None
         self._detail_state = None
         self._history: tuple[ScreeningAttempt, ...] = ()
@@ -123,9 +126,10 @@ class JobDatabasePanel(QWidget):
         self.minimum_score.setSpecialValueText("Any score")
         self.minimum_score.setValue(-1)
         self.minimum_score.setToolTip("Minimum numeric match score")
-        self.filter_button = QPushButton("Filter selected vacancies")
-        self.match_button = QPushButton("Open in Matching")
-        self.detail_button = QPushButton("View screening details")
+        self.filter_button = QPushButton("Filter selected")
+        self.match_button = QPushButton("Matching")
+        self.application_button = QPushButton("Prepare application")
+        self.detail_button = QPushButton("Screening details")
         for widget in (self.search, self.filter_combo, self.minimum_score, self.match_status_filter):
             actions.addWidget(widget, 1 if widget is self.search else 0)
         layout.addLayout(actions)
@@ -133,14 +137,15 @@ class JobDatabasePanel(QWidget):
         job_actions.addWidget(self.filter_button)
         job_actions.addWidget(self.match_button)
         job_actions.addWidget(self.detail_button)
+        job_actions.addWidget(self.application_button)
         job_actions.addStretch()
         layout.addLayout(job_actions)
         self.count_label = QLabel("Job database has not been loaded.")
         layout.addWidget(self.count_label)
         split = QSplitter(Qt.Orientation.Vertical)
-        self.table = QTableWidget(0, 13)
+        self.table = QTableWidget(0, 14)
         self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Screening", "Latest attempt", "Match eligible", "Last seen", "LinkedIn ID", "URL",
-                                             "Match score", "Match level", "Matching status", "Match freshness"])
+                                             "Match score", "Match level", "Matching status", "Match freshness", "Applications"])
         self.table.horizontalHeaderItem(4).setToolTip("Latest current-version screening attempt")
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -190,6 +195,8 @@ class JobDatabasePanel(QWidget):
         self.filter_button.clicked.connect(lambda: self.filter_selected.emit(self.selected_ids()))
         self.match_button.clicked.connect(lambda: self.match_selected.emit(self.selected_ids()))
         self.detail_button.clicked.connect(self._request_current)
+        self.application_button.clicked.connect(self._prepare_current)
+        self.table.itemSelectionChanged.connect(lambda: self.set_actions_enabled(self._actions_enabled))
         self.table.cellDoubleClicked.connect(lambda *_: self._request_current())
         self.history_table.itemSelectionChanged.connect(self._history_selected)
 
@@ -202,12 +209,23 @@ class JobDatabasePanel(QWidget):
         if cell:
             self.request_detail.emit(int(cell.data(Qt.ItemDataRole.UserRole)))
 
+    def _prepare_current(self):
+        ids = self.selected_ids()
+        if self._actions_enabled and len(ids) == 1:
+            self.prepare_application.emit(ids[0])
+
     def set_actions_enabled(self, enabled):
+        self._actions_enabled = enabled
+        self.application_button.setEnabled(enabled and len(self.selected_ids()) == 1)
         self.filter_button.setEnabled(enabled)
         self.detail_button.setEnabled(enabled)
         self.match_button.setEnabled(enabled)
 
-    def load_rows(self, rows, matching_rows=()):
+    def load_rows(self, rows, matching_rows=(), application_summaries=()):
+        self.application_rows = {}
+        for summary in application_summaries:
+            record = summary.application
+            self.application_rows.setdefault(record.vacancy.original_job_id, []).append(record)
         self.rows = rows
         self.matching_rows = {row.job_id: row for row in matching_rows}
         self.render()
@@ -282,6 +300,9 @@ class JobDatabasePanel(QWidget):
             self.table.setItem(i, 9, ScoreItem(display, job.job_id))
             for col, value in enumerate((display.level, display.status, display.freshness) if display else ("—", "Unavailable", "Unknown"), start=10):
                 self.table.setItem(i, col, matching_cell(value, job.job_id, status=display.status if display and col == 11 else None))
+            applications = self.application_rows.get(job.job_id, ())
+            statuses = ", ".join(a.raw_status + (" (archived)" if a.archived_at else "") for a in applications)
+            self.table.setItem(i, 13, matching_cell(f"{len(applications)}: {statuses}" if applications else "None", job.job_id))
         self.table.setSortingEnabled(True)
         if sort_col >= 0:
             self.table.sortItems(sort_col, direction)

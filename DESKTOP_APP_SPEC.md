@@ -185,3 +185,12 @@ Each phase depends on the earlier data contracts and remains independently usabl
 ## 8. Decisions to confirm before irreversible implementation
 
 No blocking architectural decision remains from the refinements above. Before implementation, the user will still need to choose source folders during setup/import and decide case-by-case whether to permanently delete archived records. Default behavior is to archive and preserve; permanent deletion is explicit, warned, and does not cascade into application/event/document history. OpenAI is the initial provider; the interface seam does not imply a commitment to add others.
+
+
+## Phase 6F implementation notes — Applications workspace
+
+The Applications tab is the desktop presentation of the Phase 6B–6E canonical application services. It uses a metadata-only filtered/sortable application table, collapsible resizable review area, and Overview, Preparation, Documents, Tracking and Run history tabs. Creation from a vacancy reviews the exact snapshot and can deliberately reuse/open an existing record or create a separate application. Manual applications remain independent of vacancies, matching and AI readiness.
+
+All durable generation, filesystem operations, selected-record detail and metadata read models are routed through the existing global QThread task gate. Confirmation defaults to decline, uses a frozen plan, and distinguishes provider work from local-only linked reuse. Selecting a different record or changing preparation inputs invalidates the prior review. Generation, registration, approval, compilation and recruitment status are independent. Registered documents and historical references are not overwritten.
+
+The workspace does not implement full Dashboard/Analytics, Settings, Prompt Manager, automated submission, or coordinated database-plus-storage backup. The consolidated application status counts use canonical metadata; unsettled latest runs are not inferred to be interrupted without recovery inspection. Editor and compiler choices can be saved only in ignored local configuration. Recovery and historical import are explicit. Schema remains v5. Native TeX availability and live AI compatibility require separate authorised verification.

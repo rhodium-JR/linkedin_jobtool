@@ -391,6 +391,8 @@ class ApplicationDocuments:
                 findings.extend(source.findings)
                 if source.document.role == DocumentRole.ANNOTATED.value:
                     findings.append('annotated_source')
+                # Preserve actual compiler warnings in the approval history as well.
+                findings.extend(document_metadata(report.document).get('warnings', ()))
             if findings and acknowledge_warnings is not True:
                 raise ApplicationError('Review warnings require explicit acknowledgement')
             return self.repository.approve_document(application_id, document_id,

@@ -1,0 +1,154 @@
+"""Composition and read models for the desktop Applications workspace."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import json
+
+from .applications import ApplicationService, ApplicationError
+from .application_config import ApplicationConfigurationService
+from .application_execution import DurableApplicationGeneration
+from .application_documents import ApplicationDocuments
+from .application_working_copies import ApplicationWorkingCopies
+from .application_external import ApplicationExternalOpening, EditorSettings
+from .application_compilation import ApplicationCompilation, CompilerSettings
+from .application_document_import import ApplicationDocumentImport
+from .application_document_recovery import ApplicationDocumentRecovery
+from .application_artifacts import _read, MAX_ARTIFACT_BYTES, digest, StorageError
+from .matching_workspace import display_assessment
+
+
+@dataclass(frozen=True)
+class VacancyReview:
+    snapshot: object
+    assessment: object
+    existing: tuple
+    provenance: object = None
+
+
+@dataclass(frozen=True)
+class ApplicationDetail:
+    record: object
+    documents: tuple
+    runs: tuple
+    events: tuple
+
+
+class ApplicationWorkspace:
+    """One instance per active database, used only inside coordinated workers."""
+    def __init__(self, database, root, *, output_root=None, provider_factory=None, popen=None):
+        self.apps = ApplicationService(database)
+        self.root = Path(root)
+        self.config = ApplicationConfigurationService(root)
+        self.generation = DurableApplicationGeneration(self.apps, self.config, output_root, provider_factory=provider_factory)
+        self.documents = ApplicationDocuments(self.generation)
+        self.working = ApplicationWorkingCopies(self.documents)
+        self.external = ApplicationExternalOpening(self.documents, self.working)
+        self.compiler = ApplicationCompilation(self.documents, popen=popen)
+        self.importer = ApplicationDocumentImport(self.documents)
+        self.recovery = ApplicationDocumentRecovery(self.documents)
+        self.repository = self.generation.repository
+
+    def summaries(self):
+        return self.apps.list_summaries(include_archived=True, metadata_only=True)
+
+    def detail(self, identity):
+        return ApplicationDetail(self.apps.get(identity), self.documents.list_versions(identity),
+                                 self.repository.run_history(identity), self.apps.event_history(identity))
+
+    def vacancy_review(self, identity, provenance=None):
+        snapshot = self.apps.review_vacancy(identity)
+        state = self.apps.matching.get_current_state(identity, provenance=provenance)
+        return VacancyReview(snapshot, display_assessment(state), self.apps.list_summaries(job_id=identity, include_archived=True, metadata_only=True), provenance)
+
+    def create_vacancy(self, review, *, use_assessment=False):
+        selected = review.assessment.attempt if use_assessment else None
+        return self.apps.create_from_job(review.snapshot.original_job_id, version_id=review.snapshot.version_id,
+            expected_snapshot=review.snapshot, assessment_id=selected.attempt_id if selected else None,
+            current_matching_provenance=review.provenance)
+
+    def vacancy_choices(self):
+        return tuple(v.job for v in self.apps.matching.list_job_views())
+
+    def selected_advisory(self, identity, options):
+        record = self.apps.get(identity)
+        attempt = None
+        if options.include_matching_advisory and record.preparation_match_json and record.job_id:
+            assessment_id = json.loads(record.preparation_match_json).get("assessment_id")
+            attempt = next((a for a in self.apps.matching.get_history(record.job_id) if a.attempt_id == assessment_id), None)
+        return attempt
+
+    def preflight(self, identity, options):
+        return self.generation.preflight(identity, options, selected_matching_attempt=self.selected_advisory(identity, options))
+
+    def resume_preflight(self, identity, run_id, *, options=None, force=False):
+        kwargs = {"selected_matching_attempt": self.selected_advisory(identity, options)} if options else {}
+        return self.generation.resume_preflight(identity, run_id, current_options=options, force_fresh=force, **kwargs)
+
+    def artifact_preview(self, application_id, run_id, stage):
+        run = self.repository.get_run(run_id)
+        if run.application_id != application_id:
+            raise ApplicationError("Run belongs to another application")
+        reference = next((a for a in self.generation.artifact_inventory(run_id) if a.stage == stage), None)
+        if reference is None:
+            raise ApplicationError("Verified artifact unavailable")
+        raw = _read(reference.file_path, MAX_ARTIFACT_BYTES)
+        if digest(raw) != reference.output_hash:
+            raise StorageError("Artifact changed during inspection")
+        return raw.decode("utf-8")
+
+    def inspection_for_approval(self, application_id, document_id):
+        """Show the same warning categories before invoking canonical approval."""
+        report = self.documents.inspect(application_id, document_id)
+        from .application_documents import Integrity, document_metadata
+        warnings = list(report.findings)
+        if report.document.role == "annotated":
+            warnings.append("annotated_source")
+        if report.document.origin == "compiled":
+            source = self.documents.inspect(application_id, report.document.source_document_id)
+            if source.integrity is not Integrity.VERIFIED:
+                warnings.append("source_integrity_unverified")
+            warnings.extend(source.findings)
+            if source.document.role == "annotated":
+                warnings.append("annotated_source")
+            warnings.extend(document_metadata(report.document).get("warnings", ()))
+        return report, tuple(dict.fromkeys(warnings))
+
+    def tool_settings(self):
+        path = self.root / "user_data" / "application_tools.json"
+        if not path.exists():
+            return {}
+        try:
+            value = json.loads(_read(path, 16384))
+            if not isinstance(value, dict):
+                raise ValueError
+            # Only the two supported settings groups; no credentials.
+            return {k: v for k, v in value.items() if k in {"editor", "compiler"} and isinstance(v, dict)}
+        except (ValueError, OSError, StorageError):
+            raise ApplicationError("Private application tool settings are unreadable") from None
+
+    def save_tool(self, name, settings):
+        from .application_artifacts import _path_check, _exclusive_write
+        from uuid import uuid4
+        import os
+        if name == "editor" and isinstance(settings, EditorSettings):
+            value = {"executable": str(settings.executable) if settings.executable else None, "arguments": list(settings.arguments)}
+        elif name == "compiler" and isinstance(settings, CompilerSettings):
+            value = {"executable": str(settings.executable) if settings.executable else None,
+                     "timeout_seconds": settings.timeout_seconds, "passes": settings.passes}
+        else:
+            raise ApplicationError("Unsupported local tool configuration")
+        previous = self.tool_settings()
+        previous[name] = value
+        folder = self.root / "user_data"
+        _path_check(folder, directory=True, missing=True)
+        folder.mkdir(exist_ok=True)
+        target = folder / "application_tools.json"
+        _path_check(target, missing=True)
+        temporary = folder / ("application_tools-" + uuid4().hex + ".tmp")
+        _exclusive_write(temporary, json.dumps(previous, ensure_ascii=False).encode("utf-8"))
+        # Explicit configuration update, distinct from immutable document publication.
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            raise StorageError("Local tool settings could not be saved") from None

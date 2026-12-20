@@ -284,30 +284,43 @@ class ApplicationService:
                 "source_row_id": attempt.source_row_id, "source_hash": attempt.source_hash,
                 "source_observation_version_id": attempt.source_observation_version_id}
 
+    @staticmethod
+    def _vacancy_snapshot(db, job_id, version_id=None):
+        positive_id(job_id, "job ID")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if job is None:
+            raise ApplicationNotFound("Canonical vacancy not found")
+        verified = read_screening_snapshot(db, job_id).version_id
+        if verified is not None:
+            # Screening verifies its four inputs. Check the additional
+            # application context when that version also records it.
+            version = json.loads(db.execute("SELECT snapshot_json FROM job_versions WHERE id=? AND job_id=?", (verified, job_id)).fetchone()[0])
+            try:
+                if ("country" in version and material_text(version["country"]) != material_text(job["country"]) or
+                        ("url" in version or "link" in version) and normalize_url(version.get("url") or version.get("link")) != normalize_url(job["url"])):
+                    verified = None
+            except (TypeError, ValueError, AttributeError):
+                verified = None
+        if version_id is not None and positive_id(version_id) != verified:
+            raise ApplicationError("Requested vacancy version is not the verified current version")
+        snapshot = VacancySnapshot(job["company"], job["title"], job["url"], job["location"], job["country"],
+                                   job["description"], job_id, verified, now(),
+                                   "canonical_verified" if verified is not None else "canonical_unverified")
+        return snapshot
+
+    def review_vacancy(self, job_id):
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN")
+            return self._vacancy_snapshot(db, job_id)
+
     def create_from_job(self, job_id: int, *, version_id=None, assessment_id=None,
-                        current_matching_provenance: MatchingProvenance | None = None, notes=None):
+                        current_matching_provenance: MatchingProvenance | None = None, notes=None,
+                        expected_snapshot=None):
         with connect(self.database_path, require_existing=True) as db:
             db.execute("BEGIN IMMEDIATE")
-            positive_id(job_id, "job ID")
-            job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if job is None:
-                raise ApplicationNotFound("Canonical vacancy not found")
-            verified = read_screening_snapshot(db, job_id).version_id
-            if verified is not None:
-                # Screening verifies its four inputs. Check the additional
-                # application context when that version also records it.
-                version = json.loads(db.execute("SELECT snapshot_json FROM job_versions WHERE id=? AND job_id=?", (verified, job_id)).fetchone()[0])
-                try:
-                    if ("country" in version and material_text(version["country"]) != material_text(job["country"]) or
-                            ("url" in version or "link" in version) and normalize_url(version.get("url") or version.get("link")) != normalize_url(job["url"])):
-                        verified = None
-                except (TypeError, ValueError, AttributeError):
-                    verified = None
-            if version_id is not None and positive_id(version_id) != verified:
-                raise ApplicationError("Requested vacancy version is not the verified current version")
-            snapshot = VacancySnapshot(job["company"], job["title"], job["url"], job["location"], job["country"],
-                                       job["description"], job_id, verified, now(),
-                                       "canonical_verified" if verified is not None else "canonical_unverified")
+            snapshot = self._vacancy_snapshot(db, job_id, version_id)
+            if expected_snapshot is not None and replace(snapshot, captured_at=None) != replace(expected_snapshot, captured_at=None):
+                raise ApplicationError("Vacancy changed since review; review again")
             match = self._matching_snapshot(db, job_id, assessment_id, current_matching_provenance)
             return self._create(db, snapshot, job_id, match, notes)
 
@@ -337,7 +350,7 @@ class ApplicationService:
         with connect(self.database_path, require_existing=True) as db:
             return _record(require_application(db, application_id))
 
-    def list_summaries(self, *, job_id=None, include_archived=False):
+    def list_summaries(self, *, job_id=None, include_archived=False, metadata_only=False):
         where, params = [], []
         if not include_archived:
             where.append("a.archived_at IS NULL")
@@ -358,6 +371,12 @@ class ApplicationService:
             FROM applications a LEFT JOIN docs d ON d.application_id=a.id
             LEFT JOIN approvals p ON p.application_id=a.id LEFT JOIN latest_runs r ON r.application_id=a.id AND r.rank=1
             LEFT JOIN activity ON activity.application_id=a.id"""
+        if metadata_only:
+            sql = sql.replace("SELECT a.*,", """SELECT a.id,a.storage_key,a.job_id,a.company_snapshot,a.title_snapshot,
+                a.source_url_snapshot,a.location_snapshot,a.country_snapshot,NULL AS description_snapshot,
+                a.snapshot_job_id,a.snapshot_version_id,a.snapshot_at,a.snapshot_origin,a.status,a.applied_at,
+                a.submission_date_precision,a.submission_recorded_at,NULL AS notes,a.created_at,a.updated_at,a.archived_at,
+                a.preparation_match_json,a.submission_match_json,a.submission_documents_json,""")
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY latest_activity DESC,a.id DESC"
@@ -444,16 +463,7 @@ class ApplicationService:
             match = self._matching_snapshot(db, row["job_id"], assessment_id, current_matching_provenance)
             if match and known_after(match["assessment_at"], actual):
                 raise ApplicationError("Assessment postdates the historical submission")
-            documents = []
-            for identity in document_ids:
-                doc = require_owned(db, "application_documents", positive_id(identity), application_id)
-                if doc["publication_status"] not in ("published", "historical", "unverified"):
-                    raise ApplicationError("Unpublished document cannot be associated with submission")
-                if known_after(doc["actual_created_at"], actual):
-                    raise ApplicationError("Document version postdates the historical submission")
-                documents.append({"document_id": identity, "version": doc["version"], "content_hash": doc["content_hash"]})
-            if len({doc['document_id'] for doc in documents}) != len(documents):
-                raise ApplicationError("Duplicate submission document reference")
+            documents = self._submission_documents(db, application_id, document_ids, actual)
             stamp = now()
             # Retrospective registration retains an already-recorded later outcome.
             target = row["status"] if _record(row).status in POST_SUBMISSION else RecruitmentStatus.APPLIED.value
@@ -465,7 +475,22 @@ class ApplicationService:
                                                                      "previous_applied_at": row["applied_at"]})
             return _record(require_application(db, application_id))
 
-    def correct_submission(self, application_id, submitted_at, *, reason, historical_unknown=False, reverse=False):
+    @staticmethod
+    def _submission_documents(db, application_id, document_ids, actual):
+        documents = []
+        for identity in document_ids:
+            doc = require_owned(db, "application_documents", positive_id(identity), application_id)
+            if doc["publication_status"] not in ("published", "historical", "unverified"):
+                raise ApplicationError("Unpublished document cannot be associated with submission")
+            if known_after(doc["actual_created_at"], actual):
+                raise ApplicationError("Document version postdates the historical submission")
+            documents.append({"document_id": identity, "version": doc["version"], "content_hash": doc["content_hash"]})
+        if len({doc['document_id'] for doc in documents}) != len(documents):
+            raise ApplicationError("Duplicate submission document reference")
+        return documents
+
+    def correct_submission(self, application_id, submitted_at, *, reason, historical_unknown=False, reverse=False,
+                           document_ids=None):
         required_text(reason, "correction reason")
         if type(historical_unknown) is not bool or type(reverse) is not bool:
             raise ApplicationError("Correction flags must be Boolean")
@@ -486,11 +511,20 @@ class ApplicationService:
                     submission_match_json=NULL,submission_documents_json=NULL,status=?,updated_at=? WHERE id=?""",
                     (RecruitmentStatus.PREPARING.value, now(), application_id))
             else:
-                db.execute("UPDATE applications SET applied_at=?,submission_date_precision=?,submission_recorded_at=COALESCE(submission_recorded_at,?),updated_at=? WHERE id=?",
-                           (actual, precision, now(), now(), application_id))
+                if document_ids is None:
+                    # A date-only correction retains the original historical reference bytes.
+                    documents_json = row["submission_documents_json"]
+                    documents = json.loads(documents_json) if documents_json is not None else None
+                else:
+                    documents = self._submission_documents(db, application_id, document_ids, actual)
+                    documents_json = json_text(documents)
+                if row["submission_match_json"] and known_after(json.loads(row["submission_match_json"])["assessment_at"], actual):
+                    raise ApplicationError("Assessment postdates the corrected historical submission")
+                db.execute("UPDATE applications SET applied_at=?,submission_date_precision=?,submission_recorded_at=COALESCE(submission_recorded_at,?),submission_documents_json=?,updated_at=? WHERE id=?",
+                           (actual, precision, now(), documents_json, now(), application_id))
             append_event(db, application_id, EventType.SUBMISSION_CORRECTED, occurred_at=actual, note=reason,
                          previous=row["status"], new=RecruitmentStatus.PREPARING.value if reverse else row["status"],
-                         metadata={"previous": old, "reversed": reverse})
+                         metadata={"previous": old, "reversed": reverse, "documents": None if reverse else documents})
             return _record(require_application(db, application_id))
 
     def set_preparation_assessment(self, application_id, assessment_id=None, *, current_matching_provenance=None):
