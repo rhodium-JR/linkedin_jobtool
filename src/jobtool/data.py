@@ -4,18 +4,22 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import sqlite3
+import time
 import unicodedata
+import uuid
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlparse, urlsplit
 
-APP_NAME = "LinkedInJobTool"
-SCHEMA_VERSION = 4
+from .application_schema import ADDED_COLUMNS, NEW_REQUIRED_COLUMNS, migrate_application_schema
 
-SCHEMA = """
+APP_NAME = "LinkedInJobTool"
+SCHEMA_VERSION = 5
+
+# Historical v4 base DDL. Fresh databases apply the same v5 extension atomically.
+V4_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
@@ -123,11 +127,11 @@ CREATE INDEX IF NOT EXISTS idx_job_observations_run_time ON job_observations(scr
 CREATE INDEX IF NOT EXISTS idx_job_observations_time ON job_observations(observed_at);
 """
 
-REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "identifier_conflicts", "job_versions",
+V4_REQUIRED_TABLES = {"schema_version", "app_meta", "jobs", "job_identifiers", "identifier_conflicts", "job_versions",
                    "screening_runs", "matching_runs", "applications",
                    "application_documents", "application_events", "migration_ledger", "assessment_import_ledger",
                    "scrape_runs", "job_observations"}
-REQUIRED_COLUMNS = {
+V4_REQUIRED_COLUMNS = {
     "schema_version": {"version"}, "app_meta": {"key", "value"}, "jobs": {"id", "title", "linkedin_id", "url", "archived_at"},
     "job_identifiers": {"job_id", "kind", "normalized"}, "job_versions": {"job_id", "snapshot_json"},
     "screening_runs": {"job_id", "result_json", "status"}, "matching_runs": {"job_id", "result_json", "status"},
@@ -137,6 +141,13 @@ REQUIRED_COLUMNS = {
     "scrape_runs": {"id", "started_at", "completed_at", "status", "jobs_discovered", "search_summary_json"},
     "job_observations": {"id", "job_id", "scrape_run_id", "observed_at", "outcome", "metadata_json"},
 }
+V4_REQUIRED_COLUMNS["applications"].update({"company_snapshot", "title_snapshot", "source_url_snapshot", "applied_at", "notes", "created_at", "updated_at", "archived_at"})
+V4_REQUIRED_COLUMNS["application_documents"].update({"id", "document_type", "generated_at", "generation_mode", "metadata_json"})
+V4_REQUIRED_COLUMNS["application_events"].update({"id", "document_id", "occurred_at", "note"})
+REQUIRED_TABLES = V4_REQUIRED_TABLES | NEW_REQUIRED_COLUMNS.keys()
+REQUIRED_COLUMNS = {**V4_REQUIRED_COLUMNS, **NEW_REQUIRED_COLUMNS,
+                    **{table: V4_REQUIRED_COLUMNS[table] | columns.keys()
+                       for table, columns in ADDED_COLUMNS.items()}}
 
 
 def default_data_dir() -> Path:
@@ -165,43 +176,90 @@ def connect(path: Path, *, require_existing: bool = False):
         db.close()
 
 
+def database_schema_version(path: Path) -> int | None:
+    """Cheap read-only startup probe; never initialise an unrelated database."""
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        try:
+            rows = db.execute("SELECT version FROM schema_version").fetchall()
+            identity = db.execute("SELECT value FROM app_meta WHERE key='application_id'").fetchone()
+        except sqlite3.Error as exc:
+            raise ValueError("Not a Job Tool database; schema version missing") from exc
+        if len(rows) != 1 or type(rows[0][0]) is not int or not 1 <= rows[0][0] <= SCHEMA_VERSION:
+            raise ValueError("Unsupported canonical database schema version")
+        if identity != ('linkedin-job-tool',):
+            raise ValueError("Database application identity is missing or invalid")
+        return rows[0][0]
+
+
+def _unique_backup_path(path: Path, label: str) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Bound names even when backing up a previously named staging database.
+    return path.with_name(f"{path.stem[:12]}.{label}-{stamp}-{uuid.uuid4().hex[:12]}{path.suffix}")
+
+
+def _schema_statements(db):
+    # Execute individual DDL statements, avoiding executescript's implicit commit.
+    for sql in V4_SCHEMA.split(";"):
+        if sql.strip():
+            db.execute(sql)
+
+
 def initialize(path: Path) -> None:
-    with connect(path) as db:
-        version_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone()
-        if not version_table:
-            db.executescript(SCHEMA)
-            db.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+    path = Path(path)
+    current = database_schema_version(path)
+    if current == SCHEMA_VERSION:
+        validate_application_database(path)
+        return
+    # Check before connecting for mutation, including the previous schema shape.
+    if current == 4:
+        validate_application_database(path, allowed_versions=(4,))
+    elif current is not None:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("Invalid older canonical database")
+            if db.execute("SELECT value FROM app_meta WHERE key='application_id'").fetchone() != ('linkedin-job-tool',):
+                raise ValueError("Database application identity is missing or invalid")
+    with connect(path, require_existing=current is not None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if current is None:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
+                raise ValueError("Database appeared during initialisation; refusing to overwrite it")
+            _schema_statements(db)
+            db.execute("INSERT INTO schema_version VALUES (4)")
             db.execute("INSERT INTO app_meta VALUES('application_id','linkedin-job-tool')")
         else:
-            current = db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-            if not current or current[0] > SCHEMA_VERSION:
-                raise ValueError("Unsupported canonical database schema version")
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                # Version 2 adds the migration ledger status used by reconciliation.
-                if current[0] < 2:
-                    cols = {r[1] for r in db.execute("PRAGMA table_info(migration_ledger)")}
-                    if "status" not in cols:
-                        db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
-                    db.execute("UPDATE schema_version SET version=2")
-                    current = (2,)
-                if current[0] < 3:
-                    for table in ("screening_runs", "matching_runs"):
-                        cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
-                        for col, sql_type in (("source_db", "TEXT"), ("source_row_id", "INTEGER"), ("source_hash", "TEXT"),
-                                              ("provider", "TEXT"), ("model", "TEXT"), ("prompt_hash", "TEXT")):
-                            if col not in cols:
-                                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
-                    db.execute("UPDATE schema_version SET version=3")
-                    current = (3,)
-                if current[0] < 4:
-                    _migrate_to_v4(db)
-                db.execute("INSERT OR IGNORE INTO app_meta VALUES('application_id','linkedin-job-tool')")
-                db.commit()
-            except Exception:
-                db.rollback()
-                raise
-            db.executescript(SCHEMA)
+            if db.execute("SELECT version FROM schema_version").fetchone()[0] != current:
+                raise ValueError("Database schema changed during migration preparation")
+            # The write reservation prevents another writer changing the source
+            # between the backup snapshot and the migration transaction.
+            backup = _unique_backup_path(path, f"pre-v{SCHEMA_VERSION}-migration")
+            backup_database(path, backup)
+            if current == 4:
+                validate_application_database(backup, allowed_versions=(4,))
+            if current < 2:
+                cols = {r[1] for r in db.execute("PRAGMA table_info(migration_ledger)")}
+                if "status" not in cols:
+                    db.execute("ALTER TABLE migration_ledger ADD COLUMN status TEXT NOT NULL DEFAULT 'imported'")
+            if current < 3:
+                for table in ("screening_runs", "matching_runs"):
+                    cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+                    for col, sql_type in (("source_db", "TEXT"), ("source_row_id", "INTEGER"), ("source_hash", "TEXT"),
+                                          ("provider", "TEXT"), ("model", "TEXT"), ("prompt_hash", "TEXT")):
+                        if col not in cols:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
+            if current < 4:
+                _migrate_to_v4(db)
+                _schema_statements(db)
+        before = {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                  for table in V4_REQUIRED_TABLES}
+        migrate_application_schema(db)
+        for table, count in before.items():
+            if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] != count:
+                raise RuntimeError(f"Migration changed the row count of {table}")
+        _validate_schema(db, SCHEMA_VERSION)
+        db.execute("UPDATE schema_version SET version=?", (SCHEMA_VERSION,))
 
 
 def _migrate_to_v4(db: sqlite3.Connection) -> None:
@@ -262,36 +320,50 @@ def _migrate_to_v4(db: sqlite3.Connection) -> None:
     db.execute("UPDATE schema_version SET version=4")
 
 
-def validate_application_database(path: Path) -> dict:
-    """Strictly validate app identity, schema version, required tables and FKs."""
+def _validate_schema(db, version: int) -> dict:
+    """Validate the transaction's schema before publishing its version marker."""
+    integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+    if integrity != "ok":
+        raise ValueError("SQLite integrity check failed")
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    required_tables = REQUIRED_TABLES if version == 5 else V4_REQUIRED_TABLES
+    missing = required_tables - tables
+    if missing:
+        raise ValueError(f"Not a Job Tool database; missing tables: {sorted(missing)}")
+    app_id = db.execute("SELECT value FROM app_meta WHERE key='application_id'").fetchone()
+    if not app_id or app_id[0] != "linkedin-job-tool":
+        raise ValueError("Database application identity is missing or invalid")
+    required_columns = REQUIRED_COLUMNS if version == 5 else V4_REQUIRED_COLUMNS
+    for table, required in required_columns.items():
+        actual = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        if required - actual:
+            raise ValueError(f"Application schema columns missing: {table}: {sorted(required - actual)}")
+    if version == 5:
+        objects = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type IN ('index','trigger')")}
+        if not {"idx_application_storage_key", "application_storage_key_insert", "application_storage_key_immutable"} <= objects:
+            raise ValueError("Missing application storage identity constraint")
+        if db.execute("SELECT 1 FROM applications WHERE storage_key IS NULL OR storage_key='' LIMIT 1").fetchone():
+            raise ValueError("Missing application storage identity")
+        if db.execute("SELECT 1 FROM applications GROUP BY storage_key HAVING COUNT(*)>1 LIMIT 1").fetchone():
+            raise ValueError("Duplicate application storage identity")
+    if db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("Foreign key check failed")
+    return {"integrity": integrity, "schema_version": version, "jobs": db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]}
+
+
+def validate_application_database(path: Path, *, allowed_versions=(SCHEMA_VERSION,)) -> dict:
+    """Version-specific read-only validation; older schemas are accepted only explicitly."""
     if not path.is_file():
         raise ValueError("Database file does not exist")
-    with closing(sqlite3.connect(str(path))) as db:
-        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-        if integrity != "ok":
-            raise ValueError(f"SQLite integrity check failed: {integrity}")
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        missing_tables = REQUIRED_TABLES - tables
-        if missing_tables:
-            raise ValueError(f"Not a Job Tool database; missing tables: {sorted(missing_tables)}")
-        version = db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        if not version or version[0] != SCHEMA_VERSION:
-            raise ValueError(f"Unsupported application schema version: {version[0] if version else 'missing'}")
-        app_id = db.execute("SELECT value FROM app_meta WHERE key='application_id'").fetchone()
-        if not app_id or app_id[0] != "linkedin-job-tool":
-            raise ValueError("Database application identity is missing or invalid")
-        missing_columns = {}
-        for table, required in REQUIRED_COLUMNS.items():
-            actual = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
-            if required - actual:
-                missing_columns[table] = sorted(required - actual)
-        if missing_columns:
-            raise ValueError(f"Application schema columns missing: {missing_columns}")
-        fk = db.execute("PRAGMA foreign_key_check").fetchall()
-        if fk:
-            raise ValueError(f"Foreign key check failed: {fk[:5]}")
-        count = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-    return {"integrity": integrity, "schema_version": SCHEMA_VERSION, "jobs": count}
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        try:
+            versions = db.execute("SELECT version FROM schema_version").fetchall()
+        except sqlite3.Error as exc:
+            raise ValueError("Not a Job Tool database; schema version missing") from exc
+        if len(versions) != 1 or versions[0][0] not in allowed_versions or versions[0][0] not in (4, 5):
+            raise ValueError("Unsupported application schema version")
+        return _validate_schema(db, versions[0][0])
 
 
 def list_jobs(path: Path) -> list[dict]:
@@ -808,17 +880,13 @@ def activate_staging(staging: Path, active: Path, backup_dir: Path) -> Path | No
     active.parent.mkdir(parents=True, exist_ok=True)
     previous = None
     if active.exists():
-        previous = backup_dir / f"active-before-activation-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
+        previous = _unique_backup_path(backup_dir / "active.sqlite3", "before-activation")
         backup_database(active, previous)
     # Stage beside active to ensure atomic replacement on the same volume.
-    sibling = active.with_name(active.name + ".activation-staging")
-    if sibling.exists():
-        sibling.unlink()
-    shutil.copy2(staging, sibling)
+    sibling = _unique_backup_path(active, "activation-staging")
+    backup_database(staging, sibling)
     validate_application_database(sibling)
-    for suffix in ("-wal", "-shm"):
-        Path(str(active)+suffix).unlink(missing_ok=True)
-    sibling.replace(active)
+    _replace_database(sibling, active)
     return previous
 
 
@@ -826,37 +894,67 @@ def backup_database(source: Path, destination: Path) -> None:
     if not source.exists():
         raise FileNotFoundError(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        raise FileExistsError(destination)
-    with closing(sqlite3.connect(str(source))) as src, closing(sqlite3.connect(str(destination))) as dst:
+    # Reserve the destination atomically; the source is strictly read-only.
+    with destination.open("xb"):
+        pass
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src, closing(sqlite3.connect(str(destination))) as dst:
         src.backup(dst)
+        # A standalone backup should not depend on WAL sidecars or directory
+        # write access merely to be opened for validation/restoration.
+        if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+            raise RuntimeError("Could not make a standalone backup")
     with closing(sqlite3.connect(str(destination))) as check:
         if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            destination.unlink(missing_ok=True)
             raise RuntimeError("Backup integrity validation failed")
+
+
+def _prepare_replacement(active: Path) -> None:
+    """Checkpoint the database without discarding live WAL contents.
+
+    The application task gate must own the operation; other processes must be
+    closed. Refuse replacement if another connection prevents checkpointing.
+    """
+    if not active.exists():
+        return
+    with closing(sqlite3.connect(active.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)) as db:
+        if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise RuntimeError("Active database is busy; cannot replace safely")
+        if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+            raise RuntimeError("Could not close the active database journal safely")
+    if any(Path(str(active) + suffix).exists() for suffix in ("-wal", "-shm")):
+        raise RuntimeError("Active database still has journal sidecars; replacement refused")
+
+
+def _replace_database(staged: Path, active: Path) -> None:
+    """Atomic replacement with a bounded retry for a transient Windows lock."""
+    for attempt in range(3):
+        _prepare_replacement(staged)
+        _prepare_replacement(active)
+        try:
+            staged.replace(active)
+            return
+        except PermissionError as exc:
+            # Failure must leave the staging file intact; do not retry an
+            # uncertain outcome or remove the active file to force replacement.
+            if attempt == 2 or getattr(exc, "winerror", None) not in (5, 32, 33) or not staged.is_file():
+                raise
+            time.sleep(.1 * (attempt + 1))
 
 
 def restore_database(backup: Path, active: Path) -> Path | None:
     """Validate restore, preserving current active DB in a timestamped sibling backup."""
-    validate_application_database(backup)
-    staged = active.with_suffix(active.suffix + ".restore-staging")
-    shutil.copy2(backup, staged)
-    with closing(sqlite3.connect(str(staged))) as db:
-        pass
-    try:
-        validate_application_database(staged)
-    except Exception:
-        staged.unlink(missing_ok=True)
-        raise
+    source_version = validate_application_database(backup, allowed_versions=(4, 5))["schema_version"]
+    staged = _unique_backup_path(active, "restore-staging")
+    backup_database(backup, staged)
+    if source_version == 4:
+        initialize(staged)
+    validate_application_database(staged)
     active.parent.mkdir(parents=True, exist_ok=True)
     previous = None
     if active.exists():
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        previous = active.with_name(f"{active.stem}.pre-restore-{stamp}{active.suffix}")
+        previous = _unique_backup_path(active, "pre-restore")
         backup_database(active, previous)
     # This operation is invoked with the application quiescent; stale WAL sidecars
     # must not be replayed against the newly restored database.
-    for suffix in ("-wal", "-shm"):
-        Path(str(active) + suffix).unlink(missing_ok=True)
-    staged.replace(active)
+    _replace_database(staged, active)
     return previous

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
     QListWidget, QListWidgetItem, QGroupBox, QTabWidget)
 
-from .data import (activate_staging, backup_database, compare_import,
+from .data import (SCHEMA_VERSION, activate_staging, backup_database, compare_import, database_schema_version,
                    default_data_dir, initialize, inspect_sources,
                    restore_database, stage_import)
 from .readiness import readiness
@@ -40,8 +40,14 @@ class MainWindow(QMainWindow):
         self.resize(1040, 700)
         self.db_path = Path(database_path) if database_path is not None else default_data_dir() / "jobtool.sqlite3"
         startup_error = None
+        startup_existing = False
+        startup_upgrade = False
         try:
-            initialize(self.db_path)
+            version = database_schema_version(self.db_path)
+            startup_existing = version is not None
+            startup_upgrade = version is not None and version < SCHEMA_VERSION
+            if not startup_existing:
+                initialize(self.db_path)
         except (sqlite3.Error, OSError, ValueError) as exc:
             startup_error = f"Canonical database unavailable ({type(exc).__name__})"
         self.task_coordinator = TaskCoordinator()
@@ -60,7 +66,7 @@ class MainWindow(QMainWindow):
         self._pending_matching_selection = None
         self._pending_detail = None
         self._detail_dirty = False
-        self._db_available = startup_error is None
+        self._db_available = startup_error is None and not startup_existing
         root = QWidget()
         layout = QVBoxLayout(root)
         self.setCentralWidget(root)
@@ -184,6 +190,20 @@ class MainWindow(QMainWindow):
         self.show_readiness()
         self.load_searches()
         self.update_actions()
+        if startup_existing:
+            self.run_background("Backing up and upgrading canonical database…" if startup_upgrade else "Validating canonical database…",
+                                lambda _context: initialize(self.db_path), None,
+                                result_callback=lambda result: self._startup_database_done(result, upgrade=startup_upgrade))
+
+    def _startup_database_done(self, result, *, upgrade):
+        self._db_available = result.state is TaskState.SUCCEEDED
+        if self._db_available:
+            self.invalidate_workspace()
+            self.task_status.setText("Database upgrade complete" if upgrade else "Ready")
+        else:
+            action = "upgrade" if upgrade else "validation"
+            self.task_status.setText(f"Database {action} failed ({result.error_type or 'error'}). Original database retained; restore or restart to retry.")
+        self.update_actions()
 
     @property
     def busy(self):
@@ -238,11 +258,11 @@ class MainWindow(QMainWindow):
         self.cancel_background_button.setVisible(self.background_cancellable or self._background_cancelled)
         self.cancel_background_button.setEnabled(self.background_cancellable)
         if hasattr(self, "filtering_panel"):
-            self.filtering_panel.set_actions_enabled(enabled)
+            self.filtering_panel.set_actions_enabled(enabled and self._db_available)
         if hasattr(self, "jobs_panel"):
             self.jobs_panel.set_actions_enabled(enabled and self._db_available)
         if hasattr(self, "matching_panel"):
-            self.matching_panel.set_actions_enabled(enabled)
+            self.matching_panel.set_actions_enabled(enabled and self._db_available)
 
     def _set_actions_enabled(self, _enabled):
         self.update_actions()

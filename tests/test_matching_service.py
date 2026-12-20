@@ -135,7 +135,7 @@ def test_append_only_and_unsuccessful_preserves_zero_and_success(ready):
         payload = json.loads(db.execute("SELECT result_json FROM matching_runs WHERE id=?", (first.attempt.attempt_id,)).fetchone()[0])
         assert payload["schema_version"] == 1
         assert payload["result"]["match_score"] == 0
-        assert db.execute("SELECT version FROM schema_version").fetchone()[0] == 4
+        assert db.execute("SELECT version FROM schema_version").fetchone()[0] == 5
 
 
 @pytest.mark.parametrize("dimension", ["evidence", "instructions", "configuration"])

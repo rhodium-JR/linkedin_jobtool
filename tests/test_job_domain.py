@@ -74,7 +74,13 @@ def record_new(service, *, linkedin_id, url=None, **fields):
 
 def test_v3_migration_preserves_existing_rows_relationships_and_is_idempotent(tmp_path):
     path = tmp_path / "v3.sqlite3"
-    initialize(path)
+    # Construct the old schema rather than labelling a v5 database as v3.
+    from jobtool.data import V4_SCHEMA
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(V4_SCHEMA)
+        db.execute("INSERT INTO schema_version VALUES(4)")
+        db.execute("INSERT INTO app_meta VALUES('application_id','linkedin-job-tool')")
+        db.commit()
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         job1 = db.execute("INSERT INTO jobs(linkedin_id,title) VALUES('11','One')").lastrowid
@@ -118,7 +124,7 @@ def test_v3_migration_preserves_existing_rows_relationships_and_is_idempotent(tm
     first_validation = validate_application_database(path)
     migrate(path)
     assert validate_application_database(path) == first_validation
-    assert first_validation["schema_version"] == 4
+    assert first_validation["schema_version"] == 5
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT title FROM jobs WHERE id=?", (job1,)).fetchone()[0] == "One"
         assert db.execute("SELECT COUNT(*) FROM job_versions WHERE job_id=?", (job1,)).fetchone()[0] == 1
@@ -132,7 +138,7 @@ def test_v3_migration_preserves_existing_rows_relationships_and_is_idempotent(tm
     backup = tmp_path / "canonical-backup.sqlite3"
     backup_database(path, backup)
     restore_database(backup, path)
-    assert validate_application_database(path)["schema_version"] == 4
+    assert validate_application_database(path)["schema_version"] == 5
 
 
 def test_runs_record_running_failed_and_cancelled_lifecycle(tmp_path):

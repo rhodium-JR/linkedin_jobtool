@@ -9,7 +9,7 @@ A local Python workflow for collecting job listings, filtering them, assessing s
 3. Run `.venv\Scripts\python.exe setup_local.py`.
 4. Add your OpenAI API key to the root `.env` file.
 5. Replace the working files created in `My_Profile/` with your own information. The public `.example` files are starter copies; your working files are Git-ignored.
-6. Run `.venv\Scripts\python.exe Find_jobs.py` to start the job-search workflow.
+6. Run `.venv\Scripts\python.exe launch_jobtool.py` to start the supported desktop job-search workflow.
 
 ### Project Python environment
 
@@ -17,9 +17,19 @@ The repository uses only `.venv/`; it is excluded from Git. In PowerShell, activ
 
 Codex and other coding agents should follow the same rule from `AGENTS.md`. Codex desktop does not expose a documented project setting that forces every terminal command to a particular Python interpreter; project instructions are the reliable repository-level control. IDEs may additionally be pointed at `.venv\Scripts\python.exe` in their interpreter settings.
 
-For desktop development and tests, install `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`. Start the Phase 1 desktop shell with `.venv\Scripts\python.exe launch_jobtool.py`; run its tests with `.venv\Scripts\python.exe -m pytest`.
+For desktop development and tests, install `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`. Start the desktop application with `.venv\Scripts\python.exe launch_jobtool.py`; run its tests with `.venv\Scripts\python.exe -m pytest`.
 
-## Generate a tailored CV and cover letter
+## Canonical database upgrade and recovery
+
+The desktop application uses schema version 5. On opening a supported older canonical database it reserves the application task gate, creates a timestamped integrity-checked backup beside the database, and upgrades in a background worker. Existing data and historical source databases are preserved. Keep the backup until you have verified the upgrade. If the upgrade fails, the original transaction rolls back; the application reports the failure and does not substitute an empty database. Close other processes using the database before upgrading, activating or restoring it.
+
+The existing Restore control accepts valid version 4 or 5 canonical backups. Version 4 is upgraded in a separate staging copy; the selected backup is not modified and the active database is only replaced after validation and preservation of the prior active database. Database backups do not include external application documents. Version 5 application storage identities survive backup/restore; a restored pre-v5 record has no original v5 storage identity and is assigned one during its migration. Historical folder reconciliation remains a later, deliberate workflow.
+
+Phase 6B implements the local application tracking, document metadata and generation persistence services. They are not yet exposed in an Applications workspace. No paid application generation, file publication, external editing, PDF compilation or historical document import is enabled by this stage.
+
+## Historical application-generation pipeline (reference only)
+
+The following describes the existing script functionality retained as source material for the desktop replacement. These terminal entry points are **not supported for ongoing operations**; the desktop is the sole supported workflow. In particular, the legacy generator does not register canonical applications or prevent overwriting existing output files.
 
 From the `Find_jobs.py` menu, choose option 6 for the full application workflow or option 7 for quick generation. You can also run `.venv\Scripts\python.exe application_pipeline.py` for the full workflow or `.venv\Scripts\python.exe application_pipeline.py --quick` for quick generation. The pipeline uses the files in `My_Profile/`:
 
