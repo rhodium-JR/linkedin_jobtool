@@ -123,6 +123,34 @@ def _metadata(value=None):
 
 
 @dataclass(frozen=True)
+class RequestCheckpoint:
+    """Append-only request-start/return events within the schema-v5 stage ledger."""
+    attempt: int
+    request_hash: str
+    recorded_at: str
+    phase: str
+    request_sent: bool | None = None
+    response_received: bool | None = None
+    tokens: TokenUsage = TokenUsage()
+    error_code: str | None = None
+
+    def __post_init__(self):
+        positive_id(self.attempt, 'provider attempt')
+        fingerprint(self.request_hash, optional=False)
+        required_text(self.recorded_at, 'request timestamp', 64)
+        if self.phase not in {'start', 'return'} or not isinstance(self.tokens, TokenUsage):
+            raise ApplicationError('Invalid request checkpoint')
+        if self.error_code is not None:
+            identifier(self.error_code, 'sanitised error code')
+        if self.phase == 'start':
+            if self.request_sent is not None or self.response_received is not None or self.tokens != TokenUsage() or self.error_code:
+                raise ApplicationError('Request start cannot claim a provider result')
+        elif (type(self.request_sent) is not bool or type(self.response_received) is not bool or
+              (self.response_received and not self.request_sent)):
+            raise ApplicationError('Invalid provider settlement status')
+
+
+@dataclass(frozen=True)
 class StageAccounting:
     """Individual invocations/requests are separate from logical stage execution."""
     local_failures: int = 0
@@ -134,6 +162,8 @@ class StageAccounting:
     retries: int = 0
     request_usage: tuple[AIRequestUsage, ...] = ()
     expenditure_uncertain: bool = False
+    request_checkpoints: tuple[RequestCheckpoint, ...] = ()
+    publication_hash: str | None = None
 
     def __post_init__(self):
         for name in ("local_failures", "logical_starts", "provider_invocations", "potentially_sent_requests",
@@ -148,6 +178,24 @@ class StageAccounting:
                 and self.persisted_artifacts <= self.validated_outputs <= received
                 and self.retries <= self.provider_invocations and self.logical_starts <= 1):
             raise ApplicationError("Inconsistent stage accounting")
+        if not isinstance(self.request_checkpoints, tuple):
+            raise ApplicationError('Invalid request checkpoint history')
+        fingerprint(self.publication_hash)
+        for i, event in enumerate(self.request_checkpoints):
+            if (not isinstance(event, RequestCheckpoint) or event.attempt != i // 2 + 1 or
+                    event.phase != ('start' if i % 2 == 0 else 'return') or
+                    (i % 2 and event.request_hash != self.request_checkpoints[i-1].request_hash)):
+                raise ApplicationError('Invalid request checkpoint sequence')
+        if self.request_checkpoints:
+            returned = tuple(e for e in self.request_checkpoints if e.phase == 'return')
+            sent = tuple(e for e in returned if e.request_sent)
+            invocations = sum(e.error_code != 'stopped_before_invocation' for e in returned)
+            if self.provider_invocations != invocations or self.potentially_sent_requests != len(sent):
+                raise ApplicationError('Request counters disagree with durable checkpoints')
+            if any(usage.response_received != event.response_received or usage.tokens != event.tokens or
+                   (event.error_code is not None and usage.error_code != event.error_code)
+                   for usage, event in zip(self.request_usage, sent)):
+                raise ApplicationError('Usage disagrees with durable request settlement')
 
     def encode(self):
         return _metadata(asdict(self))
@@ -162,6 +210,8 @@ class StageAccounting:
         data = envelope["data"]
         data["request_usage"] = tuple(AIRequestUsage(row["response_received"], TokenUsage(**row["tokens"]), row["error_code"])
                                       for row in data["request_usage"])
+        data['request_checkpoints'] = tuple(RequestCheckpoint(**{**row, 'tokens': TokenUsage(**row['tokens'])})
+                                            for row in data.get('request_checkpoints', ()))
         return cls(**data)
 
     def extends(self, previous):
@@ -170,6 +220,8 @@ class StageAccounting:
                   "validated_outputs", "persisted_artifacts", "retries")
         return (all(getattr(self, name) >= getattr(previous, name) for name in fields)
                 and self.request_usage[:len(previous.request_usage)] == previous.request_usage
+                and self.request_checkpoints[:len(previous.request_checkpoints)] == previous.request_checkpoints
+                and (previous.publication_hash is None or self.publication_hash == previous.publication_hash)
                 and (not previous.expenditure_uncertain or self.expenditure_uncertain))
 
 
@@ -385,6 +437,8 @@ class ApplicationGenerationService:
                 raise ApplicationError("Only running attempts accept accounting checkpoints")
             if not accounting.extends(StageAccounting.decode(row["accounting_json"])):
                 raise ApplicationError("Accounting must preserve recorded usage")
+            if any(event.request_hash != row['input_hash'] for event in accounting.request_checkpoints):
+                raise ApplicationError('Request checkpoint fingerprint disagrees with stage')
             db.execute("UPDATE application_generation_stages SET accounting_json=? WHERE id=?", (accounting.encode(), stage_id))
             return _stage(_get_stage(db, stage_id))
 
@@ -433,8 +487,16 @@ class ApplicationGenerationService:
             previous_accounting = StageAccounting.decode(row["accounting_json"])
             if accounting is not None and not accounting.extends(previous_accounting):
                 raise ApplicationError("Accounting must preserve recorded usage")
+            if accounting is not None and any(event.request_hash != row['input_hash'] for event in accounting.request_checkpoints):
+                raise ApplicationError('Request checkpoint fingerprint disagrees with stage')
             if status is StageStatus.INTERRUPTED and prior is StageStatus.RUNNING:
-                accounting = replace(accounting or previous_accounting, expenditure_uncertain=True)
+                accounting = accounting or previous_accounting
+                # Legacy records lack authoritative request-start/return checkpoints.
+                # Managed v5 runs can distinguish a local interruption from an ambiguous request.
+                managed = bool(json.loads(run['plan_json'])['data'].get('snapshot_hash'))
+                pending = bool(accounting.request_checkpoints and accounting.request_checkpoints[-1].phase == 'start')
+                if not managed or pending:
+                    accounting = replace(accounting, expenditure_uncertain=True)
             stamp = now()
             db.execute("""UPDATE application_generation_stages SET status=?,started_at=?,completed_at=?,artifact_ref=?,output_hash=?,
                 reused_attempt_id=?,accounting_json=?,error_code=? WHERE id=?""",

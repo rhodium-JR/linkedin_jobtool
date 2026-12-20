@@ -1,8 +1,4 @@
-"""Read-only preflight and authorised, in-memory application generation.
-
-No database mutations, document publication, or resume implementation: Phase 6D.2
-will persist safe checkpoints and retain validated artifacts durably.
-"""
+"""Read-only preflight and authorised generation, with optional durable checkpoints."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
@@ -35,17 +31,23 @@ from .contracts import TaskContext
 class StageAction(str, Enum):
     PAID = 'paid'
     LOCAL_FALLBACK = 'local_fallback'
+    REUSED = 'reused'
 
 
 class StageState(str, Enum):
     NOT_REACHED = 'not_reached'
+    PERSISTING_SNAPSHOT = 'persisting_snapshot'
     PREPARING = 'preparing'
+    PERSISTING_REQUEST = 'persisting_request_checkpoint'
     REQUEST_STARTING = 'request_starting'
     AWAITING_RESPONSE = 'awaiting_response'
     RETRY_WAIT = 'retry_wait'
     VALIDATING = 'validating'
+    PUBLISHING_ARTIFACT = 'publishing_artifact'
+    COMPLETING_RUN = 'completing_run'
     SUCCEEDED = 'succeeded'
     LOCAL_FALLBACK = 'local_fallback'
+    REUSED = 'reused'
     FAILED = 'failed'
     CANCELLED = 'cancelled'
     NOT_APPLICABLE = 'not_applicable'
@@ -80,7 +82,9 @@ class PlannedStage:
     def manifest(self):
         return {'stage': self.stage, 'action': self.action.value, 'reason': self.reason,
                 'response_contract_version': RESPONSE_CONTRACT_VERSION, 'response_contract_hash': self.response_hash,
-                'upstream': list(self.upstream), 'fallback_version': FALLBACK_VERSION if self.action is StageAction.LOCAL_FALLBACK else None}
+                'upstream': list(self.upstream), 'fallback_version': FALLBACK_VERSION if (
+                    self.action is StageAction.LOCAL_FALLBACK or
+                    self.action is StageAction.REUSED and self.reason != 'selected_workflow') else None}
 
 
 def _sequence(snapshot):
@@ -110,10 +114,18 @@ class ApplicationExecutionPlan:
     snapshot: ApplicationInputSnapshot = field(repr=False)
     stages: tuple[PlannedStage, ...]
     matching_guard: str | None = field(repr=False)
+    source_run_id: str | None = None
+    reuse: tuple[ReuseSelection, ...] = ()
+    source_snapshot_hash: str | None = None
+    previous_expenditure_uncertain: bool = False
+    storage_root_hash: str | None = None
     plan_hash: str = field(init=False)
 
     def __post_init__(self):
-        if self.stages != _sequence(self.snapshot):
+        selected = {r.stage: r for r in self.reuse}
+        expected = tuple(replace(row, action=StageAction.REUSED) if row.stage in selected else row for row in _sequence(self.snapshot))
+        if (self.stages != expected or len(selected) != len(self.reuse) or
+                not set(selected) <= {s.stage for s in expected} or (self.reuse and not self.source_run_id)):
             raise ApplicationPreparationError('Invalid generation stage sequence')
         object.__setattr__(self, 'plan_hash', text_fingerprint(canonical_json(self._manifest())))
 
@@ -130,10 +142,24 @@ class ApplicationExecutionPlan:
                 'stages': [row.manifest() for row in self.stages],
                 'matching_guard': self.matching_guard,
                 'request_settings': asdict(self.snapshot.configuration.settings),
-                'logical_requests': self.logical_requests, 'maximum_attempts': self.maximum_attempts}
+                'logical_requests': self.logical_requests, 'maximum_attempts': self.maximum_attempts,
+                'source_run_id': self.source_run_id, 'reuse': [asdict(r) for r in self.reuse],
+                'source_snapshot_hash': self.source_snapshot_hash,
+                'previous_expenditure_uncertain': self.previous_expenditure_uncertain,
+                'storage_root_hash': self.storage_root_hash}
 
     def manifest(self):
         return {**self._manifest(), 'plan_hash': self.plan_hash}
+
+
+@dataclass(frozen=True)
+class ReuseSelection:
+    stage: str
+    source_attempt_id: int
+    origin_run_id: str
+    artifact_id: str
+    output_hash: str
+    input_hash: str
 
 
 @dataclass(frozen=True)
@@ -226,6 +252,7 @@ class ApplicationGenerationResult:
     state: GenerationState
     stages: tuple[StageOutcome, ...]
     issues: tuple[str, ...] = ()
+    durable: bool = False
 
     @property
     def artifacts(self):
@@ -263,6 +290,7 @@ class ApplicationGenerationResult:
         return {'execution_id': self.execution_id, 'plan_hash': self.plan_hash, 'application_id': self.application_id,
                 'operation': self.operation.value, 'started_at': self.started_at, 'completed_at': self.completed_at,
                 'state': self.state.value, 'applicable': self.applicable, 'published': False,
+                'durable': self.durable,
                 'provider_invocations': self.provider_invocations, 'usage': asdict(self.usage),
                 'unprocessed_stages': list(self.unprocessed_stages),
                 'stages': [stage.manifest() for stage in self.stages], 'issues': list(self.issues)}
@@ -298,10 +326,13 @@ def _dependencies(plan, execution_id, stage, artifacts):
     required = PROMPT_CONTRACTS[stage].upstream
     selected = tuple(artifacts[name] for name in required)
     for artifact in selected:
-        expected = next((row for row in plan.stages if row.stage == artifact.stage), None)
+        expected = next((row for row in _sequence(plan.snapshot) if row.stage == artifact.stage), None)
+        reuse = next((r for r in plan.reuse if r.stage == artifact.stage), None)
+        lineage = ((artifact.execution_id == execution_id and artifact.plan_hash == plan.plan_hash) if reuse is None else
+            (artifact.execution_id == reuse.origin_run_id and artifact.artifact_id == reuse.artifact_id and
+             artifact.input_hash == reuse.input_hash and artifact.output_hash == reuse.output_hash))
         if (not isinstance(artifact, ApplicationStageArtifact) or expected is None or artifact.action is not expected.action or
-                artifact.application_id != plan.snapshot.application_id or artifact.execution_id != execution_id or
-                artifact.plan_hash != plan.plan_hash or artifact.response_hash != response_contract_hash(artifact.stage) or
+                artifact.application_id != plan.snapshot.application_id or not lineage or artifact.response_hash != response_contract_hash(artifact.stage) or
                 artifact.response_contract_version != RESPONSE_CONTRACT_VERSION or
                 artifact.fallback_version != (FALLBACK_VERSION if expected.action is StageAction.LOCAL_FALLBACK else None) or
                 artifact.contract_version != PROMPT_CONTRACTS[artifact.stage].version or
@@ -320,9 +351,23 @@ def _dependencies(plan, execution_id, stage, artifacts):
     return selected
 
 
+def prepare_stage_input(snapshot, row, upstream):
+    """One authoritative fingerprint calculation for preflight/reuse/execution."""
+    if row.action is StageAction.LOCAL_FALLBACK:
+        dependencies = canonical_json({'stage': row.stage, 'fallback_version': FALLBACK_VERSION,
+            'reason': row.reason, 'response_contract_hash': row.response_hash})
+        return None, dependencies, text_fingerprint(dependencies)
+    prepared = snapshot.prepare_stage(row.stage, upstream)
+    dependencies = canonical_json({**prepared.dependency_manifest,
+        'artifacts': [a.dependency_reference() for a in upstream],
+        'response_contract_version': RESPONSE_CONTRACT_VERSION, 'response_contract_hash': row.response_hash})
+    input_hash = text_fingerprint(dependencies)
+    return replace(prepared, dependency_json=dependencies, input_hash=input_hash), dependencies, input_hash
+
+
 class ApplicationGenerationEngine:
     def __init__(self, applications: ApplicationService, configuration: ApplicationConfigurationService, *,
-                 provider_factory: Callable[[], ApplicationProvider] | None = None, sleeper=sleep):
+                 provider_factory: Callable[[], ApplicationProvider] | None = None, sleeper=sleep, checkpoint_factory=None):
         self.applications = applications
         self.configuration = configuration
         self.provider_factory = provider_factory or (lambda: OpenAIApplicationProvider(configuration.resolve_api_key))
@@ -331,6 +376,11 @@ class ApplicationGenerationEngine:
         self._issued = None
         self._authorised = None
         self._running = False
+        self._checkpoint_factory = checkpoint_factory
+
+    def _issue(self, plan):
+        with self._lock:
+            self._issued, self._authorised = plan, None
 
     def preflight(self, application_id, options=ApplicationGenerationOptions(), **kwargs):
         # Read only; the most recent review supersedes any previous confirmation.
@@ -393,12 +443,19 @@ class ApplicationGenerationEngine:
             self._issued = self._authorised = None
             self._running = True
         try:
-            return self._execute(plan, context, progress_callback)
+            if plan.reuse and self._checkpoint_factory is None:
+                raise ApplicationPreparationError('Verified reuse requires durable execution')
+            checkpoints = self._checkpoint_factory() if self._checkpoint_factory else None
+            try:
+                return self._execute(plan, context, progress_callback, checkpoints)
+            finally:
+                if checkpoints is not None:
+                    checkpoints.close()
         finally:
             with self._lock:
                 self._running = False
 
-    def _execute(self, plan, context, progress_callback):
+    def _execute(self, plan, context, progress_callback, checkpoints=None):
         execution_id = str(uuid4())
         started_at = _now()
         snapshot = plan.snapshot
@@ -441,6 +498,8 @@ class ApplicationGenerationEngine:
 
         def fail(code, *, local=False):
             nonlocal state
+            if checkpoints is not None and checkpoints.failure_code:
+                code = checkpoints.failure_code
             accounting = outcomes[index].accounting
             if local:
                 accounting = replace(accounting, local_failures=accounting.local_failures + 1)
@@ -473,6 +532,10 @@ class ApplicationGenerationEngine:
             return artifact
 
         try:
+            if checkpoints is not None and not context.cancellation_requested and self._applicable(plan):
+                progress(StageState.PERSISTING_SNAPSHOT)
+                if not context.cancellation_requested and self._applicable(plan):
+                    execution_id = checkpoints.start(plan)
             for index, row in enumerate(plan.stages):
                 stage = row.stage
                 if reason := stop_reason():
@@ -483,26 +546,29 @@ class ApplicationGenerationEngine:
                     finish_stop(reason)
                     break
                 try:
+                    original = next(s for s in _sequence(snapshot) if s.stage == stage)
+                    upstream = _dependencies(plan, execution_id, stage, artifacts)
+                    prepared, dependencies, input_hash = prepare_stage_input(snapshot, original, upstream)
+                    outcomes[index] = replace(outcomes[index], dependency_json=dependencies)
+                    if row.action is StageAction.REUSED:
+                        artifact = checkpoints.reuse(row, dependencies, input_hash)
+                        artifacts[stage] = artifact
+                        outcomes[index] = replace(outcomes[index], state=StageState.REUSED, artifact=artifact)
+                        progress(StageState.REUSED)
+                        continue
+                    if checkpoints is not None:
+                        checkpoints.stage_start(row, dependencies, input_hash)
                     if row.action is StageAction.LOCAL_FALLBACK:
-                        dependencies = canonical_json({'stage': stage, 'fallback_version': FALLBACK_VERSION,
-                            'reason': row.reason, 'response_contract_hash': row.response_hash})
                         valid = validate_response(stage, fallback_content(stage), snapshot, local=True)
-                        artifact = artifact_from(valid, row, dependencies, text_fingerprint(dependencies))
+                        artifact = artifact_from(valid, row, dependencies, input_hash)
                         outcomes[index] = replace(outcomes[index], state=StageState.LOCAL_FALLBACK, artifact=artifact,
                                                   dependency_json=dependencies)
+                        if checkpoints is not None:
+                            progress(StageState.PUBLISHING_ARTIFACT)
+                            accounting = checkpoints.publish(artifact, outcomes[index].accounting)
+                            outcomes[index] = replace(outcomes[index], accounting=accounting)
                         progress(StageState.LOCAL_FALLBACK)
                         continue
-                    try:
-                        upstream = _dependencies(plan, execution_id, stage, artifacts)
-                    except (ApplicationPreparationError, KeyError):
-                        fail('invalid_upstream_dependency', local=True)
-                        break
-                    prepared = snapshot.prepare_stage(stage, upstream)
-                    dependencies = canonical_json({**prepared.dependency_manifest,
-                        'artifacts': [a.dependency_reference() for a in upstream],
-                        'response_contract_version': RESPONSE_CONTRACT_VERSION, 'response_contract_hash': row.response_hash})
-                    prepared = replace(prepared, dependency_json=dependencies, input_hash=text_fingerprint(dependencies))
-                    outcomes[index] = replace(outcomes[index], dependency_json=dependencies)
                     if provider is None:
                         if reason := stop_reason():
                             finish_stop(reason)
@@ -529,15 +595,30 @@ class ApplicationGenerationEngine:
                         finish_stop(reason)
                         break
                     accounting = outcomes[index].accounting
+                    if checkpoints is not None:
+                        progress(StageState.PERSISTING_REQUEST, attempt + 1)
+                        if reason := stop_reason():
+                            finish_stop(reason)
+                            break
+                        checkpoints.request_start(prepared, attempt + 1)
+                        if reason := stop_reason():
+                            checkpoints.request_return(accounting, False, False, TokenUsage(), 'stopped_before_invocation')
+                            finish_stop(reason)
+                            break
                     outcomes[index] = replace(outcomes[index], accounting=replace(accounting, logical_starts=1,
                         provider_invocations=accounting.provider_invocations + 1, retries=accounting.retries + int(attempt > 0)))
                     try:
+                        if checkpoints is not None:
+                            checkpoints.mark_invoked()
                         response = provider.request(snapshot.configuration, prepared)
                         if not isinstance(response, AIProviderResponse) or not isinstance(response.usage, TokenUsage):
                             raise AIProviderError(ProviderErrorKind.INVALID_RESPONSE, response_received=True)
                     except AIProviderError as exc:
                         if exc.request_sent:
                             received(exc.usage, exc.kind.value, response_received=exc.response_received)
+                        if checkpoints is not None:
+                            checkpoints.request_return(outcomes[index].accounting, exc.request_sent,
+                                exc.response_received, exc.usage, exc.kind.value)
                         if reason := stop_reason():
                             finish_stop(reason)
                             break
@@ -553,12 +634,16 @@ class ApplicationGenerationEngine:
                     except Exception:
                         # Unknown adapter failures may have sent a request; never retry blindly.
                         received(TokenUsage(), 'unexpected_provider_failure', response_received=False)
+                        if checkpoints is not None:
+                            checkpoints.request_return(outcomes[index].accounting, True, False, TokenUsage(), 'unexpected_provider_failure')
                         if reason := stop_reason():
                             finish_stop(reason)
                         else:
                             fail('unexpected_provider_failure')
                         break
                     received(response.usage, 'validation_pending')
+                    if checkpoints is not None:
+                        checkpoints.request_return(outcomes[index].accounting, True, True, response.usage, None, pending_validation=True)
                     progress(StageState.VALIDATING)
                     try:
                         valid = validate_response(stage, response.text, snapshot)
@@ -566,6 +651,8 @@ class ApplicationGenerationEngine:
                     except (AIResponseError, ApplicationPreparationError, ValueError, TypeError):
                         code = 'invalid_json_response' if prepared.output_category == 'json_object' else 'invalid_latex_response'
                         finish_validation(code)
+                        if checkpoints is not None:
+                            checkpoints.account(outcomes[index].accounting)
                         if reason := stop_reason():
                             finish_stop(reason)
                         else:
@@ -575,6 +662,10 @@ class ApplicationGenerationEngine:
                     accounting = outcomes[index].accounting
                     outcomes[index] = replace(outcomes[index], state=StageState.SUCCEEDED, artifact=artifact,
                                               accounting=replace(accounting, validated_outputs=accounting.validated_outputs + 1))
+                    if checkpoints is not None:
+                        progress(StageState.PUBLISHING_ARTIFACT)
+                        accounting = checkpoints.publish(artifact, outcomes[index].accounting)
+                        outcomes[index] = replace(outcomes[index], accounting=accounting)
                     # Even a response arriving after cancellation is validated and retained.
                     if reason := stop_reason():
                         finish_stop(reason)
@@ -598,5 +689,14 @@ class ApplicationGenerationEngine:
         if not self._applicable(plan):
             state = GenerationState.NOT_APPLICABLE
             issues.append('application_context_changed_or_unavailable')
-        return ApplicationGenerationResult(execution_id, plan.plan_hash, snapshot.application_id,
+        result = ApplicationGenerationResult(execution_id, plan.plan_hash, snapshot.application_id,
             snapshot.operation, started_at, _now(), canonical_json(plan.manifest()), state, tuple(outcomes), tuple(issues))
+        if checkpoints is not None:
+            progress(StageState.COMPLETING_RUN)
+            if result.state is GenerationState.SUCCEEDED and context.cancellation_requested:
+                result = replace(result, state=GenerationState.CANCELLED)
+            if not self._applicable(plan):
+                result = replace(result, state=GenerationState.NOT_APPLICABLE)
+            result = replace(result, issues=tuple(issues))
+            result = checkpoints.finish(result)
+        return result
