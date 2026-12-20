@@ -27,11 +27,15 @@ def desktop_app(project, monkeypatch):
         if QFontDatabase.addApplicationFont(str(font)) >= 0:
             qt.setFont(QFont("Segoe UI", 10))
     provider = Provider()
+    provider.constructions = 0
+    def factory():
+        provider.constructions += 1
+        return provider
     db = project / 'canonical.sqlite3'
     storage = tempfile.TemporaryDirectory(prefix="a6f-", dir=Path.home() / "AppData/Local/Temp" if (Path.home() / "AppData/Local/Temp").is_dir() else None)
     window = MainWindow(project_root=project, database_path=db,
                         application_output_root=Path(storage.name) / "Applications",
-                        application_provider_factory=lambda: provider)
+                        application_provider_factory=factory)
     apps = ApplicationService(db)
     record = apps.create_manual(company='Synthetic Employer', title='Researcher',
                                 description='Laboratory research and quantitative analysis.')
@@ -41,6 +45,7 @@ def desktop_app(project, monkeypatch):
     if window.busy:
         window.request_background_cancellation()
         wait_idle(window)
+    monkeypatch.setattr('jobtool.qt_application_tracking.confirm', lambda *a, **k: True)
     window.close()
     qt.processEvents()
     storage.cleanup()
@@ -80,6 +85,9 @@ def test_generation_confirmation_and_registration(desktop_app, monkeypatch, mode
     assert panel.detail and len(panel.detail.runs) == 1, panel.message_label.text()
     assert len(panel.detail.documents) >= 2, panel.message_label.text()
     assert not apps.get(record.id).submitted
+    assert panel.runs.table.item(0,3).text() not in ("Unknown","0")
+    assert panel.runs.table.item(0,4).text()==str(requests)
+    assert panel.runs.table.item(0,5).text()!="Unknown"
 
 
 def test_list_selection_filter_and_small_window(desktop_app):
@@ -181,6 +189,13 @@ def test_annotated_letter_finalisation_and_resume(desktop_app, monkeypatch):
     wait_idle(window)
     assert panel.review and panel.review.plan, panel.preparation.review_view.toPlainText()
     assert panel.review.plan.logical_requests == 1
+    select_identity(panel.documents.table,original.id)
+    assert panel.review is None
+    panel.confirm_execution()
+    assert not provider.calls
+    select_identity(panel.documents.table,annotated.id)
+    panel.prepare_finalisation(annotated.id); wait_idle(window)
+    assert panel.review.plan.logical_requests == 1
     monkeypatch.setattr(panel, 'confirm_plan', lambda *_: (True, False))
     panel.confirm_execution()
     wait_idle(window, timeout=30)
@@ -197,6 +212,14 @@ def test_annotated_letter_finalisation_and_resume(desktop_app, monkeypatch):
     assert len(provider.calls)==1
     assert len(panel.detail.runs)==2
     assert panel.detail.runs[-1].parent_run_id==run.id
+    child=panel.detail.runs[-1]
+    select_identity(panel.runs.table,run.id)
+    panel.prepare_resume(run.id); wait_idle(window)
+    assert panel.review.plan.logical_requests==0
+    select_identity(panel.runs.table,child.id)
+    assert panel.review is None
+    panel.confirm_execution()
+    assert len(provider.calls)==1
     panel.runs.table.selectRow(0)
     panel.runs.action.setCurrentText("Inspect stages")
     panel.runs.dispatch()
@@ -209,10 +232,14 @@ def test_visual_tabs_and_default_decline(desktop_app, tmp_path, monkeypatch):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialog, QPushButton
     from jobtool.qt_application_views import confirm
-    window, _, _, _ = desktop_app
+    window, _, apps, record = desktop_app
     panel = window.applications_panel
-    panel.table.selectRow(0)
-    wait_idle(window)
+    long_record = apps.create_manual(company='Synthetic international research organisation ' * 4,
+        title='Senior experimental science and quantitative materials characterisation specialist ' * 4,
+        description='A long synthetic vacancy description with accessible wrapping. ' * 80)
+    panel.refresh(); wait_idle(window)
+    select_identity(panel.table,long_record.id); wait_idle(window)
+    select_identity(panel.table,record.id); wait_idle(window)
     panel.preparation.mode.setCurrentIndex(1)
     panel.preparation.register.setChecked(True)
     panel.prepare()
@@ -227,10 +254,12 @@ def test_visual_tabs_and_default_decline(desktop_app, tmp_path, monkeypatch):
     output = Path(os.environ.get('JOBTOOL_VISUAL_OUTPUT', tmp_path / 'visuals'))
     output.mkdir(parents=True, exist_ok=True)
     window.show()
-    sizes = [(820, 600), (1280, 800)]
+    sizes = [(820, 600), (1280, 800), (1920, 1080)]
     if QApplication.platformName() == 'windows':
         screen = window.screen().availableGeometry()
-        sizes = [(820, 600), (min(1280, screen.width()-32), min(800, screen.height()-48))]
+        sizes = list(dict.fromkeys([(820, 600), (min(1280, screen.width()-32), min(800, screen.height()-48)),
+                                   (min(1920, screen.width()-32), min(1080, screen.height()-48))]))
+        print(f'Native screen: {screen.width()}x{screen.height()}, DPR={window.devicePixelRatio()}')
     for width, height in sizes:
         window.resize(width, height)
         QApplication.processEvents()
@@ -250,10 +279,35 @@ def test_visual_tabs_and_default_decline(desktop_app, tmp_path, monkeypatch):
         assert isinstance(dialog, QDialog)
         default = next(btn for btn in dialog.findChildren(QPushButton) if btn.isDefault())
         seen.append(default.text())
+        assert dialog.grab().save(str(output/'paid-confirmation.png'))
         QTest.keyClick(default, Qt.Key.Key_Return)
     QTimer.singleShot(50, decline)
-    assert confirm(panel, 'Synthetic paid plan', 'No live calls', 'Authorise exact plan') is False
+    from jobtool.qt_application_preparation import review_text
+    assert confirm(panel, 'Synthetic paid plan', review_text(panel.review), 'Authorise exact plan') is False
     assert seen == ['Decline']
+    # Long content and the collapsible filters/review pane are inspected separately.
+    select_identity(panel.table,long_record.id); wait_idle(window)
+    panel.tabs.setCurrentIndex(0)
+    QApplication.processEvents()
+    assert window.grab().save(str(output/'long-vacancy-filtered.png'))
+    panel.review_button.setChecked(False); QApplication.processEvents()
+    assert window.grab().save(str(output/'collapsed-review.png'))
+    panel.review_button.setChecked(True)
+    select_identity(panel.table,record.id); wait_idle(window)
+    panel.tabs.setCurrentWidget(panel.documents)
+    panel.documents.tabs.setCurrentIndex(1); wait_idle(window)
+    assert window.grab().save(str(output/'working-copies.png'))
+    # Review a real scrollable form with its fixed Cancel action.
+    from jobtool.qt_application_views import form_dialog
+    from PySide6.QtWidgets import QLineEdit
+    def close_form():
+        dialog=QApplication.activeModalWidget()
+        assert dialog.grab().save(str(output/'scrollable-form.png'))
+        assert next(b for b in dialog.findChildren(QPushButton) if b.text()=='Cancel').isVisible()
+        dialog.reject()
+    QTimer.singleShot(50,close_form)
+    assert not panel.dialog(form_dialog,panel,'Synthetic form',
+        [(f'Long synthetic field {i}',QLineEdit()) for i in range(16)],accept='Continue')
 
 
 def test_approval_compilation_and_explicit_submission(desktop_app, monkeypatch):
@@ -303,24 +357,86 @@ def test_approval_compilation_and_explicit_submission(desktop_app, monkeypatch):
     assert json.loads(submitted.submission_documents_json)[0]['document_id']==pdf.id
 
 
-def test_metadata_listing_performance_and_no_private_payloads(desktop_app):
+def test_metadata_listing_performance_and_no_private_payloads(desktop_app,monkeypatch):
     import time
     window, _, apps, record = desktop_app
-    for i in range(150):
-        apps.create_manual(company=f'Synthetic employer {i}', title='Research', description='Synthetic description ' * 60,
-                           notes='Synthetic private note ' * 40)
-    t0=time.perf_counter()
-    summaries=apps.list_summaries(include_archived=True,metadata_only=True)
-    read_time=time.perf_counter()-t0
-    assert len(summaries)==151
+    from test_ui_filtering import add_job
+    from test_ui_matching import imported
+    from jobtool.services.applications import EventType
+    from jobtool.services.application_generation import GenerationMode, RunStatus
+    from test_ai_application import letter
+    from test_application_execution import start
+    from jobtool.services.application_config import ApplicationOperation
+    service=window.applications_panel.service
+    jid=add_job(window); imported(window,jid,82)
+    match=apps.matching.get_history(jid)[0].attempt_id
+    for i in range(999):
+        a=(apps.create_from_job(jid,assessment_id=match if i%2==0 else None)
+           if i<100 else apps.create_manual(company=f'Synthetic employer {i}', title='Research',
+                    description='Synthetic description ' * 60, notes='Synthetic private note ' * 40))
+        if i%3==0:
+            apps.record_submission(a.id,None,historical_unknown=True)
+            if i%6==0: apps.record_recruitment_event(a.id,EventType.INTERVIEW_SCHEDULED)
+        if i%7==0: apps.set_archived(a.id,True)
+        if i<20:
+            source=window.project_root/f'synthetic-history-{i}.tex'
+            source.write_text(letter()+f'\n% synthetic application {i}',encoding='utf-8')
+            d=service.importer.import_file(a.id,source,'cover_letter',confirmed=True).document
+            if i%2==0: service.documents.approve(a.id,d.id,confirmed=True)
+            if i<5:
+                source2=window.project_root/f'synthetic-history-other-{i}.tex'
+                source2.write_text(letter()+'\n% another version',encoding='utf-8')
+                service.importer.import_file(a.id,source2,'cover_letter',confirmed=True)
+        if i<20 and i%7!=0:
+            r=service.repository.create_run(a.id,GenerationMode.QUICK,plan={})
+            service.repository.transition_run(r.id,RunStatus.FAILED if i%2 else RunStatus.INTERRUPTED)
+    # Real mock-backed generation supplies a real successful and partial run.
+    from jobtool.services.ai_provider import AIProviderError, ProviderErrorKind
+    first=start(service.generation,record,ApplicationOperation.QUICK)
+    assert first.state.value=='succeeded'
+    provider=desktop_app[1]
+    def fail(prepared):
+        if prepared.stage=='P07':raise AIProviderError(ProviderErrorKind.REFUSAL,response_received=True)
+    provider.hook=fail
+    second=start(service.generation,record,ApplicationOperation.QUICK)
+    provider.hook=None
+    assert second.state.value=='partial'
+    service.documents.register_generated(record.id,first.execution_id)
+    from contextlib import contextmanager
+    import jobtool.services.applications as domain
+    queries=[]; connect=domain.connect
+    @contextmanager
+    def traced(*args,**kwargs):
+        with connect(*args,**kwargs) as db:
+            db.set_trace_callback(queries.append)
+            yield db
+    with monkeypatch.context() as patch:
+        patch.setattr(domain,'connect',traced)
+        patch.setattr(service.documents,'inspect',lambda *a,**k:pytest.fail('Summary reads document bodies'))
+        t0=time.perf_counter()
+        summaries=apps.list_summaries(include_archived=True,metadata_only=True)
+        read_time=time.perf_counter()-t0
+    selects=sum('SELECT' in query.upper() for query in queries)
+    assert selects<=5, queries
+    assert len(summaries)==1000
     assert all(s.application.vacancy.description is None and s.application.notes is None for s in summaries)
     panel=window.applications_panel
     t0=time.perf_counter()
     panel.refresh()
     wait_idle(window)
     elapsed=time.perf_counter()-t0
-    assert panel.table.rowCount()==151
-    print(f'Phase 6F synthetic 151 applications: metadata={read_time:.3f}s UI refresh={elapsed:.3f}s')
+    assert panel.table.rowCount()==1000-143
+    t0=time.perf_counter(); panel.archive_filter.setCurrentIndex(2); panel.search.setText('Synthetic employer 99')
+    filter_time=time.perf_counter()-t0
+    assert panel.table.rowCount()>0
+    panel.search.clear()
+    t0=time.perf_counter(); panel.table.sortItems(0); sort_time=time.perf_counter()-t0
+    t0=time.perf_counter(); select_identity(panel.table,record.id); wait_idle(window); detail_time=time.perf_counter()-t0
+    assert len(panel.detail.runs)==2
+    t0=time.perf_counter(); service.documents.list_versions(record.id); docs_time=time.perf_counter()-t0
+    t0=time.perf_counter(); service.repository.run_history(record.id); runs_time=time.perf_counter()-t0
+    t0=time.perf_counter(); apps.event_history(record.id); events_time=time.perf_counter()-t0
+    print(f'Phase 6F.1 synthetic 1000 applications: metadata={read_time:.3f}s SELECTs={selects} UI refresh={elapsed:.3f}s filter={filter_time:.3f}s sort={sort_time:.3f}s detail={detail_time:.3f}s docs={docs_time:.3f}s runs={runs_time:.3f}s events={events_time:.3f}s')
 
 
 def test_cooperative_cancel_and_global_gate(desktop_app, monkeypatch):
@@ -436,3 +552,388 @@ def test_full_matched_desktop_workflow(desktop_app, monkeypatch):
     stored=apps.get(aid)
     assert stored.submitted and json.loads(stored.submission_match_json)['score']==88
     assert {d['document_id'] for d in json.loads(stored.submission_documents_json)}=={edited.id,pdf.id}
+
+def select_identity(table,identity):
+    from PySide6.QtCore import Qt
+    for row in range(table.rowCount()):
+        if table.item(row,0).data(Qt.ItemDataRole.UserRole)==identity:
+            table.selectRow(row)
+            return
+    pytest.fail(f"Identity {identity} is not selectable")
+
+
+def test_same_path_restore_clears_application_context(desktop_app,monkeypatch):
+    from PySide6.QtWidgets import QFileDialog,QMessageBox
+    from jobtool.data import initialize
+    from jobtool.services.application_workspace import ApplicationWorkspace
+    from test_ai_application import letter
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel
+    select_identity(panel.table,record.id); wait_idle(window)
+    source=window.project_root/'old.tex'; source.write_text(letter(),encoding='utf-8')
+    old=panel.service.importer.import_file(record.id,source,'cover_letter',confirmed=True).document
+    panel.refresh(); wait_idle(window)
+    panel.preparation.guidance.setPlainText('Old application guidance')
+    panel.tracking.notes.setPlainText('Unsaved old notes')
+    panel.prepare(); wait_idle(window)
+    review,revision=panel.review,panel.revision
+    assert review.plan
+    panel.documents.status.setText('Old inspection'); panel.runs.detail.setPlainText('Old run data')
+    panel._pending_document=old.id; panel._pending_selection_id=record.id
+    backup=window.project_root/'replacement.sqlite3'; initialize(backup)
+    replacement=ApplicationWorkspace(backup,window.project_root,output_root=panel.service.generation.store.root)
+    new=replacement.apps.create_manual(company='Replacement employer',title='Replacement role',description='New synthetic evidence.')
+    assert new.id==record.id and new.storage_key!=record.storage_key
+    new_doc=replacement.importer.import_file(new.id,source,'cover_letter',confirmed=True).document
+    assert new_doc.id==old.id
+    monkeypatch.setattr(QFileDialog,'getOpenFileName',lambda *a,**k:(str(backup),''))
+    monkeypatch.setattr(QMessageBox,'question',lambda *a,**k:QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox,'information',lambda *a,**k:None)
+    monkeypatch.setattr('jobtool.qt_application_tracking.confirm',lambda *a,**k:False)
+    window.restore()
+    assert window.database_generation==0 and panel.tracking.drafts[record.id]=='Unsaved old notes'
+    monkeypatch.setattr('jobtool.qt_application_tracking.confirm',lambda *a,**k:True)
+    window.restore(); wait_idle(window,timeout=30)
+    assert window.database_generation==1 and window._db_available
+    assert panel.current_id is None and not panel.review and not panel.tracking.drafts
+    assert not panel.preparation.guidance.toPlainText() and not panel._guidance
+    assert panel._pending_document is None and 'Old' not in panel.runs.detail.toPlainText()
+    select_identity(panel.table,new.id); wait_idle(window)
+    assert panel.detail.record.storage_key==new.storage_key
+    assert not panel.tracking.notes.toPlainText()
+    panel._review_loaded(review,new.id,revision)
+    assert panel.review is None
+    panel.documents.approve(old)
+    assert not window.busy and not replacement.repository.get_document(new.id,new_doc.id).approved
+    panel.confirm_execution()
+    assert not provider.calls and provider.constructions==0
+
+
+def test_modal_gate_and_note_drafts(desktop_app,monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from test_ui_filtering import wait_until
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel
+    other=apps.create_manual(company='Other',title='Other role')
+    panel.refresh(); wait_idle(window)
+    select_identity(panel.table,record.id); wait_idle(window)
+    panel.tracking.notes.setPlainText('First draft')
+    panel.preparation.guidance.setPlainText('First guidance')
+    select_identity(panel.table,other.id); wait_idle(window)
+    assert not panel.tracking.notes.toPlainText() and not panel.preparation.guidance.toPlainText()
+    panel.tracking.notes.setPlainText('Other draft'); panel.preparation.guidance.setPlainText('Other guidance')
+    select_identity(panel.table,record.id); wait_idle(window)
+    assert panel.tracking.notes.toPlainText()=='First draft'
+    assert panel.preparation.guidance.toPlainText()=='First guidance'
+    entered,release=threading.Event(),threading.Event()
+    real=panel.service.apps.update_notes
+    def blocked(*a,**k):
+        entered.set(); assert release.wait(5); return real(*a,**k)
+    monkeypatch.setattr(panel.service.apps,'update_notes',blocked)
+    panel.tracking.save_notes()
+    try:
+        wait_until(entered.is_set)
+        panel.tracking.notes.setPlainText('Newer draft')
+        panel.search.setText('Other')
+        assert panel.current_id==record.id
+    finally:
+        release.set()
+    wait_idle(window)
+    assert apps.get(record.id).notes=='First draft'
+    assert panel.tracking.drafts[record.id]=='Newer draft'
+    panel.search.clear(); wait_idle(window)
+    select_identity(panel.table,record.id); wait_idle(window)
+    assert panel.tracking.notes.toPlainText()=='Newer draft'
+    monkeypatch.setattr(QFileDialog,'getOpenFileName',lambda *a,**k:pytest.fail('Restore admitted during modal'))
+    def confirm(*a,**k):
+        assert window.busy
+        select_identity(panel.table,other.id)
+        assert panel.current_id==record.id
+        window.restore()
+        return True
+    monkeypatch.setattr('jobtool.qt_application_tracking.confirm',confirm)
+    panel.tracking.action.setCurrentText('Archive / restore')
+    panel.tracking.dispatch(); wait_idle(window)
+    assert apps.get(record.id).archived_at and not apps.get(other.id).archived_at
+    assert panel.tracking.drafts[other.id]=='Other draft'
+    assert not provider.calls
+
+
+def test_preflight_invalidations_and_picker_cancel(desktop_app,monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel
+    select_identity(panel.table,record.id); wait_idle(window)
+    prep=panel.preparation
+    prep._set_files('style',(Path('synthetic.tex'),))
+    revision=panel.revision
+    monkeypatch.setattr(QFileDialog,'getOpenFileNames',lambda *a,**k:([],''))
+    prep._choose_files('style')
+    assert prep.style_files==(Path('synthetic.tex'),) and panel.revision==revision
+    prep._set_files('style',())
+    panel.prepare(); wait_idle(window)
+    assert panel.review.plan
+    prep.mode.setCurrentIndex(1)
+    assert panel.review is None
+    panel.confirm_execution()
+    assert not provider.calls and provider.constructions==0
+    prep.cv.setText('nonexistent-master.tex')
+    panel.prepare(); wait_idle(window)
+    assert panel.review and panel.review.plan is None
+    assert not panel.preparation.execute.isEnabled()
+    assert not panel.detail.runs
+
+
+def test_recovery_generation_and_document_confirmation(desktop_app,monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from test_application_execution import SimulatedInterruption,execute
+    from jobtool.services.application_checkpoints import DurableCheckpoints
+    from jobtool.services.application_documents import ApplicationDocuments
+    from jobtool.services.application_document_import import ApplicationDocumentImport
+    from test_application_documents import Crash
+    from test_ai_application import letter
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel
+    select_identity(panel.table,record.id); wait_idle(window)
+    service=panel.service; generation=service.generation
+    def interruption(point):
+        if point=='after_request_checkpoint':raise SimulatedInterruption()
+    generation.engine._checkpoint_factory=lambda:DurableCheckpoints(generation.repository,generation.applications,generation.store,fault=interruption)
+    with pytest.raises(SimulatedInterruption):
+        execute(generation,generation.preflight(record.id).plan)
+    run=generation.repository.run_history(record.id)[0]
+    baseline=provider.constructions
+    panel.refresh(); wait_idle(window)
+    monkeypatch.setattr('jobtool.qt_application_runs.text_dialog',lambda *a,**k:None)
+    monkeypatch.setattr('jobtool.qt_application_runs.confirm',lambda *a,**k:False)
+    panel.runs.recovery(run); wait_idle(window)
+    assert generation.repository.get_run(run.id).status==run.status
+    assert 'uncertain' in panel.runs.detail.toPlainText().lower()
+    monkeypatch.setattr('jobtool.qt_application_runs.confirm',lambda *a,**k:True)
+    panel.runs.recovery(run); wait_idle(window)
+    assert generation.repository.get_run(run.id).status.value=='interrupted'
+    assert provider.constructions==baseline
+    def fault(point):
+        if point=='staged':raise Crash()
+    broken=ApplicationDocuments(generation,fault=fault)
+    source=window.project_root/'recovery.tex'; source.write_text(letter(),encoding='utf-8')
+    original=source.read_bytes()
+    with pytest.raises(Crash):
+        ApplicationDocumentImport(broken).import_file(record.id,source,'cover_letter',confirmed=True)
+    pending=service.repository.document_history(record.id)[0]
+    panel.refresh(); wait_idle(window)
+    monkeypatch.setattr('jobtool.qt_application_documents.text_dialog',lambda *a,**k:None)
+    monkeypatch.setattr(QInputDialog,'getItem',lambda parent,title,prompt,items,*a,**k:(items[0],True))
+    monkeypatch.setattr('jobtool.qt_application_documents.confirm',lambda *a,**k:False)
+    panel.documents.recovery(); wait_idle(window)
+    assert service.repository.get_document(record.id,pending.id)==pending
+    monkeypatch.setattr('jobtool.qt_application_documents.confirm',lambda *a,**k:True)
+    panel.documents.recovery(); wait_idle(window)
+    doc=service.repository.get_document(record.id,pending.id)
+    assert doc.publication_status.value=='published'
+    assert source.read_bytes()==original and provider.constructions==baseline
+    assert not apps.get(record.id).submitted
+
+
+def test_historical_inspection_and_external_editor(desktop_app,monkeypatch):
+    from PySide6.QtWidgets import QFileDialog,QInputDialog
+    from test_ai_application import letter
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    folder=window.project_root/'Historical records'; folder.mkdir()
+    source=folder/'historical.tex'; source.write_text(letter(),encoding='utf-8')
+    (folder/'unrelated.bin').write_bytes(b'unsupported')
+    original=source.read_bytes()
+    monkeypatch.setattr(QFileDialog,'getExistingDirectory',lambda *a,**k:str(folder))
+    monkeypatch.setattr('jobtool.qt_application_documents.text_dialog',lambda *a,**k:None)
+    monkeypatch.setattr(QInputDialog,'getItem',lambda parent,title,prompt,items,*a,**k:(items[0],False))
+    panel.documents.inspect_historical_folder(); wait_idle(window)
+    assert not panel.detail.documents
+    monkeypatch.setattr('jobtool.qt_application_documents.form_dialog',lambda *a,**k:True)
+    panel.documents.import_selected(source,record.id); wait_idle(window)
+    doc=panel.detail.documents[0].document; assert doc.actual_created_at is None
+    panel.documents.import_selected(source,record.id); wait_idle(window)
+    assert len(panel.detail.documents)==1 and source.read_bytes()==original
+    select_identity(panel.documents.table,doc.id)
+    panel.documents.action.setCurrentText('Create working copy'); panel.documents.dispatch(); wait_idle(window)
+    copy=panel.documents.copies[0]
+    editor=folder/'Éditeur synthétique.exe'; editor.write_bytes(b'not launched')
+    launches=[]
+    panel.service.external.popen=lambda args,**kw:launches.append((args,kw))
+    def form(arguments,remember=True):
+        def fill(parent,title,fields,**k):
+            controls=dict(fields)
+            controls['Editor executable (blank = system default)'].setText(str(editor))
+            controls['Arguments (JSON list; one {file})'].setText(arguments)
+            controls[''].setChecked(remember)
+            return True
+        return fill
+    monkeypatch.setattr('jobtool.qt_application_documents.form_dialog',form('{"{file}": 1}'))
+    panel.documents.editor_dialog(copy,{}); wait_idle(window)
+    assert not launches and 'Invalid editor arguments' in panel.message_label.text()
+    monkeypatch.setattr('jobtool.qt_application_documents.form_dialog',form('["--edit", "{file}"]'))
+    panel.documents.editor_dialog(copy,{}); wait_idle(window)
+    assert launches[0][0]==[str(editor),'--edit',str(copy.path)]
+    assert launches[0][1]['shell'] is False
+    assert panel.service.tool_settings()['editor']['arguments']==['--edit','{file}']
+    assert len(panel.detail.documents)==1 and source.read_bytes()==original
+    assert not apps.get(record.id).submitted and not provider.calls
+
+
+def test_approval_warning_change_requires_new_confirmation(desktop_app,monkeypatch):
+    from test_ai_application import letter
+    from test_application_documents import FakeProcess,fake_compiler
+    from jobtool.services.application_compilation import ApplicationCompilation,CompilerSettings
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    source=window.project_root/'source.tex'; source.write_text(letter(),encoding='utf-8')
+    doc=panel.service.importer.import_file(record.id,source,'cover_letter',confirmed=True).document
+    compiler=ApplicationCompilation(panel.service.documents,popen=lambda *a,**k:FakeProcess('warnings',*a,**k))
+    config=CompilerSettings(fake_compiler(window.project_root))
+    result=compiler.compile(record.id,doc.id,config,acknowledged=True)
+    assert result.pdf_document_id
+    panel.refresh(); wait_idle(window)
+    pdf=next(r.document for r in panel.detail.documents if r.document.id==result.pdf_document_id)
+    managed=panel.service.documents.inspect(record.id,doc.id).path
+    def modify(*a,**k):
+        managed.write_bytes(b'changed after warning review')
+        return True
+    monkeypatch.setattr('jobtool.qt_application_documents.confirm',modify)
+    panel.documents.approve(pdf); wait_idle(window)
+    assert not panel.service.repository.get_document(record.id,pdf.id).approved
+    assert 'warnings changed' in panel.message_label.text()
+    monkeypatch.setattr('jobtool.qt_application_documents.confirm',lambda *a,**k:True)
+    panel.documents.approve(pdf); wait_idle(window)
+    assert panel.service.repository.get_document(record.id,pdf.id).approved
+    assert not apps.get(record.id).submitted and not provider.calls
+
+
+def test_close_during_paid_confirmation_declines(desktop_app,monkeypatch):
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    window.show(); panel.prepare(); wait_idle(window)
+    def close(*a):
+        window.close()
+        assert window.closing_after_task
+        return True
+    monkeypatch.setattr(panel,'confirm_plan',close)
+    panel.confirm_execution()
+    from test_ui_filtering import wait_until
+    wait_until(lambda:not window.isVisible())
+    assert not provider.calls and provider.constructions==0
+    assert not panel.service.repository.run_history(record.id)
+
+def test_hidden_completion_and_worker_error(desktop_app,monkeypatch):
+    from test_ui_filtering import wait_until
+    from jobtool.services.applications import ApplicationError
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    entered,release=threading.Event(),threading.Event()
+    real=panel.service.apps.update_notes
+    def write(s,c):
+        assert threading.get_ident()!=main
+        entered.set(); assert release.wait(5)
+        return real(record.id,'Background mutation')
+    main=threading.get_ident()
+    assert panel.perform('Background mutation',write,lambda _:panel.refresh_after('Saved'))
+    try:
+        wait_until(entered.is_set)
+        window.workspace_tabs.setCurrentWidget(window.jobs_panel)
+        assert window.busy and not window.jobs_panel.application_button.isEnabled()
+    finally:release.set()
+    wait_idle(window)
+    assert apps.get(record.id).notes=='Background mutation'
+    assert window.workspace_tabs.currentWidget() is window.jobs_panel
+    for target in (window.matching_panel,panel,window.jobs_panel,panel):
+        window.workspace_tabs.setCurrentWidget(target); wait_idle(window)
+    select_identity(panel.table,record.id); wait_idle(window)
+    assert panel.detail.record.notes=='Background mutation'
+    def fail(*a):raise ApplicationError('Synthetic safe failure')
+    assert panel.perform('Failing operation',fail,lambda _:pytest.fail('Unexpected success'))
+    wait_idle(window)
+    assert 'Synthetic safe failure' in panel.message_label.text() and panel.new.isEnabled()
+    with monkeypatch.context() as patch:
+        patch.setattr(panel.service,'summaries',fail)
+        panel.refresh(); wait_idle(window)
+        assert panel.table.rowCount()==0 and panel.detail is None
+        assert 'unavailable' in panel.metrics.text()
+    panel.refresh(); wait_idle(window)
+    assert panel.table.rowCount()==1 and not provider.calls
+
+
+@pytest.mark.parametrize('cancellable',[True,False])
+def test_close_waits_for_active_operation(desktop_app,monkeypatch,cancellable):
+    from PySide6.QtWidgets import QMessageBox
+    from test_ui_filtering import wait_until
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    window.show()
+    entered,release=threading.Event(),threading.Event()
+    checkpoint=[]
+    def work(s,c):
+        entered.set(); assert release.wait(5)
+        checkpoint.append(c.cancellation_requested)
+        if not c.cancellation_requested:s.apps.update_notes(record.id,'Settled publication surrogate')
+        return True
+    assert panel.perform('Synthetic safe settlement',work,lambda _:None,cancellable=cancellable)
+    monkeypatch.setattr(QMessageBox,'question',lambda *a,**k:QMessageBox.StandardButton.Yes)
+    try:
+        wait_until(entered.is_set)
+        window.close()
+        assert window.isVisible() and window.closing_after_task
+    finally:release.set()
+    wait_idle(window)
+    wait_until(lambda:not window.isVisible())
+    assert checkpoint==[cancellable]
+    assert apps.get(record.id).notes==(None if cancellable else 'Settled publication surrogate')
+    assert not provider.calls
+
+
+def test_historical_submission_corrections_and_repeated_events(desktop_app,monkeypatch):
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    def form(parent,title,fields,**k):
+        controls=dict(fields)
+        if title=='Record actual submission':
+            controls[''].setChecked(True)
+        elif title=='Correct submission history':
+            controls[''].setChecked(False); controls['Date'].setText('2025-01-03')
+            controls['Reason / note'].setText('Synthetic corrected date')
+        elif title=='Reverse falsely recorded submission':
+            controls['Required reason'].setText('Synthetic mistaken record')
+        elif title=='Record recruitment event':
+            controls['Event'].setCurrentText('Response received'); controls['Actual date (blank = unknown)'].clear()
+        return True
+    monkeypatch.setattr('jobtool.qt_application_tracking.form_dialog',form)
+    monkeypatch.setattr('jobtool.qt_application_tracking.confirm',lambda *a,**k:True)
+    panel.tracking.submission(); wait_idle(window)
+    assert apps.get(record.id).submitted and apps.get(record.id).applied_at is None
+    panel.tracking.action.setCurrentText('Correct submission'); panel.tracking.dispatch(); wait_idle(window)
+    assert apps.get(record.id).applied_at=='2025-01-03'
+    panel.tracking.action.setCurrentText('Recruitment event')
+    for _ in range(2):panel.tracking.dispatch(); wait_idle(window)
+    assert sum(e.event_type=='response_received' for e in apps.event_history(record.id))==2
+    panel.tracking.action.setCurrentText('Reverse false submission'); panel.tracking.dispatch(); wait_idle(window)
+    assert not apps.get(record.id).submitted
+    assert sum(e.event_type=='submission_corrected' for e in apps.event_history(record.id))==2
+    panel.archive_filter.setCurrentIndex(2)
+    panel.tracking.action.setCurrentText('Archive / restore'); panel.tracking.dispatch(); wait_idle(window)
+    assert apps.get(record.id).archived_at
+    panel.tracking.dispatch(); wait_idle(window)
+    assert not apps.get(record.id).archived_at and not provider.calls
+
+
+def test_no_provider_without_credentials_or_archived_application(desktop_app,monkeypatch):
+    window,provider,apps,record=desktop_app
+    panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
+    monkeypatch.setattr(panel.service.config.provider,'_environ',{})
+    panel.prepare(); wait_idle(window)
+    assert panel.review and panel.review.plan is None
+    panel.confirm_execution()
+    assert provider.constructions==0
+    apps.set_archived(record.id,True)
+    panel.archive_filter.setCurrentIndex(2)
+    panel.refresh(); wait_idle(window)
+    select_identity(panel.table,record.id); wait_idle(window)
+    panel.prepare(); panel.confirm_execution()
+    assert not panel.review and not panel.preparation.preflight.isEnabled() and provider.constructions==0

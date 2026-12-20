@@ -368,6 +368,16 @@ class ApplicationGenerationService:
             require_application(db, application_id)
             return tuple(_run(r) for r in db.execute("SELECT * FROM application_generation_runs WHERE application_id=? ORDER BY created_at,id", (application_id,)))
 
+    def application_stage_history(self, application_id):
+        """One metadata-only read, scoped to the selected application's runs."""
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN")
+            require_application(db, application_id)
+            return tuple(_stage(row) for row in db.execute(
+                """SELECT s.* FROM application_generation_stages s
+                   JOIN application_generation_runs r ON r.id=s.run_id
+                   WHERE r.application_id=? ORDER BY s.id""", (application_id,)))
+
     def transition_run(self, run_id, status: RunStatus, *, summary=None, error_code=None):
         _enum(status, RunStatus)
         if error_code is not None:

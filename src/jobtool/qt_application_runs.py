@@ -40,25 +40,29 @@ class RunsPane(QWidget):
         row=QHBoxLayout(); self.action=combo(("Inspect stages","Register available documents","Resume review","Recovery inspection","Preview verified artifact","Run provenance"))
         row.addWidget(self.action,1); button("Go",self.dispatch,row)
         layout.addLayout(row)
-        self.table=table(("Created","Mode","Outcome","Completed stages","New invocations","Tokens","Parent"))
+        self.table=table(("Created","Mode","Outcome","Completed","Invocations","Tokens","Parent"))
         for i,width in enumerate((125,75,95,115,110,95,105)): self.table.setColumnWidth(i,width)
         layout.addWidget(self.table,1)
         self.detail=plain("Select a run to inspect its stages or recover retained output.")
         layout.addWidget(self.detail,1)
+        self.table.itemSelectionChanged.connect(lambda: self.detail.setPlainText(
+            "Select an action to inspect the chosen run." if self.chosen() else
+            "Select a run to inspect its stages or recover retained output."))
 
-    def set_rows(self,rows,identity=None):
+    def set_rows(self,rows,identity=None,*,metrics=()):
         self.rows=rows
+        counts={m.run_id:m for m in metrics}
         values=[]
         for r in rows:
-            summary=meta(r.summary_json)
-            stages=summary.get("stages",())
-            completed=sum(s.get("state") in {"succeeded","reused","local_fallback","completed"} for s in stages)
-            tokens=summary.get("usage",{}).get("total_tokens",{}).get("total")
-            usage=summary.get("usage",{}).get("total_tokens",{})
-            token_text="Unknown" if tokens is None else str(tokens)+(" (partial)" if usage.get("reported_requests",0)<summary.get("usage",{}).get("request_attempts",0) else "")
-            values.append((r.id,(date_cell(r.created_at),human(r.mode),human(r.status),(completed if stages else "Unknown",completed if stages else -1),
-                (summary.get("provider_invocations","Unknown"),summary.get("provider_invocations",-1)),(token_text,tokens if tokens is not None else -1),
-                r.parent_run_id[:8] if r.parent_run_id else "—")))
+            m=counts.get(r.id)
+            completed=m.completed if m else None
+            invocations=m.invocations if m else None
+            tokens=m.total_tokens if m else None
+            token_text=("Unknown" if tokens is None else str(tokens)+(" (partial)" if m.uncertain else ""))
+            values.append((r.id,(date_cell(r.created_at),human(r.mode),human(r.status),
+                (completed if completed is not None else "Unknown",completed if completed is not None else -1),
+                (invocations if invocations is not None else "Unknown",invocations if invocations is not None else -1),
+                (token_text,tokens if tokens is not None else -1),r.parent_run_id[:8] if r.parent_run_id else "—")))
         fill(self.table,values,identity=identity)
 
     def chosen(self):
@@ -77,36 +81,37 @@ class RunsPane(QWidget):
                     +(f" · {human(s.error_code)}" if s.error_code else "") for s in stages))
             p.perform("Reading run stage metadata",lambda s,c:s.repository.stage_history(rid),show)
         elif action=="Register available documents":
-            if confirm(self,"Register verified artifacts","Register independently verified document outputs as immutable versions. Incomplete runs remain incomplete. No approval or submission.","Register"):
+            if p.dialog(confirm,self,"Register verified artifacts","Register independently verified document outputs as immutable versions. Incomplete runs remain incomplete. No approval or submission.","Register"):
                 p.perform("Registering verified generation artifacts",lambda s,c:s.documents.register_generated(identity,rid),
                           lambda result:p.refresh_after(f"Registered {len(result.documents)} version(s) · {'complete package' if result.complete else 'partial / selected outputs'}"
                               +(" · "+", ".join(result.issues) if result.issues else ""),run=rid,document=result.review_letter_id))
         elif action=="Resume review":
             choices=["Retained frozen inputs","Current preparation selections","Fresh run using retained inputs"]
             if run.mode.value=="finalise": choices.remove("Current preparation selections")
-            item,ok=QInputDialog.getItem(self,"Resume generation","Input policy",choices,0,False)
+            item,ok=p.dialog(QInputDialog.getItem,self,"Resume generation","Input policy",choices,0,False,declined=("",False))
             if ok:p.prepare_resume(rid,current=item.startswith("Current"),force=item.startswith("Fresh"))
         elif action=="Recovery inspection":
             self.recovery(run)
         elif action=="Preview verified artifact":
-            stage,ok=QInputDialog.getItem(self,"Select verified artifact","Stage",tuple(STAGES),7,False)
-            if ok:p.perform("Verifying retained artifact",lambda s,c:s.artifact_preview(identity,rid,stage),lambda text:text_dialog(self,f"{stage} — retained artifact",text,mono=True))
+            stage,ok=p.dialog(QInputDialog.getItem,self,"Select verified artifact","Stage",tuple(STAGES),7,False,declined=("",False))
+            if ok:p.perform("Verifying retained artifact",lambda s,c:s.artifact_preview(identity,rid,stage),lambda text:p.dialog(text_dialog,self,f"{stage} — retained artifact",text,mono=True))
         elif action=="Run provenance":
             plan=meta(run.plan_json); config=plan.get("inputs",{}).get("configuration",{})
-            text_dialog(self,"Run provenance (metadata only)",f"Run {rid}\nParent: {run.parent_run_id or 'None'}\nChildren: "
+            p.dialog(text_dialog,self,"Run provenance (metadata only)",f"Run {rid}\nParent: {run.parent_run_id or 'None'}\nChildren: "
                 +", ".join(r.id for r in self.rows if r.parent_run_id==rid)+f"\nOutcome: {human(run.status)}\n"
                 +json.dumps({"plan_hash":plan.get("plan_hash"),"configuration":config,"inputs":plan.get("inputs",{}),"stages":plan.get("stages",[])},indent=2,ensure_ascii=False),mono=True)
 
     def recovery(self,run):
         p=self.panel
+        if run not in self.rows or run.application_id!=p.current_id:return
         def inspected(r):
             content=f"{human(r.status)} · {'Active storage owner' if r.active_owner else 'Storage not owned'}\nFrozen snapshot: {'verified' if r.snapshot_available else 'unavailable'}\nVerified retained artifacts: {r.recoverable_artifacts}\n"
             content+=usage_text(r.usage)+"\n"+("Uncertain expenditure; do not assume zero.\n" if r.uncertain_expenditure else "")
             content+="\n".join(f"{f.stage or 'Run'}: {human(f.code)}"+(" · recoverable" if f.recoverable else "") for f in r.findings)
             self.detail.setPlainText(content)
-            if not r.active_owner and r.status.value in {"planned","running"} and confirm(self,"Reconcile interrupted generation",content+"\nNo provider requests will be made; conflicting files are preserved.","Reconcile"):
+            if not r.active_owner and r.status.value in {"planned","running"} and p.dialog(confirm,self,"Reconcile interrupted generation",content+"\nNo provider requests will be made; conflicting files are preserved.","Reconcile"):
                 p.perform("Reconciling durable checkpoints",lambda s,c:s.generation.recovery.reconcile(run.id,confirmed=True),
-                          lambda _:p.refresh_after("Reconciliation settled; review a linked resume",run=run.id))
+                          lambda r:p.refresh_after(f"Recovery: {human(r.status)}; {len(r.findings)} finding(s)",run=run.id))
             else:
-                text_dialog(self,"Generation recovery inspection",content)
+                p.dialog(text_dialog,self,"Generation recovery inspection",content)
         p.perform("Inspecting durable generation",lambda s,c:s.generation.recovery.inspect_run(run.id),inspected)

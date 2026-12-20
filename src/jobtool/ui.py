@@ -70,6 +70,7 @@ class MainWindow(QMainWindow):
         self._background_cancelled = False
         self._workspace_dirty = True
         self._matching_dirty = True
+        self.database_generation = 0
         self._pending_matching_selection = None
         self._pending_detail = None
         self._detail_dirty = False
@@ -259,7 +260,7 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def update_actions(self):
-        enabled = not self.busy
+        enabled = not self.busy and not self.closing_after_task
         for button in self.database_buttons:
             button.setEnabled(enabled)
         scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
@@ -362,7 +363,9 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self._close_when_idle = False
-            if self.applications_panel.tracking.close_check():
+            if self.applications_panel.dialog(self.applications_panel.tracking.close_check,
+                                              require_visible=False,declined=False):
+                self.applications_panel.tracking.drafts.clear()
                 event.accept()
             else:
                 event.ignore()
@@ -380,6 +383,8 @@ class MainWindow(QMainWindow):
             if cancellable:
                 self.request_background_cancellation()
             self.task_status.setText("Closing after the current operation finishes…")
+            self.update_actions()
+            self._maybe_close_when_idle()
         else:
             self._close_when_idle = False
         event.ignore()
@@ -387,7 +392,7 @@ class MainWindow(QMainWindow):
     def _maybe_close_when_idle(self):
         if (self._close_when_idle and not self._threads and self.filtering_panel.phase is ScreeningPhase.IDLE
                 and self.matching_panel.phase is MatchingPhase.IDLE and self.applications_panel.phase == "idle"):
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, lambda: self.close() if self._close_when_idle else None)
 
     def _finish_task(self, thread, *, silent=False):
         thread.wait()
@@ -561,7 +566,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Scraping failed", text)
         if self._close_when_scrape_done:
             self._close_when_scrape_done = False
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, lambda: self.close() if self._close_when_idle else None)
 
     def show_readiness(self):
         lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]
@@ -603,19 +608,20 @@ class MainWindow(QMainWindow):
         self.filtering_panel.config_label.setText("Inspecting screening configuration and canonical database…")
         self.jobs_panel.count_label.setText("Loading canonical vacancies…")
         database, root = self.db_path, self.project_root
+        epoch = self.database_generation
         if matching_visible:
             self._matching_dirty = False
             options = self.matching_panel.config_options()
             self.matching_panel.config_label.setText("Inspecting matching configuration and canonical vacancies…")
             self.run_background("Inspecting matching workspace…", lambda _ctx: (read_desktop_workspace(database, root, options),
                                              ApplicationService(database).list_summaries(include_archived=True, metadata_only=True)), None,
-                                result_callback=lambda result: self._workspace_loaded(database, result, combined=True), silent=True)
+                                result_callback=lambda result: self._workspace_loaded(database, result, combined=True, epoch=epoch), silent=True)
         else:
             self.run_background("Inspecting screening workspace…", lambda _ctx: read_workspace(database, root), None,
-                                result_callback=lambda result: self._workspace_loaded(database, result), silent=True)
+                                result_callback=lambda result: self._workspace_loaded(database, result, epoch=epoch), silent=True)
 
-    def _workspace_loaded(self, database, result, *, combined=False):
-        if database != self.db_path:
+    def _workspace_loaded(self, database, result, *, combined=False, epoch=None):
+        if database != self.db_path or (epoch is not None and epoch != self.database_generation):
             self._workspace_dirty = True
             self._matching_dirty = True
             return
@@ -705,7 +711,10 @@ class MainWindow(QMainWindow):
             return
         self._detail_dirty = False
         database = self.db_path
+        epoch = self.database_generation
         def loaded(result):
+            if epoch != self.database_generation:
+                return
             if result.state is TaskState.SUCCEEDED and database == self.db_path:
                 state, history = result.value
                 self.jobs_panel.set_detail(job_id, state, history)
@@ -788,11 +797,11 @@ class MainWindow(QMainWindow):
         acceptance.setText(summary)
         acceptance.setDetailedText(json.dumps(result, indent=2, ensure_ascii=False))
         acceptance.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        if acceptance.exec() != QMessageBox.StandardButton.Yes:
+        if self.applications_panel.dialog(acceptance.exec,require_visible=False) != QMessageBox.StandardButton.Yes:
             QMessageBox.information(self, "Staging retained", f"No activation occurred. Candidate database remains at:\n{staging}")
             return
         backup_dir = default_data_dir() / "backups"
-        if not self.applications_panel.tracking.close_check():
+        if not self.applications_panel.dialog(self.applications_panel.tracking.close_check,require_visible=False,declined=False):
             return
         self.invalidate_workspace()
         self.run_background("Activating validated database…",
@@ -800,9 +809,8 @@ class MainWindow(QMainWindow):
             lambda prior: self._activation_done(staging, prior))
 
     def _activation_done(self, staging, prior):
-        self.applications_panel.invalidate(database_replaced=True)
+        self._database_replaced()
         staging.unlink(missing_ok=True)
-        self.refresh_jobs()
         QMessageBox.information(self, "Migration activated", f"The validated database is active.\nPrevious active database backup: {prior or 'none'}")
 
     def backup(self):
@@ -818,20 +826,52 @@ class MainWindow(QMainWindow):
     def restore(self):
         if self.busy:
             return
-        name, _ = QFileDialog.getOpenFileName(self, "Select database backup", str(default_data_dir() / "backups"), "SQLite database (*.sqlite3 *.db)")
+        def review():
+            name, _ = QFileDialog.getOpenFileName(self, "Select database backup", str(default_data_dir() / "backups"), "SQLite database (*.sqlite3 *.db)")
+            if not name:
+                return None
+            if QMessageBox.question(self, "Confirm restore", "Restore replaces the active database after validation. The current database will first be saved alongside it. Continue?") != QMessageBox.StandardButton.Yes:
+                return None
+            return name if self.applications_panel.tracking.close_check() else None
+        name = self.applications_panel.dialog(review,require_visible=False)
         if not name:
-            return
-        if QMessageBox.question(self, "Confirm restore", "Restore replaces the active database after validation. The current database will first be saved alongside it. Continue?") != QMessageBox.StandardButton.Yes:
-            return
-        if not self.applications_panel.tracking.close_check():
             return
         self.invalidate_workspace()
         self.run_background("Validating and restoring backup…", lambda _context: restore_database(Path(name), self.db_path),
                             lambda prior: self._restore_done(prior))
 
-    def _restore_done(self, prior):
+    def _database_replaced(self):
+        # Numeric IDs and the database path alone cannot identify replacement records.
+        self.database_generation += 1
+        self._db_available = True
+        self._pending_matching_selection = None
+        self._pending_detail = None
+        self.jobs_panel.load_rows(())
+        self.jobs_panel.clear_detail("Database replaced; select a vacancy.")
+        self.matching_panel.rows = ()
+        self.matching_panel._data = None
+        self.matching_panel.latest_summary = None
+        self.matching_panel.summary_view.setPlainText("No matching run in this database session.")
+        self.matching_panel.evidence_view.setPlainText("Reload to inspect matching evidence.")
+        self.matching_panel._summary_display_pending = False
+        self.matching_panel.clear_history()
+        self.matching_panel.render()
+        self.matching_panel.overview_label.setText("Database replaced; reload matching.")
+        self.matching_panel.config_label.setText("Matching configuration not inspected.")
+        self.filtering_panel._data = None
+        self.filtering_panel.latest_basic = None
+        self.filtering_panel.latest_ai = None
+        self.filtering_panel.issues.clear()
+        self.filtering_panel.summary_view.setPlainText("No filtering run in this database session.")
+        self.filtering_panel.set_selection(())
+        self.filtering_panel.overview_label.setText("Database replaced; reload screening.")
+        self.filtering_panel.config_label.setText("Screening configuration not inspected.")
         self.applications_panel.invalidate(database_replaced=True)
-        self.refresh_jobs()
+        self.invalidate_workspace()
+        self.update_actions()
+
+    def _restore_done(self, prior):
+        self._database_replaced()
         QMessageBox.information(self, "Restore complete", f"Backup restored.\nPrevious active database: {prior or 'none'}")
 
 

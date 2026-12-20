@@ -15,6 +15,9 @@ from .application_compilation import ApplicationCompilation, CompilerSettings
 from .application_document_import import ApplicationDocumentImport
 from .application_document_recovery import ApplicationDocumentRecovery
 from .application_artifacts import _read, MAX_ARTIFACT_BYTES, digest, StorageError
+from .application_checkpoints import recover_accounting
+from .application_generation import StageAccounting
+from .ai_usage import AIUsageTotals
 from .matching_workspace import display_assessment
 
 
@@ -32,6 +35,16 @@ class ApplicationDetail:
     documents: tuple
     runs: tuple
     events: tuple
+    run_metrics: tuple = ()
+
+
+@dataclass(frozen=True)
+class RunMetrics:
+    run_id: str
+    completed: int
+    invocations: int | None
+    total_tokens: int | None
+    uncertain: bool
 
 
 class ApplicationWorkspace:
@@ -53,8 +66,35 @@ class ApplicationWorkspace:
         return self.apps.list_summaries(include_archived=True, metadata_only=True)
 
     def detail(self, identity):
+        runs = self.repository.run_history(identity)
+        grouped = {}
+        for stage in self.repository.application_stage_history(identity) if runs else ():
+            grouped.setdefault(stage.run_id, []).append(stage)
+        metrics = []
+        for run in runs:
+            stages = grouped.get(run.id, ())
+            latest = {stage.stage: stage for stage in stages}
+            completed = sum(stage.status.value in {"succeeded", "reused"} for stage in latest.values())
+            totals = AIUsageTotals()
+            invocations, uncertain, missing = 0, False, False
+            # Accounting is per attempt, including retries, not per latest stage.
+            try:
+                for stage in stages:
+                    if stage.accounting_json is None and stage.status.value not in {"planned","skipped","reused"}:
+                        missing = True
+                    a = recover_accounting(StageAccounting.decode(stage.accounting_json))
+                    invocations += a.provider_invocations
+                    uncertain |= a.expenditure_uncertain
+                    for request in a.request_usage:
+                        totals = totals.add(request)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                metrics.append(RunMetrics(run.id, completed, None, None, True))
+                continue
+            uncertain |= missing or totals.total_tokens.reported_requests < totals.request_attempts
+            metrics.append(RunMetrics(run.id, completed, invocations if stages and not missing else None,
+                                      totals.total_tokens.total, uncertain))
         return ApplicationDetail(self.apps.get(identity), self.documents.list_versions(identity),
-                                 self.repository.run_history(identity), self.apps.event_history(identity))
+                                 runs, self.apps.event_history(identity), tuple(metrics))
 
     def vacancy_review(self, identity, provenance=None):
         snapshot = self.apps.review_vacancy(identity)
@@ -99,20 +139,7 @@ class ApplicationWorkspace:
 
     def inspection_for_approval(self, application_id, document_id):
         """Show the same warning categories before invoking canonical approval."""
-        report = self.documents.inspect(application_id, document_id)
-        from .application_documents import Integrity, document_metadata
-        warnings = list(report.findings)
-        if report.document.role == "annotated":
-            warnings.append("annotated_source")
-        if report.document.origin == "compiled":
-            source = self.documents.inspect(application_id, report.document.source_document_id)
-            if source.integrity is not Integrity.VERIFIED:
-                warnings.append("source_integrity_unverified")
-            warnings.extend(source.findings)
-            if source.document.role == "annotated":
-                warnings.append("annotated_source")
-            warnings.extend(document_metadata(report.document).get("warnings", ()))
-        return report, tuple(dict.fromkeys(warnings))
+        return self.documents.approval_requirements(application_id, document_id)
 
     def tool_settings(self):
         path = self.root / "user_data" / "application_tools.json"

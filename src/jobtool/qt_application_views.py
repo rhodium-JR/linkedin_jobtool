@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
     QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .qt_matching_views import plain_tooltip
 
@@ -77,6 +77,8 @@ def table(headers):
     w.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     w.setSortingEnabled(True)
     w.horizontalHeader().setStretchLastSection(True)
+    w.horizontalHeader().setFixedHeight(28)
+    w.verticalHeader().setDefaultSectionSize(24)
     w.verticalHeader().hide()
     w.setMinimumHeight(60)
     return w
@@ -190,17 +192,21 @@ def form_dialog(parent, title, fields, *, hint=None, accept="Save"):
     layout = QVBoxLayout(dlg)
     if hint:
         layout.addWidget(label(hint))
-    form = QFormLayout(); form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    body = QWidget()
+    form = QFormLayout(body); form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
     for name, widget in fields:
         form.addRow(name, widget)
-    layout.addLayout(form)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True); scroll.setWidget(body)
+    layout.addWidget(scroll,1)
     box = QDialogButtonBox()
     ok = box.addButton(accept, QDialogButtonBox.ButtonRole.AcceptRole)
     cancel = box.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
     ok.setAutoDefault(False); cancel.setDefault(True)
     box.accepted.connect(dlg.accept); box.rejected.connect(dlg.reject)
     layout.addWidget(box)
-    dlg.resize(550, min(520, dlg.sizeHint().height()))
+    dlg.resize(550, min(520, max(220, body.sizeHint().height()+120)))
     return dlg.exec() == QDialog.DialogCode.Accepted
 
 

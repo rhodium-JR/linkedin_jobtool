@@ -84,16 +84,16 @@ class PreparationPane(QWidget):
             box.addWidget(edit,1)
             button("Browse…", lambda: self._choose_path(edit,title),box)
             return row
-        def file_row(text, callback):
+        def file_row(text, role):
             row = QWidget(); box = QHBoxLayout(row); box.setContentsMargins(0,0,0,0)
-            box.addWidget(text,1); button("Select…",callback,box)
+            box.addWidget(text,1); button("Select…",lambda:self._choose_files(role),box); button("Clear",lambda:self._set_files(role,()),box)
             return row
         for name,w in (("Master CV (required)",path_row(self.cv,"Select Master CV")),
                        ("Letter template (required)",path_row(self.template,"Select cover-letter template")),
                        ("Optional evidence",self.skills),("",self.profile),("",self.prefs),
-                       ("Additional factual evidence",file_row(self.extra_label,lambda:self._choose_files("evidence"))),
-                       ("Vetted historical letters",file_row(self.vetted_label,lambda:self._choose_files("vetted"))),
-                       ("Style references",file_row(self.style_label,lambda:self._choose_files("style"))),
+                       ("Additional factual evidence",file_row(self.extra_label,"evidence")),
+                       ("Vetted historical letters",file_row(self.vetted_label,"vetted")),
+                       ("Style references",file_row(self.style_label,"style")),
                        ("Feedback (blank = none)",path_row(self.feedback,"Select feedback")),
                        ("Matching",self.match),("Model",self.model),("Timeout (seconds)",self.timeout),
                        ("Maximum attempts",self.attempts), ("Reasoning effort",self.reasoning), ("Output token limit",self.output_limit)):
@@ -114,15 +114,18 @@ class PreparationPane(QWidget):
             signal.connect(lambda *_: self.changed.emit())
 
     def _choose_path(self, edit, title):
-        path,_=QFileDialog.getOpenFileName(self,title,str(self.panel.window.project_root),"Materials (*.tex *.txt *.md);;All files (*)")
+        path,_=self.panel.dialog(QFileDialog.getOpenFileName,self,title,str(self.panel.window.project_root),"Materials (*.tex *.txt *.md);;All files (*)",declined=("",""))
         if path:
             edit.setText(path)
 
     def _choose_files(self, role):
         title = {"style":"Select style references", "vetted":"Select explicitly vetted factual historical letters", "evidence":"Select additional factual evidence"}[role]
-        paths,_=QFileDialog.getOpenFileNames(self,title,
-                                            str(self.panel.window.project_root),"Materials (*.tex *.txt *.md)")
-        files=tuple(Path(p) for p in paths)
+        paths,_=self.panel.dialog(QFileDialog.getOpenFileNames,self,title,
+                                            str(self.panel.window.project_root),"Materials (*.tex *.txt *.md)",declined=([],""))
+        if paths:
+            self._set_files(role,tuple(Path(p) for p in paths))
+
+    def _set_files(self,role,files):
         if role == "style":
             self.style_files=files; self.style_label.setText(f"{len(files)} style file(s)")
         elif role == "vetted":

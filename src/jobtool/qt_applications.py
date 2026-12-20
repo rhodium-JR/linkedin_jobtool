@@ -30,6 +30,8 @@ class ApplicationsPanel(QWidget):
         self.current_id=None; self.detail=None; self.review=None; self.revision=0
         self._guidance={}; self._pending_document=None; self._pending_run=None
         self._stage_progress={}; self.generation_result=None
+        self._pending_selection_id=None; self._review_source=None; self._render_pending=False
+        self._operation_serial=0
         layout=QVBoxLayout(self); layout.setContentsMargins(4,4,4,4); layout.setSpacing(3)
         self.metrics=label("Applications — not loaded"); self.metrics.setObjectName("section")
         layout.addWidget(self.metrics)
@@ -80,6 +82,10 @@ class ApplicationsPanel(QWidget):
         self.score.valueChanged.connect(self.render)
         self.table.itemSelectionChanged.connect(self.selection_changed)
         self.preparation.changed.connect(self.options_changed)
+        self.documents.table.itemSelectionChanged.connect(
+            lambda: self.source_selection_changed("document",selected(self.documents.table)))
+        self.runs.table.itemSelectionChanged.connect(
+            lambda: self.source_selection_changed("run",selected(self.runs.table)))
 
     def title_text(self):
         return f"{self.detail.record.vacancy.company or 'Unknown'} / {self.detail.record.vacancy.title or 'Unknown'}" if self.detail else "Selected application"
@@ -96,21 +102,57 @@ class ApplicationsPanel(QWidget):
         self.preparation.preflight.setEnabled(self.enabled and self.detail is not None and not self.detail.record.archived_at)
         self.preparation.execute.setEnabled(self.enabled and self.review is not None and self.review.plan is not None)
         self.documents.actions()
+        if self.enabled and self._render_pending: QTimer.singleShot(0,self._apply_pending_render)
         if self.detail:
             self.tracking.submit.setEnabled(self.enabled and not self.detail.record.submitted)
             self.tracking.save.setEnabled(self.enabled and self.detail.record.id in self.tracking.drafts)
+
+    def dialog(self,callback,*args,declined=None,require_visible=True,**kwargs):
+        """Keep the global task gate closed across a nested modal event loop."""
+        w=self.window
+        if w.busy or w.closing_after_task or (require_visible and w.workspace_tabs.currentWidget() is not self):
+            return declined
+        token=(w.db_path,w.database_generation,self.current_id,selected(self.documents.table),selected(self.runs.table))
+        self.phase="confirming"; w.update_actions()
+        try:
+            answer=callback(*args,**kwargs)
+        finally:
+            self.phase="idle"; w.update_actions(); w._maybe_close_when_idle()
+        if (w.closing_after_task or token!=(w.db_path,w.database_generation,self.current_id,selected(self.documents.table),selected(self.runs.table))
+                or (require_visible and w.workspace_tabs.currentWidget() is not self)):
+            return declined
+        return answer
+
+    def _apply_pending_render(self):
+        if self._render_pending and not self.window.busy and not self.window.closing_after_task:
+            self.render()
 
     def invalidate(self,*,database_replaced=False):
         self.dirty=True; self.invalidate_review("Review again after data refresh.")
         if database_replaced:
             self.service=None; self.service_db=None; self.rows=(); self.current_id=None; self.detail=None
             self._guidance.clear(); self.tracking.drafts.clear(); self.clear_detail()
+            self.preparation.guidance.blockSignals(True)
+            self.preparation.guidance.clear()
+            self.preparation.guidance.blockSignals(False)
+            self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
+            self._stage_progress={}; self.generation_result=None; self._render_pending=False
+            self.runs.detail.setPlainText("Select a run to inspect its stages or recover retained output.")
+            self.documents.status.setText("Select a document. Integrity is checked on demand.")
+            self.metrics.setText("Applications - loading replacement database")
+            self.message_label.setText("Database replaced. Review the new application records.")
             fill(self.table,[])
 
-    def perform(self,label_text,work,done,*,cancellable=False,guard=True,detail_callback=None):
+    def perform(self,label_text,work,done,*,cancellable=False,guard=True,detail_callback=None,failure=None,settled=None):
         """Freeze database, selected ID and service identity; all domain work is on QThread."""
-        if self.window.busy or not self.window._db_available:return False
+        if self.window.busy or self.window.closing_after_task or not self.window._db_available:return False
         db=self.window.db_path; root=self.window.project_root; current=self.current_id
+        epoch=self.window.database_generation
+        self._operation_serial+=1; serial=self._operation_serial
+        def progress_received(value):
+            if (self.phase=="working" and serial==self._operation_serial and
+                    epoch==self.window.database_generation and current==self.current_id):
+                detail_callback(value)
         service=self.service if self.service_db==db else None
         factory=self.window.application_workspace_factory
         self.phase="working"
@@ -122,13 +164,14 @@ class ApplicationsPanel(QWidget):
             return s,value
         def completed(result):
             self.phase="idle"
-            if self.window.db_path!=db:
+            if self.window.db_path!=db or self.window.database_generation!=epoch:
                 self.window.update_actions();return
             value=None
             if result.value is not None:
                 self.service,value=result.value
                 self.service_db=db
             self.window.update_actions()
+            if settled and result.state is TaskState.SUCCEEDED: settled(value)
             if self.window.closing_after_task:
                 if value is not None and hasattr(value,"state"): self.message(human(value.state))
                 return
@@ -139,9 +182,10 @@ class ApplicationsPanel(QWidget):
             else:
                 safe=result.error_message if result.error_type in {"ApplicationError","ApplicationPreparationError","StorageError","ApplicationNotFound"} else None
                 self.message(f"{label_text}: {safe or human(result.error_type or result.state)}")
+                if failure: failure()
         try:
             self.window.run_background(label_text,operation,None,cancellable=cancellable,result_callback=completed,
-                                       detail_callback=detail_callback,applications=True,silent=False)
+                                       detail_callback=progress_received if detail_callback is not None else None,applications=True,silent=False)
         except RuntimeError:
             self.phase="idle"; self.window.update_actions(); return False
         return True
@@ -155,7 +199,14 @@ class ApplicationsPanel(QWidget):
             self.rows=rows
             self.render(identity=target,load=False)
             self.selection_changed(force=True)
-        if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False):
+        def failed():
+            self.rows=(); self.current_id=None; self.clear_detail(); fill(self.table,[])
+            self.preparation.guidance.blockSignals(True)
+            self.preparation.guidance.clear()
+            self.preparation.guidance.blockSignals(False)
+            self._pending_selection_id=None; self._pending_document=None; self._pending_run=None
+            self.metrics.setText("Application summaries unavailable - use Refresh to retry.")
+        if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False,failure=failed):
             self.dirty=True
 
     def reset_filters(self):
@@ -163,6 +214,10 @@ class ApplicationsPanel(QWidget):
         self.submission_filter.setCurrentIndex(0);self.score.setValue(-1);self.generation_filter.setCurrentIndex(0);self.doc_filter.setCurrentIndex(0)
 
     def render(self,*_,identity=None,load=True):
+        if self.window.busy:
+            self._render_pending=True
+            return
+        self._render_pending=False
         active=[s for s in self.rows if s.application.archived_at is None]
         count=lambda status:sum(s.application.status is status for s in active)
         self.metrics.setText(f"Preparing {count(RecruitmentStatus.PREPARING)}  ·  Ready {count(RecruitmentStatus.READY)}  ·  Submitted {sum(s.application.submitted for s in active)}  ·  "
@@ -201,9 +256,12 @@ class ApplicationsPanel(QWidget):
         old=self.current_id
         if old is not None:self._guidance[old]=self.preparation.guidance.toPlainText()
         if old != identity:
+            if self._pending_selection_id!=identity:
+                self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
             self.runs.detail.setPlainText("Select a run to inspect its stages or recover retained output.")
             self.documents.status.setText("Select a document. Integrity is checked on demand.")
             self.generation_result=None
+            self.message_label.setText("Select an application action." if identity is not None else "No application selected.")
         self.current_id=identity
         self.invalidate_review("Selection changed; review new inputs.")
         self.preparation.guidance.blockSignals(True)
@@ -235,15 +293,20 @@ class ApplicationsPanel(QWidget):
         text+="\nRecent activity\n"+"\n".join(f"{e.actual_occurred_at or 'Unknown date'} · {human(e.event_type)}" for e in recent)
         text+="\n\nStored vacancy description\n"+(v.description or "No description. Tracking remains available.")
         self.overview.setPlainText(text)
-        self.documents.set_rows(docs,self._pending_document); self._pending_document=None
-        self.runs.set_rows(detail.runs,self._pending_run); self._pending_run=None
+        pending=self._pending_selection_id==a.id
+        self.documents.set_rows(docs,self._pending_document if pending else None)
+        self.runs.set_rows(detail.runs,self._pending_run if pending else None,metrics=detail.run_metrics)
+        self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
         self.tracking.set_detail(detail)
         self.window.update_actions()
         if self.documents.tabs.currentIndex()==1:
-            QTimer.singleShot(0,self.documents.load_copies)
+            epoch=self.window.database_generation
+            QTimer.singleShot(0,lambda: self.documents.load_copies() if
+                self.window.database_generation==epoch and self.current_id==a.id else None)
 
     def refresh_after(self,message,*,identity=None,document=None,run=None):
         self.message(message); self._pending_document=document; self._pending_run=run
+        self._pending_selection_id=identity if identity is not None else self.current_id
         self.window._workspace_dirty=True; self.window._matching_dirty=True
         if identity is not None:
             self.search.blockSignals(True);self.search.clear();self.search.blockSignals(False)
@@ -257,7 +320,7 @@ class ApplicationsPanel(QWidget):
         desc=plain(editable=True);desc.setMaximumHeight(100)
         notes=plain(editable=True);notes.setMaximumHeight(70)
         names=("Company (required)","Position (required)","Location","Country","Vacancy URL")
-        if not form_dialog(self,"New manual application",list(zip(names,fields))+[("Description (optional)",desc),("Initial notes",notes)],
+        if not self.dialog(form_dialog,self,"New manual application",list(zip(names,fields))+[("Description (optional)",desc),("Initial notes",notes)],
                 hint="Tracking requires only company and position; AI generation needs sufficient vacancy information.",accept="Create"):return
         company,title,loc,country,url=[w.text().strip() for w in fields]
         values=dict(company=company,title=title,location=loc or None,country=country or None,url=url or None,
@@ -268,7 +331,7 @@ class ApplicationsPanel(QWidget):
         def loaded(choices):
             labels=[f"{v.snapshot.company or 'Unknown'} · {v.snapshot.title or 'Unknown'} · #{v.job_id}" for v in choices]
             if not labels:self.message("No canonical vacancies available.");return
-            name,ok=QInputDialog.getItem(self,"Select canonical vacancy","Vacancy",labels,0,True)
+            name,ok=self.dialog(QInputDialog.getItem,self,"Select canonical vacancy","Vacancy",labels,0,True,declined=("",False))
             if ok and name in labels:self.open_vacancy(choices[labels.index(name)].job_id)
         self.perform("Loading vacancy choices",lambda s,c:s.vacancy_choices(),loaded,guard=False)
 
@@ -285,7 +348,7 @@ class ApplicationsPanel(QWidget):
         choice=combo(tuple(choices))
         if review.existing:choice.setCurrentIndex(1)
         advisory=QCheckBox("Retain displayed matching assessment as advisory"); advisory.setEnabled(d.score is not None); advisory.setChecked(d.score is not None)
-        if not form_dialog(self,"Review vacancy before application",[("Vacancy",label(f"{v.company} / {v.title}\n{v.location or 'Unknown'} · {v.country or 'Unknown'}\n{v.url or 'No URL'}")),
+        if not self.dialog(form_dialog,self,"Review vacancy before application",[("Vacancy",label(f"{v.company} / {v.title}\n{v.location or 'Unknown'} · {v.country or 'Unknown'}\n{v.url or 'No URL'}")),
             ("Snapshot",label(f"{human(v.origin)} · version {v.version_id or 'unverified'}")),
             ("Matching",label(f"{d.score_text} · {d.level} · {d.status} · {d.freshness}")),("Action",choice),("",advisory)],
             hint="Existing applications remain independent. Matching is advisory; rejected, unmatched and low-score vacancies may be prepared.",accept="Continue"):return
@@ -317,7 +380,7 @@ class ApplicationsPanel(QWidget):
             def history(attempts):
                 options=[x for x in attempts if hasattr(x.result,"match_score")]
                 names=["No matching advisory"]+[f"#{x.attempt_id} · {x.result.match_score} · {human(x.origin)} · {x.run_at}" for x in options]
-                entry,ok=QInputDialog.getItem(self,"Select preparation advisory","Assessment (historical selection retained)",names,0,False)
+                entry,ok=self.dialog(QInputDialog.getItem,self,"Select preparation advisory","Assessment (historical selection retained)",names,0,False,declined=("",False))
                 if ok:
                     index=names.index(entry); aid=options[index-1].attempt_id if index else None
                     self.perform("Recording preparation advisory",lambda s,c:s.apps.set_preparation_assessment(identity,aid),
@@ -330,9 +393,17 @@ class ApplicationsPanel(QWidget):
         self.window.update_actions()
 
     def invalidate_review(self,reason):
-        self.revision+=1;self.review=None
+        self.revision+=1;self.review=None; self._review_source=None
         self.preparation.review_view.setPlainText(reason)
         self.preparation.execute.setEnabled(False)
+
+    def source_selection_changed(self,kind,identity):
+        if self._review_source is not None and self._review_source[0]==kind and self._review_source[1]!=identity:
+            self.invalidate_review("Run or document source changed; review again.")
+
+    def _can_prepare(self):
+        return bool(self.detail and self.detail.record.id==self.current_id and
+                    not self.detail.record.archived_at and not self.window.busy and not self.window.closing_after_task)
 
     def _review_loaded(self,review,identity,revision):
         if identity!=self.current_id or revision!=self.revision:return
@@ -342,7 +413,7 @@ class ApplicationsPanel(QWidget):
         self.window.update_actions()
 
     def prepare(self):
-        if self.current_id is None or self.window.busy:return
+        if not self._can_prepare():return
         try:options=self.preparation.options()
         except (ValueError,TypeError):
             self.message("Invalid preparation settings.");return
@@ -353,19 +424,21 @@ class ApplicationsPanel(QWidget):
 
     def prepare_resume(self,run_id,*,current=False,force=False):
         identity=self.current_id
-        if identity is None:return
+        if not self._can_prepare():return
         try:options=self.preparation.options() if current else None
         except (ValueError,TypeError):self.message("Invalid preparation settings.");return
         self.invalidate_review("Reviewing retained dependencies…");revision=self.revision
+        self._review_source=("run",run_id)
         self.perform("Read-only linked resume preflight",lambda s,c:s.resume_preflight(identity,run_id,options=options,force=force),
                      lambda r:self._review_loaded(r,identity,revision),cancellable=True)
 
     def prepare_finalisation(self,document_id):
         identity=self.current_id
-        if identity is None:return
+        if not self._can_prepare():return
         try:options=self.preparation.options()
         except (ValueError,TypeError):self.message("Invalid finalisation configuration.");return
         self.invalidate_review("Reviewing registered annotated source…");revision=self.revision
+        self._review_source=("document",document_id)
         self.perform("Read-only P10 preflight",lambda s,c:s.working.finalisation_preflight(identity,document_id,options),
                      lambda r:self._review_loaded(r,identity,revision),cancellable=True)
 
@@ -381,11 +454,10 @@ class ApplicationsPanel(QWidget):
     def confirm_execution(self):
         if self.review is None or self.review.plan is None or self.window.busy:return
         review=self.review; plan=review.plan; identity=self.current_id; revision=self.revision
-        if plan.snapshot.application_id!=identity:return
+        if (not self._can_prepare() or plan.snapshot.application_id!=identity
+                or plan.snapshot.storage_key!=self.detail.record.storage_key):return
         registration=self.preparation.register.isChecked()
-        self.phase="confirming";self.window.update_actions()
-        try:answer=self.confirm_plan(review,registration)
-        finally:self.phase="idle";self.window.update_actions()
+        answer=self.dialog(self.confirm_plan,review,registration,declined=False)
         approved,frozen=answer if isinstance(answer,tuple) else (answer,False)
         if not approved or self.window.closing_after_task:
             self.invalidate_review("Confirmation declined. No request or durable run started.");self.window.update_actions();return

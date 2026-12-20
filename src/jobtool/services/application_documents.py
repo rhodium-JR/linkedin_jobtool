@@ -374,29 +374,37 @@ class ApplicationDocuments:
             return PackageRegistration(run.id, run.status, tuple(registered), tuple(issues),
                                        review.document.id if review else None, complete)
 
-    def approve(self, application_id, document_id, *, confirmed=False, acknowledge_warnings=False):
+    def approval_requirements(self, application_id, document_id):
+        """Inspect the exact warning set shown before explicit approval."""
+        report = self.inspect(application_id, document_id)
+        findings = list(report.findings)
+        if report.document.role == DocumentRole.ANNOTATED.value:
+            findings.append('annotated_source')
+        if report.document.origin == DocumentOrigin.COMPILED.value:
+            source = self.inspect(application_id, report.document.source_document_id)
+            if source.integrity is not Integrity.VERIFIED:
+                findings.append('source_integrity_unverified')
+            findings.extend(source.findings)
+            if source.document.role == DocumentRole.ANNOTATED.value:
+                findings.append('annotated_source')
+            # Preserve actual compiler warnings in the approval history as well.
+            findings.extend(document_metadata(report.document).get('warnings', ()))
+        return report, tuple(dict.fromkeys(findings))
+
+    def approve(self, application_id, document_id, *, confirmed=False,
+                acknowledge_warnings=False, expected_warnings=None):
         if confirmed is not True:
             raise ApplicationError('Explicit document approval is required')
         with self.owned():
-            report = self.inspect(application_id, document_id)
+            report, findings = self.approval_requirements(application_id, document_id)
             if report.integrity is not Integrity.VERIFIED:
                 raise ApplicationError('Only verified managed content can be approved')
-            findings = list(report.findings)
-            if report.document.role == DocumentRole.ANNOTATED.value:
-                findings.append('annotated_source')
-            if report.document.origin == DocumentOrigin.COMPILED.value:
-                source = self.inspect(application_id, report.document.source_document_id)
-                if source.integrity is not Integrity.VERIFIED:
-                    findings.append('source_integrity_unverified')
-                findings.extend(source.findings)
-                if source.document.role == DocumentRole.ANNOTATED.value:
-                    findings.append('annotated_source')
-                # Preserve actual compiler warnings in the approval history as well.
-                findings.extend(document_metadata(report.document).get('warnings', ()))
+            if expected_warnings is not None and tuple(expected_warnings) != findings:
+                raise ApplicationError('Document approval warnings changed; inspect and confirm again')
             if findings and acknowledge_warnings is not True:
                 raise ApplicationError('Review warnings require explicit acknowledgement')
             return self.repository.approve_document(application_id, document_id,
-                review_warnings=tuple(dict.fromkeys(findings)))
+                review_warnings=findings)
 
     def list_versions(self, application_id):
         """Metadata only; no reads of document bodies or directory enumeration."""
