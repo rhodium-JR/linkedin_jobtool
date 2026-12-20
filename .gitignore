@@ -10,18 +10,22 @@ filters/*
 !filters/README.md
 prompts/*
 !prompts/README.md
-My_Profile/Master_CV.tex
-My_Profile/Transferable_Skills_Evidence_Bank.txt
-My_Profile/Cover_Letter_Template.tex
+# The profile may contain explicitly selected additional private evidence.
+My_Profile/*
+!My_Profile/README.txt
+!My_Profile/Master_CV.example.tex
+!My_Profile/Transferable_Skills_Evidence_Bank.example.txt
+!My_Profile/Cover_Letter_Template.example.tex
+!My_Profile/Feedback_Notes.example.txt
+!My_Profile/Previous_Cover_Letters/
 My_Profile/Previous_Cover_Letters/*
-!My_Profile/Previous_Cover_Letters/*.example.txt
+!My_Profile/Previous_Cover_Letters/Example_Letters.example.txt
 Applications/
 Output/
 Debugging/
 linkedin_profile/
 user_data/
 application_materials/
-My_Profile/Feedback_Notes.txt
 
 # Generated/runtime files
 *.db
