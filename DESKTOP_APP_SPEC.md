@@ -194,3 +194,20 @@ The Applications tab is the desktop presentation of the Phase 6B–6E canonical 
 All durable generation, filesystem operations, selected-record detail and metadata read models are routed through the existing global QThread task gate. Confirmation defaults to decline, uses a frozen plan, and distinguishes provider work from local-only linked reuse. Selecting a different record or changing preparation inputs invalidates the prior review. Changing a selected annotation or resume source also invalidates its review. Modal follow-up decisions retain the global task gate, and same-path database replacement invalidates the prior database generation, pending selections, review state, service instances and application-specific drafts after an explicit unsaved-notes decision. Selected-application run counts derive from canonical stage-attempt metadata, not assumed fields in a run summary; missing or uncertain usage is not reported as zero. Approval warnings are rechecked against the explicitly reviewed warning set before version-specific approval. Generation, registration, approval, compilation and recruitment status are independent. Registered documents and historical references are not overwritten.
 
 The workspace does not implement full Dashboard/Analytics, Settings, Prompt Manager, automated submission, or coordinated database-plus-storage backup. The consolidated application status counts use canonical metadata; unsettled latest runs are not inferred to be interrupted without recovery inspection. Editor and compiler choices can be saved only in ignored local configuration. Recovery and historical import are explicit. Schema remains v5. Native TeX availability and live AI compatibility require separate authorised verification.
+
+## Phase 7A implementation notes — canonical Analytics backend
+
+The read-only Qt-independent Analytics service derives statistics from schema 5
+within a consistent short-lived read transaction. See [ANALYTICS_METRICS.md](ANALYTICS_METRICS.md)
+for authoritative metric IDs, population definitions, date attribution, scope,
+sample-size/unknown-data rules, conversion denominators, effective correction
+policy and Phase 7B API. Current inventories, historical execution/activity,
+and dated submission cohorts are distinct. Matching at submission uses the
+exact retained assessment, not the current vacancy match; generation, document
+approval and recruitment remain separate. Daily/weekly/monthly/quarterly/yearly
+time series use real dates, and provider usage retains missing/partial coverage.
+No schema migration, new index, provider invocation, private file access or GUI
+changes. Phase 7B will add the desktop Analytics and Dashboard surfaces using
+background execution and database-generation invalidation. It must not imply
+predictive significance, perfectly reconstructible historical state or complete
+old/imported AI accounting.

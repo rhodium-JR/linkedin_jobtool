@@ -51,6 +51,30 @@ class ScreeningJobSnapshot:
     company: object
 
 
+    @property
+    def matching_data_available(self):
+        return all(isinstance(value, str) and value.strip() for value in (self.title, self.description))
+
+    @property
+    def ai_data_available(self):
+        from .filter_rules import normalise_filter_text
+        return all(isinstance(value, str) and normalise_filter_text(value) for value in (self.title, self.description))
+
+    def metadata(self):
+        """Discard verified input text after extracting the shared readiness facts."""
+        return ScreeningSnapshotMetadata(self.job_id, self.version_id, self.archived,
+                                         self.matching_data_available, self.ai_data_available)
+
+
+@dataclass(frozen=True)
+class ScreeningSnapshotMetadata:
+    job_id: int
+    version_id: int | None
+    archived: bool
+    matching_data_available: bool
+    ai_data_available: bool
+
+
 def read_screening_snapshot(db: sqlite3.Connection, job_id: int) -> ScreeningJobSnapshot | None:
     """Read and verify a screening snapshot using the caller's transaction."""
     row = db.execute("""SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,

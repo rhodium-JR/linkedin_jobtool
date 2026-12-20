@@ -11,7 +11,7 @@ import sqlite3
 
 from ..data import connect, imported_version_scopes, validate_application_database
 from .ai_usage import AIRequestUsage, TokenUsage
-from .jobs import ScreeningJobSnapshot, read_screening_snapshot, screening_snapshot_from_row
+from .jobs import ScreeningJobSnapshot, ScreeningSnapshotMetadata, read_screening_snapshot, screening_snapshot_from_row
 
 
 class ScreeningStage(str, Enum):
@@ -310,7 +310,7 @@ class ScreeningCurrentState:
 
 @dataclass(frozen=True)
 class ScreeningJobView:
-    snapshot: ScreeningJobSnapshot
+    snapshot: ScreeningJobSnapshot | ScreeningSnapshotMetadata
     state: ScreeningCurrentState
     last_seen: str | None
     url: str | None
@@ -507,6 +507,20 @@ class ScreeningService:
         if snapshot is None or snapshot.archived or snapshot.version_id != version_id:
             return AIEligibility(AIEligibilityStatus.UNAVAILABLE, "Vacancy unavailable, archived or version changed")
         deterministic = self._latest_deterministic_attempt(db, job_id, version_id)
+        return self._eligibility_from_inputs(snapshot, deterministic, fingerprint,
+            lambda: self._current_state(db, self._require_job(db, job_id)).effective_attempt)
+
+    @staticmethod
+    def eligibility_from_state(snapshot, state, fingerprint):
+        """Same guard conditions using already-read canonical state."""
+        return ScreeningService._eligibility_from_inputs(snapshot, state.latest_current_deterministic,
+                                                         fingerprint, lambda: state.effective_attempt)
+
+    @staticmethod
+    def _eligibility_from_inputs(snapshot, deterministic, fingerprint, effective_attempt):
+        if snapshot.version_id is None or snapshot.archived:
+            return AIEligibility(AIEligibilityStatus.UNAVAILABLE, "Vacancy unavailable, archived or version changed")
+        job_id, version_id = snapshot.job_id, snapshot.version_id
         if deterministic is None:
             return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "No deterministic evaluation for this vacancy version")
         if deterministic.state in {ScreeningState.FAILED, ScreeningState.SKIPPED}:
@@ -517,7 +531,7 @@ class ScreeningService:
             return AIEligibility(AIEligibilityStatus.EXCLUDED, "Excluded by current deterministic rules")
         if deterministic.state is not ScreeningState.BASIC_PASSED:
             return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "Latest deterministic evaluation did not pass")
-        effective = self._current_state(db, self._require_job(db, job_id)).effective_attempt
+        effective = effective_attempt()
         if effective is not None and effective.state is ScreeningState.BASIC_REJECTED:
             return AIEligibility(AIEligibilityStatus.EXCLUDED, "Effective deterministic rejection")
         guard = AIScreeningGuard(job_id, version_id, fingerprint, deterministic.attempt_id,
@@ -553,7 +567,8 @@ class ScreeningService:
             db.execute("BEGIN")
             return self.read_job_views(db)
 
-    def read_job_views(self, db: sqlite3.Connection, job_ids: tuple[int, ...] | None = None) -> tuple[ScreeningJobView, ...]:
+    @classmethod
+    def read_job_views(cls, db: sqlite3.Connection, job_ids: tuple[int, ...] | None = None, *, decoded_histories=None, metadata_only=False) -> tuple[ScreeningJobView, ...]:
         """Use a caller-owned consistent read transaction."""
         from itertools import groupby
 
@@ -569,18 +584,18 @@ class ScreeningService:
           FROM jobs j LEFT JOIN versions cur ON cur.job_id=j.id
           LEFT JOIN job_versions v ON v.id=cur.version_id {jobs_selected} ORDER BY j.id""", args + args)
         histories = iter(groupby(db.execute(f"SELECT * FROM screening_runs {selected} ORDER BY job_id,id", args),
-                                 key=lambda row: row["job_id"]))
+                                 key=lambda row: row["job_id"])) if decoded_histories is None else iter(())
         group = next(histories, None)
         views = []
         for row in rows:
-            history = ()
+            history = decoded_histories.get(row["id"], ()) if decoded_histories is not None else ()
             if group is not None and group[0] == row["id"]:
-                history = tuple(self._attempt_from_row(item) for item in group[1])
+                history = tuple(cls._attempt_from_row(item) for item in group[1])
                 group = next(histories, None)
             scope = scopes.get(row["id"], ())
             snapshot = screening_snapshot_from_row(row, verified_import=bool(scope))
-            state = self._state_from_history(row, row["version_id"], history, scope, snapshot.version_id is not None)
-            views.append(ScreeningJobView(snapshot, state,
+            state = cls._state_from_history(row, row["version_id"], history, scope, snapshot.version_id is not None)
+            views.append(ScreeningJobView(snapshot.metadata() if metadata_only else snapshot, state,
                                           row["last_seen"], row["url"], row["linkedin_id"]))
         return tuple(views)
 
@@ -813,7 +828,8 @@ class ScreeningService:
                                      latest_current, latest_successful, job["archived_at"] is not None,
                                      latest_deterministic, equivalent_import_version_ids)
 
-    def _attempt_from_row(self, row) -> ScreeningAttempt:
+    @classmethod
+    def _attempt_from_row(cls, row) -> ScreeningAttempt:
         source_db = row["source_db"]
         if source_db is not None:
             raw_json = row["result_json"] or "{}"
@@ -831,7 +847,7 @@ class ScreeningService:
                 rejection_reason=_json_optional_text(payload.get("rejection_reason")),
                 raw_json=raw_json,
             )
-            state = self._state_from_legacy(imported)
+            state = cls._state_from_legacy(imported)
             return ScreeningAttempt(
                 int(row["id"]), int(row["job_id"]), ScreeningStage.LEGACY_IMPORT, state,
                 row["run_at"], imported, row["error"], row["provider"], row["model"],

@@ -574,15 +574,17 @@ def imported_version_scopes(db: sqlite3.Connection, job_ids: tuple[int, ...] | N
             provenance.setdefault(row['job_id'], set()).add((row['source_row_id'], row['source_hash']))
     if not provenance:
         return {}
-    rows = db.execute("""WITH imported_jobs AS (SELECT value AS job_id FROM json_each(?)),
-        unresolved AS (
+    # Scan versions once; a JSON virtual-table driven join otherwise repeated
+    # the unindexed version scan per imported vacancy on large histories.
+    rows = db.execute("""WITH unresolved AS (
             SELECT job_id FROM identifier_conflicts WHERE resolution IS NULL
             UNION SELECT existing_job_id FROM identifier_conflicts WHERE resolution IS NULL
         )
         SELECT j.id,j.linkedin_id,j.url,j.title,j.company,j.location,j.country,j.date_text,j.description,
                v.id AS version_id,v.snapshot_json
-        FROM imported_jobs i JOIN jobs j ON j.id=i.job_id JOIN job_versions v ON v.job_id=j.id
-        LEFT JOIN unresolved u ON u.job_id=j.id WHERE u.job_id IS NULL
+        FROM job_versions v CROSS JOIN jobs j ON j.id=v.job_id
+        LEFT JOIN unresolved u ON u.job_id=j.id
+        WHERE v.job_id IN (SELECT value FROM json_each(?)) AND u.job_id IS NULL
         ORDER BY j.id,v.id DESC""", (json.dumps(list(provenance)),))
     from itertools import groupby
 

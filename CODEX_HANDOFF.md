@@ -606,3 +606,142 @@ Construct the durable generation and document services for the active database/r
 - Final full repository regression, against the final implementation: **1,012 passed, 3 skipped** (310.74 s, exit 0); final complete Applications-specific regression: **298 passed, 3 skipped** (231.72 s, exit 0); focused native Windows Applications suite: **22 passed** (71.42 s, exit 0, as above). The suites overlap and their counts must not be added. Python compileall over src/tests and Git whitespace checks passed. All three full-suite skips are documented below. No failures remained.
 - Native acceptance blockers, reproduced in both final regression suites: MiKTeX synthetic compiler smoke exited 3221226505 (test_application_documents.py:352); native symbolic-link creation denied (test_application_documents.py:408); native junction creation denied (test_application_execution.py:289). Mocked compilation and simulated path protections are exercised by the regression suite. No software or security settings changed. Live OpenAI/LinkedIn and real candidate end-to-end testing remain separately authorised.
 - Git: branch main; index read/write handle denied (Access to the path .git/index is denied), explicit managed profile grants only read access to .git. Supported escalation request rejected automatically by granular policy (sandbox_approval=false, request_permissions=false). No permission changes, security bypass, branch, commit or push. Independently fetched remote main still `1ae2c568501f646eeed48fc105e1d923b81e39d1`. Intended commit message: Complete Phase 6F acceptance testing and integration corrections. Phase 6F.1 corrective implementation and synthetic regression acceptance are complete locally, with no known failing automated tests. Formal closure requires an authorised commit/push and review; native compiler and reparse-point acceptance remain separately outstanding. Preserve all local changes for an authorised main commit; do not begin Phase 7 until review and explicit approval.
+
+## Phase 7A — canonical Analytics backend
+
+- Baseline verified clean main at `db4e2e0ace9f8c1bd979943962197e6a51d1f2ad`
+  (phase 6f.1); local tracking ref and independently fetched GitHub main
+  matched. This supersedes Phase 6F.1's old pending deployment note.
+- New Qt-independent modules under services: analytics.py (public
+  AnalyticsService and report orchestration), analytics_contracts.py
+  (immutable AnalyticsQuery, metric/rate/distribution/time series/description
+  and group/usage/activity/snapshot result contracts), analytics_queries.py
+  (read-only connection, transaction-local bulk projections and date/statistics
+  helpers), analytics_recruitment.py (effective events, cohorts, conversions,
+  timing and strategy) and analytics_usage.py (durable coverage and in-memory
+  checkpoint settlement). No GUI, charting library, provider invocation,
+  new dependency, schema/index migration or task coordinator. Schema remains 5.
+- Public methods: discovery, screening, matching, applications, conversions,
+  cohorts, strategy, generation, ai_usage, recent_activity, funnel, dashboard,
+  overview and complete snapshot. All accept AnalyticsQuery; current
+  inventory and date-filtered execution/occurrence history are distinguished.
+  Inclusive/open date ranges, UTC aware timestamp day and unshifted date-only
+  historical dates, daily/weekly/monthly/quarterly/yearly buckets, explicit
+  archive and origin scopes, category/score/status/association filters where
+  applicable, minimum follow-up and small-sample counts. Undefined rates None;
+  unknown dates/scores/tokens not replaced with zero. No predictive claims.
+- Authoritative metric catalogue and Phase 7B interface guide:
+  ANALYTICS_METRICS.md. Discovery uses unique IDs, observations and recorded
+  new-job counts separately. Imported screening/match run_at may be fallback
+  rather than exact execution date, and those historical attempts are not
+  fabricated into time series. Actual posting date, structured employment type,
+  exact deterministic rule field/phrase and historical application classification
+  are not reliably persisted. Use recorded reason/categories or Unknown;
+  no re-running rules. Native current matching score population one effective
+  assessment per vacancy; imported, historical and all native successful
+  attempts separate. Score 0 valid. Funnel independent inventory versus
+  progressive set-intersection discovery cohort, current conditions not proof
+  of historical progression; no invented manual LinkedIn vacancies.
+- Application conversion uses explicit submission and actual corrected dates,
+  recorded events and current terminal state where appropriate. Separate
+  creation cohort and submission cohort; later interview/activity belongs to
+  actual event period while eventual outcome belongs to original submitted
+  cohort; reference date clips known later events. Unknown historical dates
+  remain unbucketed. No response not rejection, withdrawal not employer
+  response, offer does not prove interview. Only explicit response_received
+  establishes recorded-response rate. Interview reached means recorded
+  scheduled/completed or explicit corresponding status transition, not proven
+  attendance. Reversal clears prior epoch. Status corrections lack target event
+  identity; conservatively invalidate corrected-away category in epoch and
+  expose ambiguity. Correction date not assumed milestone date. No fully
+  reliable historical as-of state reconstruction. Use captured submission
+  matching score/origin and vacancy company/location/country snapshots, never
+  current/preparation match, for strategy. Sample sizes, unknown scores and
+  provenance visible; no automatic matching/filtering changes.
+- Usage: screening/matching request receipts expose lower bounds for invocations
+  and retries (unsent requests not durably recorded). Generation uses
+  StageAccounting/recover_accounting in memory, pending start potential
+  request not proven invocation, known returns merged once, reused stages
+  excluded, resume counts own work only. Per-field token coverage, actual
+  known zero, unknown and partial sums, separate cached/reasoning subsets.
+  P10 distinct workflow subset. No cost estimation. Metadata-only documents,
+  approvals and activity; no file integrity assertion or recovery.
+- Minimal shared read improvements: screening caller-owned bulk reader may
+  accept decoded history and return verified snapshot readiness flags without
+  retaining full vacancy text. Shared AI guard conditions reused by analytics;
+  matching uses same required-data predicate. Exact version verification still
+  transiently reads individual job text/version snapshots. SQL profile
+  established imported_version_scopes repeating an unindexed scan for each
+  imported job; changed to set membership/one version scan with same predicates,
+  no index or schema change. Activity queries metadata status instead of
+  decoding assessment bodies. Short-lived mode=ro + query_only transaction;
+  no persistent cache. Phase 7B must use existing QThread/task gate and discard
+  stale results after database generation changes, even same-path replacement.
+- Synthetic example (focused tests): seven app records, five explicit
+  submissions after reversal, four January dated and one unknown date, no
+  February submission. One January cohort interview (two February interview
+  events), one offer and one rejection: 1/4 = 25% each for January cohort,
+  1/5 = 20% each in all-time submitted population. Offer without interview,
+  corrected erroneous interview, reversed submission and explicit no-response
+  do not inflate counts. Separate retained native score 0 submission remains
+  in Very weak band after vacancy rematched to 95. Accounting example: three
+  potentially sent requests, two responses, one unmatched start; two total
+  token receipts (15 and 0) sum 15, with 2/3 report coverage; input 10, output 5,
+  cached 3 and reasoning 2 are subsets. No duplicate usage on linked reuse.
+- Final representative synthetic performance run (21 focused tests including
+  benchmark, 11.89 s): 10,000 vacancies, 30,000 observations, 20,000 screening
+  attempts, 10,000 matches (9,500 native / 500 imported), 1,000 applications,
+  5,000 recruitment events, 2,000 runs and 6,000 stage rows (3,000 reused),
+  with archived, unknown/missing, partial-token and corrected cases. Timings
+  in seconds and traced statements after read transaction setup:
+  Dashboard 1.664 / 14; discovery 0.908 / 8; screening 0.857 / 5;
+  matching 1.437 / 7; applications 0.043 / 2; cohorts 0.027 / 2;
+  strategy 0.032 / 2; generation 0.055 / 6; AI usage 1.118 / 6;
+  recent activity 0.265 / 6; complete snapshot 2.405 / 18.
+  Fixture construction 0.930 s. Before the measured scan/metadata
+  optimisation Dashboard 4.333 s, discovery 3.428 s, recent activity 0.986 s,
+  complete snapshot 5.073 s. Timing is local Windows synthetic, not a
+  production dataset latency claim. Snapshot within indicative few seconds;
+  Dashboard still exceeds few-hundred-ms target and belongs in background,
+  with explicit loading feedback. Do not promise immediate synchronous refresh.
+- Focused supplementary final-domain runs (before final isolated Analytics
+  edge-case fixes, no domain changes thereafter): screening/filtering/AI
+  screening/provider **222 passed (31.12 s)**; matching/config/AI matching/
+  provider **224 passed (26.09 s)**; Applications domain + mocked AI application
+  and execution **185 passed, 1 skipped (127.29 s)** (native junction denied).
+  Focused Analytics + synthetic benchmark on final code **21 passed (11.89 s)**.
+  Tests include zero/missing scores and tokens, retries/no sent invocations,
+  interrupted/settled checkpoints, linked reuse, correction/reversal,
+  duplicate/manual/archived records, explicit submission vs documents,
+  leap/date/DST/time-order edge cases, no provider/storage invocation,
+  consistent read while concurrent writer commits, and empty database.
+- No production database, actual private evidence/document, credentials, live
+  OpenAI or LinkedIn accessed or modified. Git ignore protection rechecked.
+  No native GUI changes; existing MiKTeX/reparse-point acceptance and real-world
+  integration remain separately authorised. No Phase 7B UI yet.
+- Final complete repository regression against the final code:
+  **1,033 passed, 3 skipped** (335.98 s, exit 0; repository .venv interpreter,
+  QT_QPA_PLATFORM=offscreen). Previous first complete run had 1,031 passed,
+  3 skipped before two isolated chronological edge-case regressions and typed
+  per-run points; final suite re-run rather than claiming the earlier result.
+  Skips: native MiKTeX synthetic compiler exited 3221226505
+  (test_application_documents.py:352), native symbolic link creation denied
+  (test_application_documents.py:408), native junction denied
+  (test_application_execution.py:289). Same previously documented environment
+  limitations; no assertions weakened. Python compileall over src/tests,
+  tracked Git diff whitespace and direct trailing-whitespace checks of all
+  untracked new code/documents passed. No failing tests.
+- Final Git: main; local HEAD and origin/main both remain
+  `db4e2e0ace9f8c1bd979943962197e6a51d1f2ad`; independently fetched GitHub main
+  before and after verification matches. Explicit managed profile marks .git
+  read-only. Non-mutating read/write index handle denied (Access to the path
+  .git/index is denied). Supported elevation request automatically rejected
+  (sandbox_approval=false, request_permissions=false). No ACL modifications,
+  security bypass, development branch, staging, commit or push attempted.
+  Intended commit: Implement canonical analytics backend and statistical reporting.
+  Exactly 15 intended changed files (7 tracked modifications, 8 new);
+  no private files staged, no unrelated working changes. Implementation and
+  synthetic acceptance complete locally, ready for architecture/metric review,
+  pending authorised commit/push and synchronisation verification. Dashboard
+  performance and historical-data limits above remain explicit; Phase 7B
+  desktop Analytics/Dashboard is not implemented. Stop here until formal review.

@@ -103,3 +103,14 @@ Run `.venv\Scripts\python.exe setup_local.py` after updating the repository. The
 The public John Smith files are fictional examples. Replace them locally with your own material. Never commit personal CVs, cover letters, skills evidence, API keys, databases, generated applications, logs or browser-session data. Review GitHub Desktop's Changes list before every commit.
 
 Respect LinkedIn's terms, rate limits and applicable laws. This project is not affiliated with LinkedIn.
+
+## Analytics backend (Phase 7A)
+
+The canonical database now supports read-only statistical reports through the
+Qt-independent Analytics service. See [the statistical metric catalogue](ANALYTICS_METRICS.md)
+for the API, denominators, archive/date conventions, imported-data limitations
+and token coverage. Schema remains version 5. The Dashboard and Analytics
+desktop interface are the next implementation stage; no new window or chart has
+been introduced yet. All reports use recorded facts, not predictions or
+automatic changes to filters/matching, and never invoke paid AI or submit
+applications.

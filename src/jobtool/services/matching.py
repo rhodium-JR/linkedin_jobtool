@@ -454,7 +454,7 @@ class MatchingService:
             reason = MatchingReadinessReason.DETERMINISTIC_REQUIRED
         elif rule_fingerprint is None or deterministic.prompt_hash != rule_fingerprint:
             reason = MatchingReadinessReason.RULES_OUTDATED
-        elif not all(isinstance(value, str) and value.strip() for value in (snapshot.title, snapshot.description)):
+        elif not snapshot.matching_data_available:
             reason = MatchingReadinessReason.REQUIRED_DATA_MISSING
         elif provenance is None:
             reason = MatchingReadinessReason.PROVENANCE_UNAVAILABLE
