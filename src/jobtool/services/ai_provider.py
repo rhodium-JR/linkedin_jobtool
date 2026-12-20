@@ -173,7 +173,8 @@ class OpenAIResponsesTransport:
     def request_response(self, config, input_json: str, response_format: dict, *,
                          key_check: Callable[[str], None] | None = None,
                          count_http_response: bool = False,
-                         failed_kind: ProviderErrorKind = ProviderErrorKind.INCOMPLETE) -> AIProviderResponse:
+                         failed_kind: ProviderErrorKind = ProviderErrorKind.INCOMPLETE,
+                         instructions: str | None = None) -> AIProviderResponse:
         try:
             import openai
         except ImportError:
@@ -213,7 +214,7 @@ class OpenAIResponsesTransport:
             # even if the SDK independently falls back to environment values.
             headers = {"OpenAI-Organization": config.connection.organization or openai.Omit(),
                        "OpenAI-Project": config.connection.project or openai.Omit()}
-            response = create(model=config.model, instructions=config.instructions, input=input_json,
+            response = create(model=config.model, instructions=config.instructions if instructions is None else instructions, input=input_json,
                               text={"format": response_format},
                               timeout=config.settings.timeout_seconds, extra_headers=headers,
                               **config.settings.response_parameters())
