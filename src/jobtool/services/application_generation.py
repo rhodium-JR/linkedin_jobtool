@@ -507,7 +507,8 @@ class ApplicationGenerationService:
 
     def register_document(self, application_id, *, document_type, file_path, origin: DocumentOrigin,
                           role: DocumentRole, file_format, content_hash=None, parent_id=None, source_document_id=None,
-                          run_id=None, stage_id=None, actual_created_at=None, publication=PublicationStatus.PENDING, metadata=None):
+                          run_id=None, stage_id=None, actual_created_at=None, publication=PublicationStatus.PENDING, metadata=None,
+                          historical_identity=None):
         identifier(document_type, "document type")
         identifier(file_format, "file format")
         path = required_text(file_path, "document path", 4096)
@@ -521,6 +522,21 @@ class ApplicationGenerationService:
         with connect(self.database_path, require_existing=True) as db:
             db.execute("BEGIN IMMEDIATE")
             require_application(db, application_id)
+            if historical_identity is not None:
+                if origin is not DocumentOrigin.IMPORTED or publication is not PublicationStatus.PENDING:
+                    raise ApplicationError("Historical association requires an import reservation")
+                source_identity, item_identity = historical_identity
+                fingerprint(source_identity, optional=False); fingerprint(item_identity, optional=False)
+                fingerprint(content_hash, optional=False)
+                prior = db.execute("SELECT * FROM application_import_ledger WHERE source_identity=? AND item_identity=?",
+                                   historical_identity).fetchone()
+                if prior:
+                    if (prior["application_id"], prior["source_hash"], prior["association_certainty"]) != (application_id, content_hash, "confirmed"):
+                        raise ApplicationError("Historical source conflicts with prior association")
+                    existing = require_owned(db, "application_documents", prior["document_id"], application_id)
+                    if existing["document_type"] != document_type or existing["file_format"] != file_format:
+                        raise ApplicationError("Historical source has a different document type")
+                    return _document(db.execute(DOCUMENT_QUERY + " WHERE d.id=?", (existing["id"],)).fetchone())
             if parent_id is not None:
                 parent = require_owned(db, "application_documents", positive_id(parent_id), application_id)
                 if parent["document_type"].casefold() != document_type.casefold() or parent["publication_status"] in ("pending", "failed"):
@@ -560,6 +576,10 @@ class ApplicationGenerationService:
                  file_format, content_hash, parent_id, source_document_id, run_id, stage_id, actual, precision, stamp, publication.value))
             append_event(db, application_id, EventType.DOCUMENT_RESERVED if publication is PublicationStatus.PENDING else EventType.DOCUMENT_REGISTERED,
                          occurred_at=stamp, document_id=cursor.lastrowid, run_id=run_id)
+            if historical_identity is not None:
+                db.execute("""INSERT INTO application_import_ledger (source_identity,item_identity,source_hash,application_id,
+                    document_id,registered_at,association_certainty,metadata_json) VALUES(?,?,?,?,?,?,?,?)""",
+                    (*historical_identity, content_hash, application_id, cursor.lastrowid, stamp, "confirmed", _metadata()))
             return _document(db.execute(DOCUMENT_QUERY + " WHERE d.id=?", (cursor.lastrowid,)).fetchone())
 
     def complete_publication(self, application_id, document_id, *, content_hash=None, actual_created_at=None, failed=False):
@@ -589,7 +609,11 @@ class ApplicationGenerationService:
                          occurred_at=stamp, document_id=document_id, run_id=row["generation_run_id"])
             return _document(db.execute(DOCUMENT_QUERY + " WHERE d.id=?", (document_id,)).fetchone())
 
-    def approve_document(self, application_id, document_id):
+    def approve_document(self, application_id, document_id, *, review_warnings=()):
+        if not isinstance(review_warnings, tuple):
+            raise ApplicationError("Review warnings must be immutable")
+        for warning in review_warnings:
+            identifier(warning, "review warning")
         with connect(self.database_path, require_existing=True) as db:
             db.execute("BEGIN IMMEDIATE")
             row = require_owned(db, "application_documents", positive_id(document_id), positive_id(application_id))
@@ -597,7 +621,7 @@ class ApplicationGenerationService:
                 raise ApplicationError("Approval requires registered, fingerprinted content")
             if not db.execute("SELECT 1 FROM application_events WHERE application_id=? AND document_id=? AND event_type=?", (application_id, document_id, EventType.DOCUMENT_APPROVED.value)).fetchone():
                 append_event(db, application_id, EventType.DOCUMENT_APPROVED, occurred_at=now(), document_id=document_id,
-                             metadata={"content_hash": row["content_hash"]})
+                             metadata={"content_hash": row["content_hash"], **({"acknowledged_warnings": review_warnings} if review_warnings else {})})
             return _document(db.execute(DOCUMENT_QUERY + " WHERE d.id=?", (document_id,)).fetchone())
 
     def document_history(self, application_id):

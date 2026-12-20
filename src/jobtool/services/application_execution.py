@@ -242,6 +242,11 @@ class DurableApplicationGeneration:
                 rows.append(row)
                 decisions.append(ReuseDecision(row.stage, row.action, reason))
         plan = ApplicationExecutionPlan(str(uuid4()), snapshot, tuple(rows), guard, source.id, tuple(selections), source_snapshot_hash, uncertain, self.store.root_hash)
+        if mode == 'original':
+            provenance = data_value(source.plan_json)
+            if provenance.get('annotated_document_id') is not None:
+                plan = replace(plan, annotated_document_id=provenance['annotated_document_id'],
+                               annotated_document_hash=provenance['annotated_document_hash'])
         if not self.engine._applicable(plan):
             issues.append('application_context_changed')
             plan = None

@@ -119,6 +119,8 @@ class ApplicationExecutionPlan:
     source_snapshot_hash: str | None = None
     previous_expenditure_uncertain: bool = False
     storage_root_hash: str | None = None
+    annotated_document_id: int | None = None
+    annotated_document_hash: str | None = None
     plan_hash: str = field(init=False)
 
     def __post_init__(self):
@@ -127,6 +129,12 @@ class ApplicationExecutionPlan:
         if (self.stages != expected or len(selected) != len(self.reuse) or
                 not set(selected) <= {s.stage for s in expected} or (self.reuse and not self.source_run_id)):
             raise ApplicationPreparationError('Invalid generation stage sequence')
+        if self.annotated_document_id is not None or self.annotated_document_hash is not None:
+            if (self.snapshot.operation is not ApplicationOperation.FINALISE or
+                    type(self.annotated_document_id) is not int or self.annotated_document_id < 1 or
+                    self.snapshot.annotated_letter is None or
+                    self.snapshot.annotated_letter.source.original_hash != self.annotated_document_hash):
+                raise ApplicationPreparationError('Invalid registered annotated-source provenance')
         object.__setattr__(self, 'plan_hash', text_fingerprint(canonical_json(self._manifest())))
 
     @property
@@ -146,7 +154,10 @@ class ApplicationExecutionPlan:
                 'source_run_id': self.source_run_id, 'reuse': [asdict(r) for r in self.reuse],
                 'source_snapshot_hash': self.source_snapshot_hash,
                 'previous_expenditure_uncertain': self.previous_expenditure_uncertain,
-                'storage_root_hash': self.storage_root_hash}
+                'storage_root_hash': self.storage_root_hash,
+                **({'annotated_document_id': self.annotated_document_id,
+                    'annotated_document_hash': self.annotated_document_hash}
+                   if self.annotated_document_id is not None else {})}
 
     def manifest(self):
         return {**self._manifest(), 'plan_hash': self.plan_hash}
