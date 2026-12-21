@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
+from datetime import date, timedelta
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,6 +20,7 @@ from jobtool.qt_matching import MatchingPhase, plan_text
 from jobtool.services.ai_matching import MatchingMode
 from jobtool.services.ai_provider import AIProviderError, AIProviderResponse, ProviderErrorKind
 from jobtool.services.ai_usage import TokenUsage
+from jobtool.services.applications import ApplicationService
 from jobtool.services.ai_workflow_common import AIWorkflowStatus
 from jobtool.services.filter_config import FilterConfigService
 from jobtool.services.matching import MatchingFailure, MatchingService
@@ -234,6 +236,56 @@ def test_numeric_sort_filter_history_and_consistent_database_presentation(deskto
         jobs.table.selectionModel().select(jobs.table.model().index(rows(jobs.table)[job], 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
     jobs.match_button.click(); wait_idle(window)
     assert window.workspace_tabs.currentWidget() is panel and panel.selected_ids() == tuple(sorted((high, old)))
+    assert provider.started == 0
+
+
+def test_practical_job_database_filters(desktop):
+    window, provider, _ = desktop
+    today, recent, week, month, old, unknown = [ready_job(window, title) for title in
+        ("Today", "Recent", "Week", "Month", "Old", "Unknown date")]
+    unscored = ready_job(window, "Unscored")
+    now = date.today()
+    with connect(window.db_path) as db:
+        for job, offset in ((today, 0), (recent, 2), (week, 6), (month, 29), (old, 30), (unscored, 0)):
+            db.execute("UPDATE jobs SET first_seen=?,last_seen=? WHERE id=?",
+                       ((now - timedelta(days=offset)).isoformat(), now.isoformat(), job))
+        db.execute("UPDATE jobs SET first_seen=NULL,last_seen=? WHERE id=?", (now.isoformat(), unknown))
+    native(window, today, 70)
+    imported(window, recent, 92, "Excellent")
+    native(window, week, 69)
+    native(window, month, 80)
+    native(window, old, 95)
+    native(window, unknown, 85)
+    apps = ApplicationService(window.db_path)
+    submitted = apps.create_from_job(recent)
+    apps.record_submission(submitted.id, now.isoformat())
+    apps.set_archived(submitted.id, True)
+    apps.create_from_job(today)
+    panel = show_database(window)
+    for label, expected in (
+            ("Today", {today, unscored}),
+            ("Last 3 days", {today, recent, unscored}),
+            ("Last 7 days", {today, recent, week, unscored}),
+            ("Last 30 days", {today, recent, week, month, unscored}),
+            ("All time", {today, recent, week, month, old, unknown, unscored})):
+        panel.discovery_filter.setCurrentText(label)
+        assert set(rows(panel.table)) == expected
+    panel.table.sortItems(14, Qt.SortOrder.DescendingOrder)
+    assert panel.table.item(panel.table.rowCount()-1, 0).data(Qt.ItemDataRole.UserRole) == unknown
+    assert panel.table.item(rows(panel.table)[recent], 14).text() == (now - timedelta(days=2)).isoformat()
+    panel.match_status_filter.setCurrentText("Matched (any score)")
+    assert unscored not in rows(panel.table) and recent in rows(panel.table)
+    panel.minimum_score.setValue(70)
+    assert week not in rows(panel.table)
+    panel.discovery_filter.setCurrentText("Last 3 days")
+    assert set(rows(panel.table)) == {today, recent}
+    panel.hide_submitted.setChecked(True)
+    assert set(rows(panel.table)) == {today}
+    panel.focus_job(recent)
+    assert recent in rows(panel.table) and not panel.hide_submitted.isChecked()
+    matching = show_matching(window)
+    matching.status_filter.setCurrentText("Matched")
+    assert set(rows(matching.table)) == {today, recent, week, month, old, unknown}
     assert provider.started == 0
 
 

@@ -745,3 +745,74 @@ Construct the durable generation and document services for the active database/r
   pending authorised commit/push and synchronisation verification. Dashboard
   performance and historical-data limits above remain explicit; Phase 7B
   desktop Analytics/Dashboard is not implemented. Stop here until formal review.
+
+## Phase 7A.1 - practical first-use release
+
+- Phase 7A was subsequently committed to `main` at
+  `ace24d3b2664fc3c465258d1828f7af3b6c68b18` (local HEAD, origin/main
+  and GitHub main verified before starting this stage). The Analytics backend
+  is untouched. No schema migration, new paid workflow or Phase 7B UI.
+- Everyday Windows launch: double-click `launch_jobtool.bat` or run
+  `.venv\Scripts\python.exe launch_jobtool.py` from the repository root.
+  The batch launcher resolves its own directory, uses the existing interpreter,
+  and reports a missing interpreter or unsuccessful process exit.
+- Job Database: read the existing canonical first_seen field as part of the
+  bulk screening read model; display/sort first-discovery calendar dates and
+  filter today / last 3, 7 or 30 inclusive local calendar days / all time.
+  Preserve date-only and legacy naive dates; convert aware timestamps to local
+  dates; unknown dates only appear in All time. Add matched-only (valid numeric
+  score, including zero and imported/historical scores) and Hide submitted
+  (explicit submission on a linked application, including archived attempts).
+  Matching also offers matched-only and labels its assessment date explicitly.
+  Existing review, sorting, search, rationale and prepare-application actions
+  remain in place. These are review controls, not changes to paid scope.
+  Filter choices are session-local; no new settings subsystem.
+- Read-only local configuration checks passed for personal search/rule/filter
+  and matching configuration, candidate profile, Master CV, transferable
+  skills, cover-letter template, Quick and Full preparation against a
+  synthetic application; credentials present but live compatibility unverified.
+  The dedicated Chrome profile exists; browser login is unverified. TeXstudio
+  and a user .tex association are installed; existing external working-copy
+  editor workflow is sufficient. The default historical-letter archive has
+  two example/template-marked entries which are correctly excluded. Select
+  genuine style references explicitly if using Full generation; Quick does
+  not need them. No personal files were replaced or disclosed.
+- Read-only source inspection: 2,350 master rows and 333 accepted-list rows,
+  333 shared IDs with identical ISO-compatible first_seen values, 333
+  valid integer matching scores (0-100). Existing comparison reported zero invalid rows,
+  zero conflicts, 333 duplicate groups and 3,462 possible-duplicate warnings.
+  No canonical database found at inspected default Windows locations.
+  Production import/upgrade has NOT been performed or authorised. On first
+  launch create the empty canonical database, choose Import legacy databases
+  (all_jobs.db then jobs.db), review dry-run warnings, approve source backups
+  and separately accept integrity-validated staging/activation. Both original
+  sources and prior canonical backup remain preserved. Verify imported scores
+  before using Pending/Outdated; avoid Force unless intentionally reassessing.
+- Minimal live acceptance (separate user authorisation): one configured search,
+  one newly discovered vacancy, deterministic screening, selected AI screening
+  (one logical request, default maximum three invocations), selected Pending
+  matching if accepted (one logical request, default maximum three), then
+  Quick generation (five logical requests, default maximum 15 invocations).
+  For an existing protected imported match skip unnecessary paid reassessment.
+  Review each frozen plan; never treat these ceilings as actual sent requests.
+  Register available documents, create/open working copies, edit/compile
+  externally, register edits and explicitly record actual submission only after
+  applying. No live LinkedIn or OpenAI invocation during this stage.
+- Deferred: Phase 7B, Dashboard widgets, settings and prompt management,
+  packaging/onboarding, coordinated backups, optional job-description export
+  into application folders and folder redesign. No integrated MiKTeX investigation.
+- Verification against final production changes: focused offscreen suite
+  4 passed; focused native Windows suite 4 passed (including the existing
+  representative-size rendering/confirmation tests). Complete regression
+  via the repository interpreter with QT_QPA_PLATFORM=offscreen:
+  **1,034 passed, 3 skipped** (374.14 seconds, exit 0). The same previously
+  documented MiKTeX compiler, symbolic link and junction environment skips
+  remain; no new failures. The new synthetic test covers calendar boundaries,
+  unknown dates, imported scores, numeric threshold, archived submitted
+  applications, drafts, sorting, navigation and matching review. The batch
+  file was inspected; no production launch, live scrape, paid request or
+  database import was performed.
+- Git: local main and origin/main remain at the above approved Phase 7A
+  commit. Phase 7A.1 changes are local and uncommitted because the established
+  managed read-only .git restriction still applies. No repeated permission
+  probes, ACL changes, workarounds, staging or push attempts.

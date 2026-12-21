@@ -11,6 +11,41 @@ A local Python workflow for collecting job listings, filtering them, assessing s
 5. Replace the working files created in `My_Profile/` with your own information. The public `.example` files are starter copies; your working files are Git-ignored.
 6. Run `.venv\Scripts\python.exe launch_jobtool.py` to start the supported desktop job-search workflow.
 
+### Everyday Windows use
+
+If the virtual environment and private files are already configured, double-click
+`launch_jobtool.bat` in the repository (or run `.venv\Scripts\python.exe launch_jobtool.py`
+from its root). No installer or additional setup is required.
+
+On first use, the default canonical database is created at
+`%LOCALAPPDATA%\LinkedInJobTool\jobtool.sqlite3`. To bring across existing
+vacancies, screening decisions and matching scores, choose **Import legacy databases**
+and select `Output/all_jobs.db` first and `Output/jobs.db` second. Review the
+read-only comparison, resolve any conflicts and explicitly accept the validated
+staging database. The originals are preserved; activation backs up the previous
+canonical database. Check imported scores and decisions before running any paid
+work. Matching Pending/Outdated preserve protected imported-only assessments;
+Force deliberately permits reassessment.
+
+Use **Job Database** to search title, company or location, restrict the
+first-discovery date (today, last 3/7/30 calendar days including today, or all time),
+set a minimum score (for example 70), choose **Matched (any score)**, and
+**Hide submitted**. The first-discovery column uses local calendar dates, not
+posting, last-seen or assessment dates; unknown dates are included only in All
+time. Click column headers to sort by first discovery or score. The matched
+filter includes valid imported and historical scores with their provenance labels.
+Hide submitted uses explicitly recorded submissions, including archived attempts,
+not inferred recruitment statuses. These filters are for review, not for changing
+paid execution scope. Double-click a vacancy for its description and matching
+rationale or select it and choose **Prepare application**.
+
+For a first paid application test, select **Quick generation**, review the
+evidence, run Preflight and check the confirmed maximum invocation ceiling:
+five logical stages, up to 15 invocations at the default three attempts each.
+To edit, register the resulting documents, create working copies, and use
+**Working copies → Open in editor** (system association or a chosen executable).
+Compile externally if preferred; only record a submission after actually applying.
+
 ### Project Python environment
 
 The repository uses only `.venv/`; it is excluded from Git. In PowerShell, activate it with `\.venv\Scripts\Activate.ps1` if desired, but commands and scripts should still use the explicit interpreter path so they do not depend on shell activation or PATH. Install packages only with `.venv\Scripts\python.exe -m pip`. Run tests with `.venv\Scripts\python.exe -m pytest` (after installing the test dependencies). If `.venv` is missing, create it using an installed compatible Python 3.10+ runtime, then install requirements. Do not silently fall back to a global interpreter.

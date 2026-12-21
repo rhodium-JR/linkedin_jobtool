@@ -180,7 +180,7 @@ class MatchingPanel(QWidget):
         self.search = QLineEdit(); self.search.setPlaceholderText("Search vacancies")
         self.minimum_score = QSpinBox(); self.minimum_score.setRange(-1, 100); self.minimum_score.setSpecialValueText("Any score"); self.minimum_score.setValue(-1)
         self.minimum_score.setToolTip("Minimum numeric match score; zero is a valid score.")
-        self.status_filter = _choice(("All statuses", *ASSESSMENT_LABELS, "Latest unsuccessful"))
+        self.status_filter = _choice(("All statuses", "Matched", *ASSESSMENT_LABELS, "Latest unsuccessful"))
         self.more_filters_button = QPushButton("Filters…"); self.more_filters_button.setCheckable(True)
         self.review_button = QPushButton("Review pane"); self.review_button.setCheckable(True); self.review_button.setChecked(True)
         self.review_button.setToolTip("Show or hide assessment, history, evidence and run details to maximise the vacancy table.")
@@ -215,7 +215,7 @@ class MatchingPanel(QWidget):
         layout.addLayout(review_actions)
         split = QSplitter(Qt.Orientation.Vertical)
         self.table = QTableWidget(0, 10)
-        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Score", "Level", "Assessment", "Freshness", "Readiness", "Date", "Latest attempt"])
+        self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Score", "Level", "Assessment", "Freshness", "Readiness", "Assessment date", "Latest attempt"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -402,7 +402,8 @@ class MatchingPanel(QWidget):
         if self.minimum_score.value() >= 0 and (d.score is None or d.score < self.minimum_score.value()):
             return False
         status = self.status_filter.currentText()
-        if self.status_filter.currentIndex() and not (d.latest_unsuccessful if status == "Latest unsuccessful" else d.status == status):
+        if self.status_filter.currentIndex() and not (d.score is not None if status == "Matched" else
+                d.latest_unsuccessful if status == "Latest unsuccessful" else d.status == status):
             return False
         for combo, value in ((self.level_filter, d.level), (self.origin_filter, d.origin), (self.freshness_filter, d.freshness), (self.readiness_filter, row.readiness)):
             if combo.currentIndex() and combo.currentText() != value:

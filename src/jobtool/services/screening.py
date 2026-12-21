@@ -315,6 +315,7 @@ class ScreeningJobView:
     last_seen: str | None
     url: str | None
     linkedin_id: str | None
+    first_seen: str | None = None
 
     @property
     def job_id(self) -> int:
@@ -578,7 +579,7 @@ class ScreeningService:
         jobs_selected = "WHERE j.id IN (SELECT value FROM json_each(?))" if job_ids is not None else ""
         rows = db.execute(f"""WITH versions AS (
             SELECT job_id, MAX(id) AS version_id FROM job_versions {selected} GROUP BY job_id
-            ) SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,j.last_seen,j.url,j.linkedin_id,
+            ) SELECT j.id,j.archived_at,j.title,j.description,j.location,j.company,j.first_seen,j.last_seen,j.url,j.linkedin_id,
                  j.country,j.date_text,
                  v.id AS version_id,v.snapshot_json
           FROM jobs j LEFT JOIN versions cur ON cur.job_id=j.id
@@ -596,7 +597,7 @@ class ScreeningService:
             snapshot = screening_snapshot_from_row(row, verified_import=bool(scope))
             state = cls._state_from_history(row, row["version_id"], history, scope, snapshot.version_id is not None)
             views.append(ScreeningJobView(snapshot.metadata() if metadata_only else snapshot, state,
-                                          row["last_seen"], row["url"], row["linkedin_id"]))
+                                          row["last_seen"], row["url"], row["linkedin_id"], row["first_seen"]))
         return tuple(views)
 
     def list_matching_eligible_job_ids(self) -> tuple[int, ...]:

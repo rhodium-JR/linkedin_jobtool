@@ -211,3 +211,17 @@ changes. Phase 7B will add the desktop Analytics and Dashboard surfaces using
 background execution and database-generation invalidation. It must not imply
 predictive significance, perfectly reconstructible historical state or complete
 old/imported AI accounting.
+
+## Phase 7A.1 - practical first-use release
+
+Prioritise the existing Windows desktop workflow with the local virtual
+environment and private configuration. The Job Database adds local-calendar
+first-discovery presets, sortable discovery dates, matched-only review and
+explicit-submission exclusion. Existing import, confirmation, immutable
+document and external-editor workflows remain authoritative. No new schema
+migration or coordinated backup mechanism is introduced.
+
+Phase 7B Analytics/Dashboard, Settings/Prompt Manager redesign, packaging and
+extended onboarding remain deferred. Also defer job-description export into
+application folders and any accompanying folder redesign; neither is necessary
+for first use.

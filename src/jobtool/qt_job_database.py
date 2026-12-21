@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import Qt, Signal, QItemSelectionModel
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
     QHeaderView)
 
@@ -96,6 +97,17 @@ FILTERS = ("All active", "Unprocessed", "Awaiting AI screening", "Basic rejected
            "Failed or skipped assessments", "Matching eligible", "Archived", "All including archived")
 
 
+def discovery_date(value):
+    """Calendar date of first discovery in local time; preserve legacy wall dates."""
+    if not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (stamp.astimezone() if stamp.tzinfo else stamp).date()
+    except (ValueError, OverflowError, TypeError, AttributeError, OSError):
+        return None
+
+
 class JobDatabasePanel(QWidget):
     filter_selected = Signal(object)
     match_selected = Signal(object)
@@ -118,7 +130,7 @@ class JobDatabasePanel(QWidget):
         self.filter_combo = QComboBox()
         self.filter_combo.addItems(FILTERS)
         self.match_status_filter = QComboBox()
-        self.match_status_filter.addItems(("Any matching status", *ASSESSMENT_LABELS, "Latest unsuccessful"))
+        self.match_status_filter.addItems(("Any matching status", "Matched (any score)", *ASSESSMENT_LABELS, "Latest unsuccessful"))
         self.match_status_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.match_status_filter.setMinimumContentsLength(12)
         self.minimum_score = QSpinBox()
@@ -126,13 +138,29 @@ class JobDatabasePanel(QWidget):
         self.minimum_score.setSpecialValueText("Any score")
         self.minimum_score.setValue(-1)
         self.minimum_score.setToolTip("Minimum numeric match score")
+        self.discovery_filter = QComboBox()
+        for label, days in (("All time", None), ("Today", 1), ("Last 3 days", 3),
+                            ("Last 7 days", 7), ("Last 30 days", 30)):
+            self.discovery_filter.addItem(label, days)
+        self.discovery_filter.setToolTip("First discovered, not posting, last seen or matching date. Includes today in local calendar days. Unknown dates appear in All time.")
+        self.hide_submitted = QCheckBox("Hide submitted")
+        self.hide_submitted.setToolTip("Hide vacancies with any explicitly recorded submission, including archived application attempts.")
         self.filter_button = QPushButton("Filter selected")
         self.match_button = QPushButton("Matching")
         self.application_button = QPushButton("Prepare application")
         self.detail_button = QPushButton("Screening details")
-        for widget in (self.search, self.filter_combo, self.minimum_score, self.match_status_filter):
+        for widget in (self.search, self.filter_combo):
             actions.addWidget(widget, 1 if widget is self.search else 0)
         layout.addLayout(actions)
+        review_filters = QHBoxLayout()
+        review_filters.addWidget(QLabel("Discovered"))
+        review_filters.addWidget(self.discovery_filter)
+        review_filters.addWidget(QLabel("Min score"))
+        review_filters.addWidget(self.minimum_score)
+        review_filters.addWidget(self.match_status_filter)
+        review_filters.addWidget(self.hide_submitted)
+        review_filters.addStretch()
+        layout.addLayout(review_filters)
         job_actions = QHBoxLayout()
         job_actions.addWidget(self.filter_button)
         job_actions.addWidget(self.match_button)
@@ -143,10 +171,11 @@ class JobDatabasePanel(QWidget):
         self.count_label = QLabel("Job database has not been loaded.")
         layout.addWidget(self.count_label)
         split = QSplitter(Qt.Orientation.Vertical)
-        self.table = QTableWidget(0, 14)
+        self.table = QTableWidget(0, 15)
         self.table.setHorizontalHeaderLabels(["Title", "Company", "Location", "Screening", "Latest attempt", "Match eligible", "Last seen", "LinkedIn ID", "URL",
-                                             "Match score", "Match level", "Matching status", "Match freshness", "Applications"])
+                                             "Match score", "Match level", "Matching status", "Match freshness", "Applications", "First discovered"])
         self.table.horizontalHeaderItem(4).setToolTip("Latest current-version screening attempt")
+        self.table.horizontalHeaderItem(14).setToolTip("First discovery date in local calendar days; not vacancy posting or matching date")
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -162,9 +191,12 @@ class JobDatabasePanel(QWidget):
         self.table.setColumnWidth(9, 85)
         self.table.setColumnWidth(10, 95)
         self.table.setColumnWidth(11, 150)
+        self.table.setColumnWidth(14, 110)
         header = self.table.horizontalHeader()
         for logical, visual in ((9, 4), (10, 5), (11, 6), (12, 7)):
             header.moveSection(header.visualIndex(logical), visual)
+        header.moveSection(header.visualIndex(14), 3)
+        self.table.sortItems(14, Qt.SortOrder.DescendingOrder)
         self.table.horizontalHeader().setStretchLastSection(True)
         split.addWidget(self.table)
         self.detail_tabs = QTabWidget()
@@ -192,6 +224,8 @@ class JobDatabasePanel(QWidget):
         self.filter_combo.currentIndexChanged.connect(self.render)
         self.minimum_score.valueChanged.connect(self.render)
         self.match_status_filter.currentIndexChanged.connect(self.render)
+        self.discovery_filter.currentIndexChanged.connect(self.render)
+        self.hide_submitted.toggled.connect(self.render)
         self.filter_button.clicked.connect(lambda: self.filter_selected.emit(self.selected_ids()))
         self.match_button.clicked.connect(lambda: self.match_selected.emit(self.selected_ids()))
         self.detail_button.clicked.connect(self._request_current)
@@ -238,12 +272,21 @@ class JobDatabasePanel(QWidget):
         self.history_table.setRowCount(0)
         self.history_detail.clear()
 
-    def _matches(self, row, mode, text):
+    def _matches(self, row, mode, text, today):
         job = row.job
         state = job.state
         if mode == "Archived" and not state.archived:
             return False
         if state.archived and mode not in {"Archived", "All including archived"}:
+            return False
+        days = self.discovery_filter.currentData()
+        if days is not None:
+            discovered = discovery_date(job.first_seen)
+            if discovered is None or not today - timedelta(days=days - 1) <= discovered <= today:
+                return False
+        if self.hide_submitted.isChecked() and any(
+                record.job_id == row.job_id and record.submitted
+                for record in self.application_rows.get(row.job_id, ())):
             return False
         matching = self.matching_rows.get(row.job_id)
         display = matching.display if matching else None
@@ -251,6 +294,7 @@ class JobDatabasePanel(QWidget):
             return False
         status_filter = self.match_status_filter.currentText()
         if self.match_status_filter.currentIndex() and (display is None or not (
+                display.score is not None if status_filter == "Matched (any score)" else
                 display.latest_unsuccessful if status_filter == "Latest unsuccessful" else display.status == status_filter)):
             return False
         predicate = {"Unprocessed": state.state is ScreeningState.UNPROCESSED,
@@ -266,7 +310,8 @@ class JobDatabasePanel(QWidget):
     def render(self, *_):
         ids = self.selected_ids()
         mode = self.filter_combo.currentText()
-        visible = [row for row in self.rows if self._matches(row, mode, self.search.text().strip().casefold())]
+        today = date.today()
+        visible = [row for row in self.rows if self._matches(row, mode, self.search.text().strip().casefold(), today)]
         scroll = self.table.verticalScrollBar().value()
         header = self.table.horizontalHeader()
         sort_col, direction = header.sortIndicatorSection(), header.sortIndicatorOrder()
@@ -303,6 +348,10 @@ class JobDatabasePanel(QWidget):
             applications = self.application_rows.get(job.job_id, ())
             statuses = ", ".join(a.raw_status + (" (archived)" if a.archived_at else "") for a in applications)
             self.table.setItem(i, 13, matching_cell(f"{len(applications)}: {statuses}" if applications else "None", job.job_id))
+            discovered = discovery_date(job.first_seen)
+            item = matching_cell(discovered.isoformat() if discovered else "-", job.job_id)
+            item.setToolTip(plain_tooltip(job.first_seen if discovered else "Unknown first discovery date"))
+            self.table.setItem(i, 14, item)
         self.table.setSortingEnabled(True)
         if sort_col >= 0:
             self.table.sortItems(sort_col, direction)
@@ -322,6 +371,7 @@ class JobDatabasePanel(QWidget):
         if index is None:
             self.search.clear(); self.filter_combo.setCurrentText("All including archived")
             self.minimum_score.setValue(-1); self.match_status_filter.setCurrentIndex(0)
+            self.discovery_filter.setCurrentIndex(0); self.hide_submitted.setChecked(False)
             index = find()
         if index is not None:
             self.table.setCurrentCell(index, 0)
