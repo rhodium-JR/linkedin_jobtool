@@ -816,3 +816,22 @@ Construct the durable generation and document services for the active database/r
   commit. Phase 7A.1 changes are local and uncommitted because the established
   managed read-only .git restriction still applies. No repeated permission
   probes, ACL changes, workarounds, staging or push attempts.
+
+## Alpha release - bug fix 001
+
+- Phase 7A.1 is now committed at `1188512` on main. Fix the real
+  scrape child to pass its existing domain service to ScrapingEngine.run;
+  no other production call sites found. A new synthetic test retaining the
+  real child, engine and SQLite domain reproduced the exact missing-domain
+  TypeError before the fix and afterwards verified a persisted observation,
+  successful terminal summary and browser cleanup.
+- Consolidate the four database commands into a compact Database menu;
+  existing handlers and safety dialogues are unchanged. Both the button
+  and its actions are disabled whenever the global task gate is occupied
+  or closure is pending. The menu dispatch and gate are tested.
+- Focused regression: 31 passed (offscreen), 2 passed (native Windows);
+  no live scraping or paid requests, no production data changes. The
+  harmless Qt timer warning was left unchanged. No full-suite rerun or
+  subsequent development phase was requested.
+- Local changes remain uncommitted under the established managed read-only
+  Git restriction; no permission workarounds attempted.

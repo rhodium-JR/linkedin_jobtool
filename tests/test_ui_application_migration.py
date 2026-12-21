@@ -30,7 +30,8 @@ def test_v4_startup_migration_is_background_and_gated(tmp_path, monkeypatch):
     try:
         assert entered.wait(2)
         assert window.busy and not window._db_available
-        assert all(not button.isEnabled() for button in window.database_buttons)
+        assert not window.database_button.isEnabled()
+        assert all(not action.isEnabled() for action in window.database_menu.actions())
         app.processEvents()
         release.set()
         deadline = time.monotonic() + 10

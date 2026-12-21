@@ -434,7 +434,8 @@ def test_cancellation_and_global_gate_during_inflight_request(desktop, monkeypat
     panel.run_button.click()
     try:
         wait_until(started.is_set)
-        assert window.busy and not window.database_buttons[0].isEnabled() and not window.filtering_panel.basic_button.isEnabled()
+        assert window.busy and not window.database_button.isEnabled() and not window.filtering_panel.basic_button.isEnabled()
+        assert all(not action.isEnabled() for action in window.database_menu.actions())
         assert panel.cancel_button.isVisible() and panel.cancel_button.isEnabled()
         assert window.width() == 820 and window.height() == 600
         with pytest.raises(RuntimeError):

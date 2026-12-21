@@ -2,16 +2,64 @@ from __future__ import annotations
 
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from jobtool.scrape_child import run_child
-from jobtool.services.job_domain import ScrapeRunStatus
+from jobtool.data import initialize
+from jobtool.services.job_domain import ScrapeRunStatus, SQLiteJobDomainService
 from jobtool.services.scraping import (
     BrowserCleanupOutcome, IssueCategory, IssueSeverity, ScrapingIssue,
-    ScrapingProgress, ScrapingStage, ScrapingSummary,
+    ScrapingProgress, ScrapingStage, ScrapingSummary, SearchDefinition,
 )
 from jobtool.services.scraping_engine import ScrapingEngineResult
+
+
+def test_real_child_engine_persists_mocked_browser_observation(monkeypatch, tmp_path):
+    database = tmp_path / "canonical.sqlite3"
+    initialize(database)
+    domain = SQLiteJobDomainService(database)
+    search = SearchDefinition("Synthetic", "DE", "https://www.linkedin.com/jobs/search/", 3)
+    run_id = domain.start_scrape_run((search,))
+    calls = []
+
+    class MockBrowserSession:
+        def __init__(self, *, profile_dir, cancellation_check, status_callback):
+            assert profile_dir == tmp_path / "profile"
+            assert not cancellation_check()
+            self.status_callback = status_callback
+
+        def start(self):
+            calls.append("start")
+            self.status_callback("browser_started")
+
+        def run_search(self, selected, on_job):
+            assert selected == search
+            calls.append("search")
+            on_job(SimpleNamespace(link="https://www.linkedin.com/jobs/view/123/",
+                                   title="Researcher", company="Example", place="Berlin",
+                                   description="Synthetic vacancy", insights=()))
+
+        def close(self):
+            calls.append("close")
+
+    # Keep the real child, engine and SQLite domain; replace only the browser.
+    monkeypatch.setattr("jobtool.scrape_child.LinkedInBrowserSession", MockBrowserSession)
+    request = {"type": "start", "database_path": str(database),
+               "profile_dir": str(tmp_path / "profile"), "run_id": run_id,
+               "searches": [{"name": search.name, "country": search.country,
+                             "url": search.url, "result_limit": search.result_limit}]}
+    output = io.StringIO()
+    assert run_child(io.StringIO(json.dumps(request) + "\n"), output) == 0, output.getvalue()
+    messages = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert messages[-1]["type"] == "succeeded"
+    summary = messages[-1]["result"]["summary"]
+    assert summary["jobs_discovered"] == summary["new_jobs"] == 1
+    assert calls == ["start", "search", "close"]
+    observations = domain.get_observations(run_id=run_id)
+    assert len(observations) == 1
+    assert observations[0]["search_name"] == search.name
 
 
 def test_child_stdout_is_protocol_only_and_emits_structured_summary(monkeypatch, tmp_path):

@@ -19,7 +19,7 @@ from its root). No installer or additional setup is required.
 
 On first use, the default canonical database is created at
 `%LOCALAPPDATA%\LinkedInJobTool\jobtool.sqlite3`. To bring across existing
-vacancies, screening decisions and matching scores, choose **Import legacy databases**
+vacancies, screening decisions and matching scores, choose **Database → Import legacy databases**
 and select `Output/all_jobs.db` first and `Output/jobs.db` second. Review the
 read-only comparison, resolve any conflicts and explicitly accept the validated
 staging database. The originals are preserved; activation backs up the previous

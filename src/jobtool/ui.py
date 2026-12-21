@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
-    QListWidget, QListWidgetItem, QGroupBox, QTabWidget)
+    QListWidget, QListWidgetItem, QGroupBox, QTabWidget, QMenu)
 
 from .data import (SCHEMA_VERSION, activate_staging, backup_database, compare_import, database_schema_version,
                    default_data_dir, initialize, inspect_sources,
@@ -106,14 +106,16 @@ class MainWindow(QMainWindow):
         progress_row.addWidget(self.cancel_background_button)
         layout.addLayout(progress_row)
         buttons = QHBoxLayout()
-        self.database_buttons = []
-        for label, fn in (("Import legacy databases…", self.import_databases),
-                          ("Back up…", self.backup), ("Restore…", self.restore),
-                          ("Refresh jobs", lambda: self.refresh_jobs(force=True))):
-            button = QPushButton(label)
-            button.clicked.connect(fn)
-            buttons.addWidget(button)
-            self.database_buttons.append(button)
+        self.database_button = QPushButton("Database")
+        self.database_menu = QMenu(self.database_button)
+        self.database_menu.addAction("Refresh database", lambda: self.refresh_jobs(force=True))
+        self.database_menu.addSeparator()
+        self.database_menu.addAction("Import legacy databases", self.import_databases)
+        self.database_menu.addAction("Create backup", self.backup)
+        self.database_menu.addAction("Restore backup", self.restore)
+        self.database_button.setMenu(self.database_menu)
+        buttons.addWidget(self.database_button)
+        buttons.addStretch()
         layout.addLayout(buttons)
         self.cancel_task_button = QPushButton("Cancel scrape")
         self.cancel_task_button.setEnabled(False)
@@ -261,8 +263,9 @@ class MainWindow(QMainWindow):
 
     def update_actions(self):
         enabled = not self.busy and not self.closing_after_task
-        for button in self.database_buttons:
-            button.setEnabled(enabled)
+        self.database_button.setEnabled(enabled)
+        for action in self.database_menu.actions():
+            action.setEnabled(enabled)
         scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
         for button in (self.select_all_button, self.start_selected_button, self.start_all_button):
             button.setEnabled(scrape_enabled)

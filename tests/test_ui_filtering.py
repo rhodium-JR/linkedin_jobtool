@@ -312,7 +312,8 @@ def test_combined_preserves_selected_ids_and_database_session(desktop, monkeypat
     def ask(*args):
         questions.append(args[2])
         assert panel.phase is ScreeningPhase.CONFIRMING and window.busy
-        assert all(not button.isEnabled() for button in window.database_buttons)
+        assert not window.database_button.isEnabled()
+        assert all(not action.isEnabled() for action in window.database_menu.actions())
         assert not window.start_all_button.isEnabled()
         return QMessageBox.StandardButton.Yes
     monkeypatch.setattr(QMessageBox, "question", ask)

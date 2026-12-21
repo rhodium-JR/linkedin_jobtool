@@ -12,6 +12,7 @@ from jobtool.services.scraping import (
     ScrapingSummary, SearchDefinition,
 )
 from jobtool.services.search_config import SearchConfigService
+from jobtool.services.tasks import TaskState
 from jobtool.ui import MainWindow
 
 
@@ -25,6 +26,47 @@ def make_window(tmp_path, monkeypatch):
     monkeypatch.setattr(SearchConfigService, "load", lambda self: searches)
     app = QApplication.instance() or QApplication([])
     return app, MainWindow()
+
+
+def test_database_dropdown_actions_and_global_gate(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(MainWindow, "refresh_jobs", lambda self, *, force=False: calls.append(("refresh", force)))
+    monkeypatch.setattr(MainWindow, "import_databases", lambda self: calls.append("import"))
+    monkeypatch.setattr(MainWindow, "backup", lambda self: calls.append("backup"))
+    monkeypatch.setattr(MainWindow, "restore", lambda self: calls.append("restore"))
+    app, window = make_window(tmp_path, monkeypatch)
+    try:
+        button = window.database_button
+        assert button.text() == "Database" and button.isEnabled()
+        menu = button.menu()
+        assert menu is window.database_menu
+        assert [action.text() if not action.isSeparator() else None for action in menu.actions()] == [
+            "Refresh database", None, "Import legacy databases", "Create backup", "Restore backup"]
+        actions = [action for action in menu.actions() if not action.isSeparator()]
+        assert all(action.isEnabled() for action in actions)
+        for action in actions:
+            action.trigger()
+        assert calls == [("refresh", True), "import", "backup", "restore"]
+        calls.clear()
+        task = window.task_coordinator.reserve_external("Synthetic scrape")
+        try:
+            window.update_actions()
+            assert window.busy and not button.isEnabled()
+            assert all(not action.isEnabled() for action in actions)
+            for action in actions:
+                action.trigger()
+            assert not calls
+        finally:
+            window.task_coordinator.finish_external(task, TaskState.SUCCEEDED)
+        window.update_actions()
+        assert button.isEnabled() and all(action.isEnabled() for action in actions)
+        window._close_when_idle = True
+        window.update_actions()
+        assert not button.isEnabled() and all(not action.isEnabled() for action in actions)
+    finally:
+        window._close_when_idle = False
+        window.close()
+        app.processEvents()
 
 
 def test_search_selection_and_start_all(tmp_path, monkeypatch):

@@ -82,6 +82,7 @@ def run_child(source_in=None, source_out=None) -> int:
         with _redirect_stdout_to_stderr():
             result = engine.run(searches, run_id=run_id,
                                 context=TaskContext(cancellation_check=cancellation.is_set),
+                                domain=domain,
                                 progress=progress,
                                 issue_callback=lambda issue: send({"type": "issue", "issue": asdict(issue)}))
         summary = result.summary
