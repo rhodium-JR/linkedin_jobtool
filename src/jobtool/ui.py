@@ -6,7 +6,8 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QProcess
+from PySide6.QtCore import Qt, QTimer, QProcess, QSignalBlocker, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
@@ -105,24 +106,23 @@ class MainWindow(QMainWindow):
         self.cancel_background_button.hide()
         progress_row.addWidget(self.cancel_background_button)
         layout.addLayout(progress_row)
-        buttons = QHBoxLayout()
         self.database_button = QPushButton("Database")
         self.database_menu = QMenu(self.database_button)
         self.database_menu.addAction("Refresh database", lambda: self.refresh_jobs(force=True))
+        self.database_menu.addAction("Open database location", self.open_database_location)
         self.database_menu.addSeparator()
         self.database_menu.addAction("Import legacy databases", self.import_databases)
         self.database_menu.addAction("Create backup", self.backup)
         self.database_menu.addAction("Restore backup", self.restore)
         self.database_button.setMenu(self.database_menu)
-        buttons.addWidget(self.database_button)
-        buttons.addStretch()
-        layout.addLayout(buttons)
+        heading_row.insertWidget(1, self.database_button)
         self.cancel_task_button = QPushButton("Cancel scrape")
         self.cancel_task_button.setEnabled(False)
         self.cancel_task_button.clicked.connect(self.request_scrape_cancellation)
         self.workspace_tabs = QTabWidget()
         self.find_tabs = QTabWidget()
-        self.workspace_tabs.addTab(self.find_tabs, "Find Jobs")
+        self.find_tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 4px 12px; }")
+        self.workspace_tabs.addTab(self.find_tabs, "Find jobs")
         layout.addWidget(self.workspace_tabs, 1)
         scrape_box = QGroupBox("LinkedIn scraping")
         scrape_layout = QVBoxLayout(scrape_box)
@@ -161,10 +161,10 @@ class MainWindow(QMainWindow):
         self.find_tabs.addTab(scrape_box, "Scraping")
         self.filtering_panel = FilteringPanel(self)
         self.find_tabs.addTab(self.filtering_panel, "Filtering")
-        self.jobs_panel = JobDatabasePanel()
+        self.jobs_panel = JobDatabasePanel(self.db_path.with_name(self.db_path.name + ".columns.ini"))
         self.workspace_tabs.addTab(self.jobs_panel, "Job Database")
         self.matching_panel = MatchingPanel(self)
-        self.workspace_tabs.addTab(self.matching_panel, "Matching")
+        self.find_tabs.addTab(self.matching_panel, "Matching")
         self.applications_panel = ApplicationsPanel(self)
         self.workspace_tabs.addTab(self.applications_panel, "Applications")
         self.jobs_panel.prepare_application.connect(self.open_application_for_job)
@@ -598,13 +598,14 @@ class MainWindow(QMainWindow):
             if self.applications_panel.dirty and self._db_available:
                 self.applications_panel.refresh()
             return
-        matching_visible = self.workspace_tabs.currentWidget() in (self.jobs_panel, self.matching_panel)
+        find_visible = self.workspace_tabs.currentWidget() is self.find_tabs
+        matching_visible = (self.workspace_tabs.currentWidget() is self.jobs_panel
+                            or (find_visible and self.find_tabs.currentWidget() is self.matching_panel))
         if not self._workspace_dirty and not (matching_visible and self._matching_dirty):
             if self._detail_dirty and self.workspace_tabs.currentWidget() is self.jobs_panel and self.jobs_panel.detail_job_id is not None:
                 self.open_job_detail(self.jobs_panel.detail_job_id)
             return
-        visible = matching_visible or (self.workspace_tabs.currentWidget() is self.find_tabs
-                                      and self.find_tabs.currentWidget() is self.filtering_panel)
+        visible = matching_visible or (find_visible and self.find_tabs.currentWidget() is self.filtering_panel)
         if not visible and not force:
             return
         self._workspace_dirty = False
@@ -670,15 +671,20 @@ class MainWindow(QMainWindow):
         if self.busy:
             return
         self.filtering_panel.set_selection(ids)
+        self.show_find_workspace(self.filtering_panel)
+
+    def show_find_workspace(self, panel):
+        # Select the intended subtab before main-tab refresh can start.
+        with QSignalBlocker(self.find_tabs):
+            self.find_tabs.setCurrentWidget(panel)
         self.workspace_tabs.setCurrentWidget(self.find_tabs)
-        self.find_tabs.setCurrentWidget(self.filtering_panel)
+        self.maybe_refresh_workspace()
 
     def open_matching_selection(self, ids):
         if self.busy:
             return
         self._pending_matching_selection = tuple(ids)
-        self.workspace_tabs.setCurrentWidget(self.matching_panel)
-        self.maybe_refresh_workspace()
+        self.show_find_workspace(self.matching_panel)
         if not self.busy and not self._matching_dirty:
             self.matching_panel.set_selection(self._pending_matching_selection)
             self._pending_matching_selection = None
@@ -725,6 +731,17 @@ class MainWindow(QMainWindow):
                 self.jobs_panel.clear_detail("Could not load vacancy screening history.")
         self.run_background("Reading vacancy assessment history…", lambda _ctx: ScreeningService(database).get_job_detail(job_id),
                             None, result_callback=loaded, silent=True)
+
+    def open_database_location(self):
+        if self.busy or self.closing_after_task:
+            return
+        try:
+            folder = self.db_path.parent.resolve()
+            if folder.is_dir() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        except (OSError, RuntimeError, ValueError):
+            pass
+        QMessageBox.warning(self, "Database location", "Could not open the active database directory.")
 
     def import_databases(self):
         if self.busy:

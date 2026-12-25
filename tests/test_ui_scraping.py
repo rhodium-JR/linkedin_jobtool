@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -16,7 +17,7 @@ from jobtool.services.tasks import TaskState
 from jobtool.ui import MainWindow
 
 
-def make_window(tmp_path, monkeypatch):
+def make_window(tmp_path, monkeypatch, *, database_path=None):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
     searches = (
@@ -25,12 +26,37 @@ def make_window(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(SearchConfigService, "load", lambda self: searches)
     app = QApplication.instance() or QApplication([])
-    return app, MainWindow()
+    return app, MainWindow(database_path=database_path)
+
+
+def test_open_actual_database_location(tmp_path, monkeypatch):
+    actual = tmp_path / "alternative" / "canonical.sqlite3"
+    app, window = make_window(tmp_path, monkeypatch, database_path=actual)
+    opened, warnings = [], []
+    monkeypatch.setattr("jobtool.ui.QDesktopServices", SimpleNamespace(
+        openUrl=lambda url: opened.append(url.toLocalFile()) or True))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    try:
+        from pathlib import Path
+        window.database_menu.actions()[1].trigger()
+        assert Path(opened[0]) == actual.parent
+        assert not warnings
+        window.db_path = tmp_path / "missing" / "canonical.sqlite3"
+        window.open_database_location()
+        assert len(opened) == 1 and len(warnings) == 1
+        window.db_path = actual
+        monkeypatch.setattr("jobtool.ui.QDesktopServices", SimpleNamespace(openUrl=lambda url: False))
+        window.open_database_location()
+        assert len(warnings) == 2
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_database_dropdown_actions_and_global_gate(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(MainWindow, "refresh_jobs", lambda self, *, force=False: calls.append(("refresh", force)))
+    monkeypatch.setattr(MainWindow, "open_database_location", lambda self: calls.append("location"))
     monkeypatch.setattr(MainWindow, "import_databases", lambda self: calls.append("import"))
     monkeypatch.setattr(MainWindow, "backup", lambda self: calls.append("backup"))
     monkeypatch.setattr(MainWindow, "restore", lambda self: calls.append("restore"))
@@ -41,12 +67,12 @@ def test_database_dropdown_actions_and_global_gate(tmp_path, monkeypatch):
         menu = button.menu()
         assert menu is window.database_menu
         assert [action.text() if not action.isSeparator() else None for action in menu.actions()] == [
-            "Refresh database", None, "Import legacy databases", "Create backup", "Restore backup"]
+            "Refresh database", "Open database location", None, "Import legacy databases", "Create backup", "Restore backup"]
         actions = [action for action in menu.actions() if not action.isSeparator()]
         assert all(action.isEnabled() for action in actions)
         for action in actions:
             action.trigger()
-        assert calls == [("refresh", True), "import", "backup", "restore"]
+        assert calls == [("refresh", True), "location", "import", "backup", "restore"]
         calls.clear()
         task = window.task_coordinator.reserve_external("Synthetic scrape")
         try:

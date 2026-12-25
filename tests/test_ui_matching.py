@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -16,8 +17,10 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
 from PySide6.QtGui import QFont, QFontDatabase
 
 from jobtool.data import connect
+from jobtool.qt_job_database import JobDatabasePanel, COLUMN_SETTINGS_KEY
 from jobtool.qt_matching import MatchingPhase, plan_text
 from jobtool.services.ai_matching import MatchingMode
+from jobtool.services.ai_screening_config import AIScreeningConfigService
 from jobtool.services.ai_provider import AIProviderError, AIProviderResponse, ProviderErrorKind
 from jobtool.services.ai_usage import TokenUsage
 from jobtool.services.applications import ApplicationService
@@ -25,7 +28,7 @@ from jobtool.services.ai_workflow_common import AIWorkflowStatus
 from jobtool.services.filter_config import FilterConfigService
 from jobtool.services.matching import MatchingFailure, MatchingService
 from jobtool.services.matching_config import MatchingConfigService
-from jobtool.services.screening import ScreeningMetadata, ScreeningService, DeterministicScreeningResult
+from jobtool.services.screening import AIDecision, BinReason, ScreeningMetadata, ScreeningService, DeterministicScreeningResult
 from jobtool.services.search_config import SearchConfigService
 from jobtool.services.tasks import TaskState
 from jobtool.ui import MainWindow
@@ -137,7 +140,7 @@ def change_version(window, job):
 
 
 def show_matching(window):
-    window.workspace_tabs.setCurrentWidget(window.matching_panel)
+    window.show_find_workspace(window.matching_panel)
     wait_idle(window)
     return window.matching_panel
 
@@ -235,7 +238,8 @@ def test_numeric_sort_filter_history_and_consistent_database_presentation(deskto
     for job in (high, old):
         jobs.table.selectionModel().select(jobs.table.model().index(rows(jobs.table)[job], 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
     jobs.match_button.click(); wait_idle(window)
-    assert window.workspace_tabs.currentWidget() is panel and panel.selected_ids() == tuple(sorted((high, old)))
+    assert window.workspace_tabs.currentWidget() is window.find_tabs
+    assert window.find_tabs.currentWidget() is panel and panel.selected_ids() == tuple(sorted((high, old)))
     assert provider.started == 0
 
 
@@ -267,7 +271,7 @@ def test_practical_job_database_filters(desktop):
             ("Last 3 days", {today, recent, unscored}),
             ("Last 7 days", {today, recent, week, unscored}),
             ("Last 30 days", {today, recent, week, month, unscored}),
-            ("All time", {today, recent, week, month, old, unknown, unscored})):
+            ("All dates", {today, recent, week, month, old, unknown, unscored})):
         panel.discovery_filter.setCurrentText(label)
         assert set(rows(panel.table)) == expected
     panel.table.sortItems(14, Qt.SortOrder.DescendingOrder)
@@ -287,6 +291,174 @@ def test_practical_job_database_filters(desktop):
     matching.status_filter.setCurrentText("Matched")
     assert set(rows(matching.table)) == {today, recent, week, month, old, unknown}
     assert provider.started == 0
+
+
+def test_round_one_navigation_and_filter_reset(desktop, monkeypatch):
+    window, provider, _ = desktop
+    assert [window.workspace_tabs.tabText(i) for i in range(window.workspace_tabs.count())] == [
+        "Find jobs", "Job Database", "Applications"]
+    assert [window.find_tabs.tabText(i) for i in range(window.find_tabs.count())] == [
+        "Scraping", "Filtering", "Matching"]
+    first, second = ready_job(window, "First"), ready_job(window, "Second")
+    panel = show_database(window)
+    window.resize(820, 600); window.show(); QApplication.processEvents()
+    assert (window.width(), window.height()) == (820, 600)
+    for control in (panel.reset_filters_button, panel.stage_filter, panel.open_links_button,
+                    panel.columns_button, panel.table, window.database_button):
+        assert control.isVisible() and window.rect().contains(control.mapTo(window, control.rect().bottomRight()))
+    panel.search.setText("First")
+    panel.minimum_score.setValue(70)
+    panel.discovery_filter.setCurrentText("Today")
+    panel.match_status_filter.setCurrentText("Matched (any score)")
+    panel.filter_combo.setCurrentText("AI accepted")
+    panel.hide_submitted.setChecked(True)
+    panel.stage_filter.setCurrentText("Applied")
+    signals = []
+    for signal in (panel.search.textChanged, panel.minimum_score.valueChanged,
+                   panel.discovery_filter.currentIndexChanged, panel.match_status_filter.currentIndexChanged,
+                   panel.filter_combo.currentIndexChanged, panel.hide_submitted.toggled,
+                   panel.stage_filter.currentIndexChanged):
+        signal.connect(lambda *_: signals.append(True))
+    renders = []
+    original = panel.render
+    monkeypatch.setattr(panel, "render", lambda *args: (renders.append(True), original(*args)))
+    panel.reset_filters_button.click()
+    assert len(renders) == 1 and not signals
+    assert panel.minimum_score.value() == -1 and panel.minimum_score.text() == "Any score"
+    assert panel.search.text() == "" and not panel.hide_submitted.isChecked()
+    assert all(combo.currentIndex() == 0 for combo in (
+        panel.discovery_filter, panel.match_status_filter, panel.filter_combo, panel.stage_filter))
+    assert set(rows(panel.table)) == {first, second}
+    panel.focus_job(first)
+    panel.match_button.click(); wait_idle(window)
+    assert window.workspace_tabs.currentWidget() is window.find_tabs
+    assert window.find_tabs.currentWidget() is window.matching_panel
+    assert window.matching_panel.selected_ids() == (first,)
+    window.open_matching_prerequisites(); wait_idle(window)
+    assert window.find_tabs.currentWidget() is window.filtering_panel
+    assert window.filtering_panel.selected_ids == (first,)
+    window.open_matching_selection((second,)); wait_idle(window)
+    assert window.matching_panel.selected_ids() == (second,)
+    window.workspace_tabs.setCurrentWidget(panel); wait_idle(window)
+    window.workspace_tabs.setCurrentWidget(window.find_tabs); wait_idle(window)
+    assert window.find_tabs.currentWidget() is window.matching_panel
+    assert window.matching_panel.selected_ids() == (second,)
+    assert provider.started == 0
+
+
+def test_derived_job_stages_from_canonical_history(desktop):
+    window, provider, root = desktop
+    service = ScreeningService(window.db_path)
+    config = AIScreeningConfigService(root).load()
+    metadata = ScreeningMetadata(config.provider, config.model, config.fingerprint)
+    def accepted(title):
+        job = add_job(window, title)
+        mark_basic(window, job)
+        service.record_ai_result(job, make_ai_result(), metadata=metadata)
+        return job
+    scraped = add_job(window, "Scraped")
+    filtered = add_job(window, "Filtered"); mark_basic(window, filtered)
+    screened = accepted("AI screened")
+    matched = accepted("Matched"); native(window, matched, 85)
+    rejected = add_job(window, "Basic rejected"); mark_basic(window, rejected, False)
+    ai_rejected = accepted("AI rejected")
+    native(window, ai_rejected, 90)
+    service.record_ai_result(ai_rejected, make_ai_result(AIDecision.BIN, bin_reason=BinReason.PHD), metadata=metadata)
+    old = accepted("Outdated native"); native(window, old, 80, old=True)
+    imported_job = accepted("Imported"); imported(window, imported_job)
+    historical = accepted("Historical"); native(window, historical); change_version(window, historical)
+    applied = accepted("Applied"); native(window, applied)
+    review = ready_job(window, "Changed screening instructions")
+    apps = ApplicationService(window.db_path)
+    apps.create_from_job(matched)  # Preparation alone is not submission.
+    submission = apps.create_from_job(applied)
+    apps.record_submission(submission.id, date.today().isoformat())
+    apps.set_archived(submission.id, True)
+    change_version(window, applied)
+    panel = show_database(window)
+    expected = {scraped: "Scraped", filtered: "Filtered", screened: "AI screened", matched: "Matched",
+                rejected: "Basic rejected", ai_rejected: "AI rejected", old: "Matched (review)",
+                imported_job: "Matched (imported)", historical: "Matched (historical)",
+                applied: "Applied", review: "Review required"}
+    assert {job: panel.table.item(index, 15).text() for job, index in rows(panel.table).items()} == expected
+    panel.stage_filter.setCurrentText("Applied")
+    assert set(rows(panel.table)) == {applied}
+    panel.focus_job(matched)
+    assert panel.stage_filter.currentIndex() == 0
+    panel.focus_job(applied)
+    panel.detail_button.click(); wait_idle(window)
+    assert "Stage: Applied" in panel.detail_view.toPlainText()
+    assert "submission recorded" in panel.detail_view.toPlainText()
+    assert provider.started == 0
+
+
+def test_open_selected_stored_urls(desktop, monkeypatch):
+    window, provider, _ = desktop
+    values = ["https://example.test/job/1?source=stored", "http://example.test/2",
+              "https://example.test/job/1?source=stored", None, "file:///secret",
+              "https:///missing-host", "https://bad host.test/"]
+    jobs = [add_job(window, f"URL {i}") for i in range(len(values) + 5)]
+    with connect(window.db_path) as db:
+        db.executemany("UPDATE jobs SET url=? WHERE id=?", zip(
+            values + [f"https://example.test/extra/{i}" for i in range(5)], jobs))
+    panel = show_database(window)
+    opened, reports, questions = [], [], []
+    monkeypatch.setattr("jobtool.qt_job_database.QDesktopServices", SimpleNamespace(
+        openUrl=lambda url: opened.append(url.toString()) or True))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: reports.append(args[2]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: questions.append(args[-1]) or QMessageBox.StandardButton.No)
+    def select(ids):
+        panel.table.clearSelection()
+        for job in ids:
+            panel.table.selectionModel().select(panel.table.model().index(rows(panel.table)[job], 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+    assert not panel.open_links_button.isEnabled()
+    select(jobs[:1])
+    assert panel.open_links_button.isEnabled()
+    panel.open_links_button.click()
+    assert opened == values[:1] and not reports
+    opened.clear(); select(jobs[:7]); panel.open_links_button.click()
+    assert opened == values[:2]
+    assert "4 missing/invalid" in reports[-1] and "1 duplicate" in reports[-1]
+    opened.clear(); select(jobs); panel.open_links_button.click()
+    assert not opened and questions == [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    panel.open_links_button.click()
+    assert len(opened) == 7 and len(set(opened)) == 7
+    panel.set_actions_enabled(False)
+    assert not panel.open_links_button.isEnabled()
+    assert not ApplicationService(window.db_path).list_summaries()
+    assert provider.started == 0
+
+
+def test_column_preferences_restore_and_reset(desktop, tmp_path):
+    path = tmp_path / "columns.ini"
+    panel = JobDatabasePanel(path)
+    def visible_columns(widget):
+        header = widget.table.horizontalHeader()
+        return [widget.table.horizontalHeaderItem(header.logicalIndex(i)).text()
+                for i in range(header.count()) if not widget.table.isColumnHidden(header.logicalIndex(i))]
+    default = ["Title", "Company", "Scraped date", "Stage", "Match score", "Location"]
+    assert visible_columns(panel) == default
+    panel._column_actions[3].trigger()
+    header = panel.table.horizontalHeader()
+    header.moveSection(header.visualIndex(3), 1)
+    panel.table.setColumnWidth(3, 177)
+    panel._column_settings.sync()
+    restored = JobDatabasePanel(path)
+    assert visible_columns(restored) == ["Title", "Screening", *default[1:]]
+    assert restored.table.columnWidth(3) == 177 and restored._column_actions[3].isChecked()
+    restored._column_actions[3].trigger()
+    restored._column_actions[3].trigger()
+    assert restored.table.columnWidth(3) == 177
+    restored.columns_menu.actions()[-1].trigger()
+    assert visible_columns(restored) == default
+    restored._column_settings.setValue(COLUMN_SETTINGS_KEY, '{"order":[0],"visible":[0],"widths":[999]}')
+    restored._column_settings.sync()
+    invalid = JobDatabasePanel(path)
+    assert visible_columns(invalid) == default
+    for widget in (panel, restored, invalid):
+        widget.close()
 
 
 def test_evidence_choices_and_invalidating_preflight(desktop):
@@ -667,8 +839,14 @@ def test_combined_large_population_read_and_table_render(desktop, monkeypatch):
     window.jobs_panel.load_rows(data.screening.rows, data.matching.rows)
     table_seconds = time.perf_counter() - start
     assert window.matching_panel.table.rowCount() == window.jobs_panel.table.rowCount() == 1002
+    assert len(queries) == baseline
+    start = time.perf_counter()
+    window.jobs_panel.stage_filter.setCurrentText("Matched (imported)")
+    window.jobs_panel.reset_filters()
+    reset_seconds = time.perf_counter() - start
+    assert window.jobs_panel.table.rowCount() == 1002 and len(queries) == baseline
     print(f"Combined 1002 vacancies / 12002 matching rows: {len(queries)} traced statements, {len(decoded)} matching payloads, "
-          f"read {read_seconds:.3f}s, populate both tables {table_seconds:.3f}s")
+          f"read {read_seconds:.3f}s, populate both tables {table_seconds:.3f}s, stage filter and reset {reset_seconds:.3f}s")
     assert provider.started == 0
 
 

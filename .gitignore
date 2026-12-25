@@ -31,6 +31,7 @@ application_materials/
 *.db
 *.sqlite
 *.sqlite3
+*.columns.ini
 *.db-wal
 *.db-shm
 *.log

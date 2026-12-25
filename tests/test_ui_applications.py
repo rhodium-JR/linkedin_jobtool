@@ -845,7 +845,11 @@ def test_hidden_completion_and_worker_error(desktop_app,monkeypatch):
     assert apps.get(record.id).notes=='Background mutation'
     assert window.workspace_tabs.currentWidget() is window.jobs_panel
     for target in (window.matching_panel,panel,window.jobs_panel,panel):
-        window.workspace_tabs.setCurrentWidget(target); wait_idle(window)
+        if target is window.matching_panel:
+            window.show_find_workspace(target)
+        else:
+            window.workspace_tabs.setCurrentWidget(target)
+        wait_idle(window)
     select_identity(panel.table,record.id); wait_idle(window)
     assert panel.detail.record.notes=='Background mutation'
     def fail(*a):raise ApplicationError('Synthetic safe failure')

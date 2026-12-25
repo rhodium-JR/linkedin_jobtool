@@ -22,9 +22,9 @@ Suggested structure (adapt during implementation, avoid needless layers): `src/j
 ## 3. Main user areas
 
 1. **Dashboard:** counts and recent activity for collected, screened, matched, and applied jobs; active task progress; configuration warnings; items needing attention. Every metric states its time window and denominator.
-2. **Find Jobs:** separate Scraping and Filtering tabs; run selected searches, local basic filtering, AI screening or the combined filtering sequence. Display screening readiness, active-vacancy counts, execution modes, selection scope, advisory AI preflight, progress, issues, and latest run summaries. Respect rate limits and provide a stop action when the underlying operation can stop safely.
+2. **Find jobs:** separate Scraping, Filtering and Matching secondary tabs; run selected searches, local basic filtering, AI screening or the combined filtering sequence. Display screening readiness, active-vacancy counts, execution modes, selection scope, advisory AI preflight, progress, issues, and latest run summaries. Respect rate limits and provide a stop action when the underlying operation can stop safely.
 3. **Job Database:** searchable/sortable/filterable canonical vacancy table showing effective screening status, latest screening outcome, matching eligibility, matching score/level/status/freshness and archived vacancies. Filter by minimum numeric matching score and matching status. Multi-select canonical vacancy IDs for Filtering or Matching. Detail and history views distinguish effective decisions, imported and historical scores, preserved assessments, failures and superseded responses. Preserve original source URL and collected data. Notes and application history expand in their respective stages.
-4. **Matching:** compact overview metrics, searchable and sortable vacancy table with explicit score, level, assessment status, origin, freshness and readiness filters; default descending numeric score with missing scores distinct from zero. Review original strengths, skill gaps, rationale, date, provenance and on-demand assessment history. The resizable review pane can be hidden for table-focused review. Navigate between Matching, Job Database and Filtering while preserving the explicit vacancy selection. Evidence, preflight, confirmation, progress, issues and retained run summaries are available in the workspace.
+4. **Matching (within Find jobs):** compact overview metrics, searchable and sortable vacancy table with explicit score, level, assessment status, origin, freshness and readiness filters; default descending numeric score with missing scores distinct from zero. Review original strengths, skill gaps, rationale, date, provenance and on-demand assessment history. The resizable review pane can be hidden for table-focused review. Navigate between Matching, Job Database and Filtering while preserving the explicit vacancy selection. Evidence, preflight, confirmation, progress, issues and retained run summaries are available in the workspace.
 5. **Applications:** generate quick or full documents, review output paths, open LaTeX externally, finalise annotated letters, and manage application status, dates, notes, and history. Generating documents never implies submission.
 6. **Analytics:** collection and screening counts over time, application activity/status, and interview/offer conversion. Define cohort/window and denominator; suppress or qualify percentages for small samples and distinguish unknown/no response.
 7. **Settings/readiness:** profile/document paths, output location, browser/profile, searches, filters, models, and API configuration. Show workflow-specific Green (verified), Red (missing/failed), Amber (present, untested), Grey (optional/not applicable). A file's existence alone is not a successful verification.
@@ -225,3 +225,37 @@ Phase 7B Analytics/Dashboard, Settings/Prompt Manager redesign, packaging and
 extended onboarding remain deferred. Also defer job-description export into
 application folders and any accompanying folder redesign; neither is necessary
 for first use.
+
+## Alpha development round 1 - navigation and vacancy review
+
+The three implemented main workspaces are Find jobs (Scraping, Filtering,
+Matching), Job Database and Applications. The existing Matching instance is
+reparented, with selected canonical IDs carried across navigation and refresh;
+the existing task gate, replacement generation and paid confirmations remain.
+The Database menu opens the active database's parent directory using the local
+desktop association, as well as retaining its existing four operations.
+
+Job Database defaults to Title, Company, Scraped date (first discovery in local
+calendar days), Stage, Match score and Location. Optional columns remain
+available; drag headers to reorder, resize, or use Columns > Reset columns.
+The versioned UI-only preferences are stored alongside the active database
+as an ignored .columns.ini file. Invalid settings revert to defaults.
+Reset filters restores the default active-vacancy scope, empty search, Any
+score, All dates, any matching status, any stage and unchecked Hide submitted,
+in one local render. Opening selected links accepts absolute HTTP(S) URLs with
+a host and no embedded credentials, deduplicates and reports skipped/failed
+links, and asks before opening more than five unique links. No application
+state is changed.
+
+Stage is a bulk-derived presentation, not a stored status. An explicit linked
+submission (including an archived application attempt) takes precedence,
+followed by current basic/AI rejection. A current, eligible native match with
+current screening and no known unsuccessful latest attempt is Matched;
+unverified imports, historical scores and review-required scores are labelled
+separately. Known outdated/unsuccessful screening or unavailable current
+assessments are review states rather than successful advancement. The normal
+Scraped, Filtered and AI screened labels reflect effective decisions. Details
+retain screening and matching provenance, description and application history.
+
+No change to canonical schema, paid scopes or other deferred alpha issues,
+Analytics, Settings or packaging.

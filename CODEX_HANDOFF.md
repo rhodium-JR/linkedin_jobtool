@@ -835,3 +835,64 @@ Construct the durable generation and document services for the active database/r
   subsequent development phase was requested.
 - Local changes remain uncommitted under the established managed read-only
   Git restriction; no permission workarounds attempted.
+
+## Alpha development round 1 - navigation and Job Database usability
+
+- Started with clean main at `ca6fe59f0089041b468701f80f80656a81f9501d`
+  (Alpha bug fix 001, local and GitHub main verified). Issues #2, #4 and #5
+  inspected through the GitHub connector; all open and left unchanged.
+- Three main workspaces: Find jobs (Scraping, Filtering and Matching),
+  Job Database, Applications. The existing Matching instance is moved into
+  Find jobs; secondary selection occurs before main-tab refresh to retain
+  requested IDs and avoid accidental screening-only fetches. Task coordination,
+  confirmation, cancellation and database replacement remain unchanged.
+  Database menu now sits in the heading row; compact secondary tabs recover
+  table space in the 820 x 600 layout.
+- Database > Open database location opens the actual db_path parent with
+  QDesktopServices; missing/inaccessible locations or failed desktop dispatch
+  report a concise warning. Existing safety dialogues and handlers retained.
+- Job Database default visual order: Title, Company, Scraped date (existing
+  first_seen local calendar date), Stage, Match score, Location. All existing
+  columns remain available; optional visibility, header order and widths are
+  versioned UI preferences beside the active DB (`<database>.columns.ini`,
+  Git-ignored). Required columns stay visible. Invalid/old preferences use
+  defaults. Reset columns restores the default layout.
+- Reset filters uses blocked control signals and exactly one local render;
+  restores the default All active scope, empty search, Any stage, Any score,
+  All dates, Any matching status and unchecked Hide submitted. No cross-session
+  filter persistence added. Open links uses selected canonical URLs, strict
+  HTTP(S) validation (host required; embedded credentials rejected), deduplicates,
+  reports skips/failed desktop requests, and defaults confirmation to No above
+  five distinct links. No browser or application mutation in tests.
+- Stage is derived in the Qt-independent job_database_workspace read model
+  from bulk screening/matching/application records. Explicit linked submissions
+  (including archived attempts) take precedence even after later assessment
+  changes; draft/legacy status alone is not submission. Current basic/AI
+  rejections take precedence over scores. Matched requires effective current
+  native match and current screening; imported, historical and review-needed
+  scores have separate labels. Current screening review flags and historical
+  or unsuccessful attempts are distinguished. Stage filter and detail view
+  retain the existing provenance and application information. No per-row query
+  or stored stage field. Canonical schema remains 5.
+- Focused offscreen checks passed. Final native Windows suite: 11 passed,
+  including 820 x 600, 1040 x 700 and 1248 x 704 logical sizes, and confirmation
+  default decline. The initial nested-layout regression was corrected by
+  consolidating the database menu into the heading row. Visually inspected
+  synthetic 820 x 600 Job Database and Matching captures. Bulk-data benchmark:
+  1,002 synthetic vacancies / 12,002 matching rows, seven traced read
+  statements, 1,002 decoded matching payloads; read 0.188 s, both tables
+  0.173 s, stage filter plus reset 0.094 s (native Windows run). No additional
+  queries during render/filter/reset.
+- No live scraping, paid AI, browser openings, production database writes,
+  personal file changes or schema migrations. Existing permission restriction
+  means the round remains local until authorised commit/push. No subsequent
+  alpha issues or Phase 7B started; #3, #6-#12 remain deferred.
+- Final complete regression on the final production code and tests:
+  **1,041 passed, 3 skipped, 0 failed** (278.67 seconds, exit 0,
+  QT_QPA_PLATFORM=offscreen, repository venv). The skips are the same
+  documented MiKTeX synthetic compiler exit 3221226505, denied native
+  symbolic link and denied junction creation. No new failures or weakened
+  assertions. Git diff whitespace and ignored UI-preference/private-file
+  checks passed. Local HEAD and tracking origin/main remain at ca6fe59;
+  the managed .git read-only restriction prevented commit/push without
+  re-probing or bypassing it. Issues #2, #4 and #5 remain open for review.

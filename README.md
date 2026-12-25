@@ -27,17 +27,27 @@ canonical database. Check imported scores and decisions before running any paid
 work. Matching Pending/Outdated preserve protected imported-only assessments;
 Force deliberately permits reassessment.
 
+Use **Find jobs** for Scraping, Filtering and Matching. **Database > Open
+database location** opens the directory of the currently active database.
 Use **Job Database** to search title, company or location, restrict the
-first-discovery date (today, last 3/7/30 calendar days including today, or all time),
+first-discovery date (today, last 3/7/30 calendar days including today, or all dates),
 set a minimum score (for example 70), choose **Matched (any score)**, and
-**Hide submitted**. The first-discovery column uses local calendar dates, not
+**Hide submitted**. The Scraped date column uses local calendar dates, not
 posting, last-seen or assessment dates; unknown dates are included only in All
-time. Click column headers to sort by first discovery or score. The matched
+dates. Click column headers to sort by first discovery or score. The matched
 filter includes valid imported and historical scores with their provenance labels.
 Hide submitted uses explicitly recorded submissions, including archived attempts,
 not inferred recruitment statuses. These filters are for review, not for changing
 paid execution scope. Double-click a vacancy for its description and matching
 rationale or select it and choose **Prepare application**.
+
+The Stage column distinguishes effective screening, current and historical
+matches, rejections, review-required assessments and actual submissions.
+Choose **Reset filters** to restore the default active-vacancy view. Use
+**Open links** for selected stored vacancy URLs (with confirmation for more
+than five distinct URLs). Use **Columns** to show or hide optional columns,
+drag headers to rearrange them, and **Reset columns** to restore the default.
+Column preferences are saved locally beside the active database.
 
 For a first paid application test, select **Quick generation**, review the
 evidence, run Preflight and check the confirmed maximum invocation ceiling:
