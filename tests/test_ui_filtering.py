@@ -174,7 +174,7 @@ def test_readiness_and_basic_without_ai_credentials(desktop, monkeypatch):
     assert provider.started == 0
     assert ScreeningService(window.db_path).get_current_state(keep).state is ScreeningState.BASIC_PASSED
     assert ScreeningService(window.db_path).get_current_state(excluded).state is ScreeningState.BASIC_REJECTED
-    assert "Awaiting basic 0" in panel.overview_label.text()
+    assert "Unfiltered 0" in panel.overview_label.text()
 
 
 def test_invalid_rules_and_missing_database_are_visible(desktop):
@@ -209,7 +209,6 @@ def test_preflight_background_zero_requests_and_immutable_confirmed_snapshot(des
     assert seen and seen[0] != main_thread and provider.started == 0
     assert plan.preflight.planned_assessments == 1
     assert "Potential maximum provider invocations: 3" in panel.preflight_view.toPlainText()
-    (root / "prompts/Search_Preferences.txt").write_text("Changed on disk", encoding="utf-8")
     questions = confirm(monkeypatch)
     panel.ai_button.click(); wait_idle(window)
     assert len(questions) == 1 and "immutable preflight snapshot" in questions[0][1]
@@ -254,9 +253,15 @@ def test_force_confirmation_shows_advisory_count_and_configured_ceiling(desktop,
     panel = show_filtering(window)
     panel.ai_mode.setCurrentIndex(2)
     panel.limit_combo.setCurrentIndex(3)  # 50 preset
-    questions = confirm(monkeypatch, QMessageBox.StandardButton.No)
+    questions = []
+    def answer(*args):
+        questions.append((args[1], args[2], args[4]))
+        return QMessageBox.StandardButton.Yes if len(questions) == 1 else QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", answer)
     panel.ai_button.click(); wait_idle(window)
-    message = questions[0][1]
+    assert len(questions) == 2 and questions[0][0] == "Confirm re-evaluation"
+    assert questions[0][2] == QMessageBox.StandardButton.No
+    message = questions[1][1]
     assert "Force re-screening" in message and "repeat previously paid" in message
     assert "Planned logical assessments 1" in message and "Assessment limit: 50" in message
     assert "150 under configured limit" in message and "selected scope caps this at 3" in message
@@ -631,3 +636,129 @@ def test_offscreen_rendering_representative_sizes(desktop, tmp_path, size):
     assert window.grab().save(str(jobs_file))
     assert panel.overview_label.width() > 0 and jobs.table.width() > 0
     print(f"Offscreen renderings: {filtering_file} | {preflight_file} | {jobs_file}")
+
+
+def test_round2_combined_last_run_freezes_population_and_retains_local_work(desktop, monkeypatch):
+    window, provider, _ = desktop
+    job, outside = add_job(window), add_job(window)
+    with connect(window.db_path) as db:
+        db.execute("INSERT INTO scrape_runs(id,started_at,completed_at,status) VALUES ('partial','2026-12-25','2026-12-25','cancelled')")
+        db.execute("INSERT INTO job_observations(job_id,scrape_run_id,observed_at,outcome) VALUES (?,'partial','2026-12-25','new')", (job,))
+    panel = show_filtering(window)
+    panel.scope_combo.setCurrentIndex(panel.scope_combo.findData("last_run"))
+    assert "cancelled" in panel.scope_info.text() and "1 active candidates" in panel.scope_info.text()
+    def decline(*args):
+        assert provider.started == 0 and window.busy
+        assert "Last scraping run" in args[2] and "cancelled" in args[2]
+        # Simulate changes to observations after the scope has been frozen.
+        with connect(window.db_path) as db:
+            db.execute("INSERT INTO job_observations(job_id,scrape_run_id,observed_at,outcome) VALUES (?,'partial','2026-12-25','new')", (outside,))
+        return QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", decline)
+    panel.full_button.click(); wait_idle(window)
+    assert panel.latest_basic.selected == 1 and panel.latest_ai is None
+    assert ScreeningService(window.db_path).get_history(outside) == ()
+    assert ScreeningService(window.db_path).get_current_state(job).state is ScreeningState.BASIC_PASSED
+    assert "AI screening not run" in panel.operation_label.text()
+
+
+@pytest.mark.parametrize("change", ["scope", "configuration", "model", "epoch"])
+def test_round2_confirmation_invalidates_on_change(desktop, monkeypatch, change):
+    window, provider, root = desktop
+    job = add_job(window); mark_basic(window, job)
+    panel = show_filtering(window)
+    def answer(*args):
+        assert provider.started == 0 and window.busy
+        if change == "scope":
+            panel.scope_combo.setCurrentIndex(1)
+        elif change == "configuration":
+            (root / "prompts/Search_Preferences.txt").write_text("Changed synthetic preferences", encoding="utf-8")
+        elif change == "model":
+            monkeypatch.setenv("FILTER_MODEL", "different-synthetic-model")
+        else:
+            window.database_generation += 1
+        return QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    panel.ai_button.click(); wait_idle(window)
+    assert provider.started == 0 and panel.latest_ai is None
+
+
+def test_round2_advanced_decline_and_collapse_reset(desktop, monkeypatch):
+    window, provider, _ = desktop
+    job = add_job(window); mark_basic(window, job)
+    panel = show_filtering(window)
+    panel.advanced_button.setChecked(True)
+    panel.ai_mode.setCurrentIndex(2)
+    questions = confirm(monkeypatch, QMessageBox.StandardButton.No)
+    panel.ai_button.click(); wait_idle(window)
+    assert len(questions) == 1 and questions[0][0] == "Confirm re-evaluation"
+    assert "historical results will remain preserved" in questions[0][1]
+    assert provider.started == 0
+    panel.advanced_button.setChecked(False)
+    assert panel.ai_mode.currentData() == AIScreeningMode.PENDING.value
+    assert panel.basic_mode.currentData() == FilteringMode.PENDING.value
+
+
+def test_round2_date_scope_does_not_repeat_successful_basic_or_ai(desktop, monkeypatch):
+    from PySide6.QtCore import QDate
+    from test_screening_service import make_ai_result
+    window, provider, _ = desktop
+    historical, retry, fresh = [add_job(window) for _ in range(3)]
+    service = ScreeningService(window.db_path)
+    mark_basic(window, historical)
+    service.record_ai_result(historical, make_ai_result(), metadata=ScreeningMetadata("synthetic", "screening", "prompt"))
+    mark_basic(window, retry)
+    service.record_failed_attempt(retry, ScreeningStage.AI, "synthetic", "failed")
+    # Previous success is historical after a material change.
+    with connect(window.db_path) as db:
+        db.execute("UPDATE jobs SET description='Changed synthetic description' WHERE id=?", (historical,))
+        fields = dict(db.execute("SELECT title,description,company,location FROM jobs WHERE id=?", (historical,)).fetchone())
+        db.execute("INSERT INTO job_versions(job_id,snapshot_json) VALUES (?,?)", (historical, json.dumps(fields)))
+        db.execute("UPDATE jobs SET first_seen='2026-12-25'")
+        db.execute("UPDATE jobs SET first_seen=NULL WHERE id=?", (fresh,))
+    before = service.get_history(historical)
+    panel = show_filtering(window)
+    panel.scope_combo.setCurrentIndex(panel.scope_combo.findData("since"))
+    panel.scope_date.setDate(QDate(2026, 12, 25))
+    questions = confirm(monkeypatch)
+    panel.full_button.click(); wait_idle(window)
+    assert len(questions) == 1 and len(provider.calls) == 1
+    assert service.get_history(historical) == before and service.get_history(fresh) == ()
+    assert service.get_current_state(retry).has_ai_decision
+
+
+def test_round2_confirmed_candidate_set_cannot_expand(desktop, monkeypatch):
+    window, provider, _ = desktop
+    ready, later = add_job(window), add_job(window)
+    mark_basic(window, ready)
+    panel = show_filtering(window)
+    def accept(*args):
+        assert provider.started == 0
+        mark_basic(window, later)
+        return QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(QMessageBox, "question", accept)
+    panel.ai_button.click(); wait_idle(window)
+    assert len(provider.calls) == 1
+    assert ScreeningService(window.db_path).get_current_state(ready).has_ai_decision
+    assert not ScreeningService(window.db_path).get_current_state(later).has_ai_decision
+
+
+def test_round2_combined_scope_cannot_expand_between_stages(desktop, monkeypatch):
+    from jobtool import qt_screening
+    window, provider, _ = desktop
+    job = add_job(window)
+    panel = show_filtering(window)
+    original = qt_screening.run_basic
+    added = []
+    def after_basic(*args, **kwargs):
+        result = original(*args, **kwargs)
+        added.append(add_job(window, "Later vacancy"))
+        mark_basic(window, added[-1])
+        return result
+    monkeypatch.setattr(qt_screening, "run_basic", after_basic)
+    confirm(monkeypatch)
+    panel.full_button.click(); wait_idle(window)
+    assert panel.latest_basic.selected == panel.latest_ai.selected == 1
+    assert len(provider.calls) == 1
+    assert ScreeningService(window.db_path).get_current_state(job).has_ai_decision
+    assert not ScreeningService(window.db_path).get_current_state(added[0]).has_ai_decision

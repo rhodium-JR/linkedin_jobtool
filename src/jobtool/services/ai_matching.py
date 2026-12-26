@@ -37,6 +37,7 @@ class MatchingExecutionOptions:
     mode: MatchingMode = MatchingMode.PENDING
     job_ids: tuple[int, ...] | None = None
     max_assessments: int | None = None
+    unassessed_only: bool = False
 
     def __post_init__(self):
         if not isinstance(self.mode, MatchingMode):
@@ -50,6 +51,7 @@ class MatchingSelectionKind(str, Enum):
     REQUEST = "request"
     ALREADY_CURRENT = "already_current"
     EXISTING_NATIVE = "existing_native"
+    REVIEW_REQUIRED = "review_required"
     IMPORTED_PRESERVED = "imported_preserved"
     NO_NATIVE_ASSESSMENT = "no_native_assessment"
     NEEDS_DETERMINISTIC = "needs_deterministic"
@@ -65,7 +67,7 @@ class MatchingSelection:
     reason: str
 
 
-def _selection(job_id: int, state: MatchingCurrentState | None, mode: MatchingMode) -> MatchingSelection:
+def _selection(job_id: int, state: MatchingCurrentState | None, mode: MatchingMode, unassessed_only=False) -> MatchingSelection:
     if state is None:
         return MatchingSelection(job_id, MatchingSelectionKind.UNAVAILABLE, "Selected vacancy does not exist")
     if not state.readiness.ready:
@@ -83,6 +85,8 @@ def _selection(job_id: int, state: MatchingCurrentState | None, mode: MatchingMo
         return MatchingSelection(job_id, MatchingSelectionKind.REQUEST, "Ready")
     if state.imported_only:
         return MatchingSelection(job_id, MatchingSelectionKind.IMPORTED_PRESERVED, "Imported assessment preserved")
+    if unassessed_only and state.pending and (state.latest_native_successful is not None or state.latest_imported_assessment is not None):
+        return MatchingSelection(job_id, MatchingSelectionKind.REVIEW_REQUIRED, "Previous assessment preserved; review deliberately")
     if mode is MatchingMode.PENDING and state.pending or mode is MatchingMode.OUTDATED and state.outdated:
         return MatchingSelection(job_id, MatchingSelectionKind.REQUEST, "Ready")
     if state.effective_assessment is None:
@@ -115,6 +119,7 @@ class MatchingPreflight:
     limit_excluded: int
     max_attempts: int
     invocation_ceiling: int
+    historical_preserved: int = 0
 
 
 @dataclass(frozen=True)
@@ -261,7 +266,7 @@ class MatchingWorkflow:
         for index, job_id in enumerate(ids):
             context.raise_if_cancelled()
             context.report_progress("matching_preflight", index, len(ids), "Checking matching readiness")
-            selections.append(_selection(job_id, by_id.get(job_id), options.mode))
+            selections.append(_selection(job_id, by_id.get(job_id), options.mode, options.unassessed_only))
         context.raise_if_cancelled()
         context.report_progress("matching_preflight", len(ids), len(ids), "Matching preflight complete")
         context.raise_if_cancelled()
@@ -269,7 +274,7 @@ class MatchingWorkflow:
         planned = min(eligible, options.max_assessments) if options.max_assessments is not None else eligible
         preflight = MatchingPreflight(
             len(ids), len(general), sum(state.readiness.ready for state in selected_states),
-            len(general) - len(assessed) - imported, len(assessed), len(assessed) - len(outdated), len(outdated),
+            sum(state.latest_native_successful is None and state.latest_imported_assessment is None for state in general) if options.unassessed_only else len(general) - len(assessed) - imported, len(assessed), len(assessed) - len(outdated), len(outdated),
             sum(state.freshness.evidence is Freshness.OUTDATED for state in assessed),
             sum(state.freshness.instructions is Freshness.OUTDATED for state in assessed),
             sum(state.freshness.configuration is Freshness.OUTDATED for state in assessed),
@@ -282,6 +287,7 @@ class MatchingWorkflow:
             sum(item.kind is MatchingSelectionKind.EXCLUDED for item in selections),
             sum(item.kind is MatchingSelectionKind.UNAVAILABLE for item in selections),
             eligible, planned, eligible - planned, config.settings.max_attempts, planned * config.settings.max_attempts,
+            sum(item.kind is MatchingSelectionKind.REVIEW_REQUIRED for item in selections),
         )
         return MatchingPlan(self.matching.database_path.resolve(), config, rules_hash, replace(options, job_ids=ids),
                             tuple(selections), preflight)
@@ -302,8 +308,8 @@ class MatchingWorkflow:
             candidate = self.matching.inspect_execution(job_id, rule_fingerprint=plan.rule_fingerprint,
                                                         provenance=plan.config.provenance)
         except KeyError:
-            return _selection(job_id, None, plan.options.mode), None
-        return _selection(job_id, candidate.state, plan.options.mode), candidate
+            return _selection(job_id, None, plan.options.mode, plan.options.unassessed_only), None
+        return _selection(job_id, candidate.state, plan.options.mode, plan.options.unassessed_only), candidate
 
 
 class _MatchingRun:

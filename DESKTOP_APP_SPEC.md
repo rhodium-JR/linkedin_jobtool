@@ -259,3 +259,53 @@ retain screening and matching provenance, description and application history.
 
 No change to canonical schema, paid scopes or other deferred alpha issues,
 Analytics, Settings or packaging.
+
+
+## Alpha development round 2 - processing scopes and simpler execution
+
+This section supersedes the earlier desktop Pending/changed-job workflow and
+manual preflight interaction. Filtering and Matching share four independent
+population scopes: All unprocessed jobs (default), Last scraping run, Scraped
+since a date, and Selected jobs only. Their processing modes remain separate.
+The latest persisted scraping run is selected by recorded start time, with
+distinct active canonical IDs from its observations; its date, status
+(including incomplete searches) and candidate count are displayed. An
+empty or absent run, including failure or cancellation, never falls back
+to all vacancies. Date scopes include the selected local calendar day of
+first discovery, exclude unknown dates, and use the same date interpretation
+as Job Database. Empty explicit selection stays empty, including navigation
+from Matching to Filtering.
+
+Ordinary basic filtering skips previous successful basic evaluations;
+ordinary AI screening and matching additionally preserve previous successful
+assessments across vacancy versions, including imported historical decisions
+and scores. An unsuccessful attempt without a prior successful assessment
+can still be retried. Current applicability, deterministic rule fingerprints,
+native matching provenance and the existing canonical eligibility/guard
+contracts remain authoritative. Previously assessed vacancies with stale
+or historical results are available for deliberate review. The existing
+outdated and force modes are accessible only via collapsed Advanced options;
+changing back to the routine view resets the mode. No reassessment choice or
+authorisation is persisted across launches.
+
+Basic filtering is local. Run AI screening and Run matching automatically
+prepare a read-only background plan, with an optional manual preview in
+Advanced options. The view and paid confirmation report the scoped population,
+eligible/planned counts, provider/model, warnings, limits and maximum attempts.
+Empty, invalid, cancelled or declined plans make no paid requests. Advanced
+re-evaluation additionally requires a separate default-No confirmation
+identifying the assessment type, scope, potential extra requests and retained
+history; basic force has a separate zero-AI-request warning. Authorisation is
+one-use, bound to the reviewed plan; scope, selection, configuration and
+database-generation changes invalidate it. Configuration fingerprints are
+rechecked in the worker before execution, so changes on disk after review
+require a new plan rather than using stale inputs. Once started, the approved
+snapshot remains frozen. Canonical eligibility and version guards are rechecked
+before provider invocations, and the AI screening plan now also freezes the
+eligible request population and caps logical assessments to its planned count.
+
+Run both resolves the vacancy population before basic filtering and reuses
+those exact IDs for automatic AI preflight. Declining the paid stage retains
+completed local work and explicitly reports that AI screening was not run.
+No schema migration, prompt changes, provider changes or production-data
+changes. All other alpha issues and Phase 7B remain deferred.

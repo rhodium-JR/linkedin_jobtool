@@ -36,11 +36,18 @@ class AIScreeningOptions:
     mode: AIScreeningMode = AIScreeningMode.PENDING
     job_ids: tuple[int, ...] | None = None
     max_assessments: int | None = None
+    unassessed_only: bool = False
+    planned_job_ids: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, AIScreeningMode):
             raise TypeError("mode must be an AIScreeningMode")
         object.__setattr__(self, "job_ids", FilteringOptions(job_ids=self.job_ids).job_ids)
+        if self.planned_job_ids is not None:
+            planned = FilteringOptions(job_ids=self.planned_job_ids).job_ids
+            if self.job_ids is None or not set(planned).issubset(self.job_ids):
+                raise ValueError("Planned requests must belong to the frozen vacancy scope")
+            object.__setattr__(self, "planned_job_ids", planned)
         if self.max_assessments is not None and (type(self.max_assessments) is not int or self.max_assessments < 0):
             raise ValueError("max_assessments must be a non-negative integer or None")
 
@@ -48,6 +55,7 @@ class AIScreeningOptions:
 class AISelectionKind(str, Enum):
     REQUEST = "request"
     ALREADY_CURRENT = "already_current"
+    REVIEW_REQUIRED = "review_required"
     NO_EXISTING_ASSESSMENT = "no_existing_assessment"
     NEEDS_DETERMINISTIC = "needs_deterministic"
     EXCLUDED = "excluded"
@@ -65,6 +73,8 @@ class AIPreflight:
     unavailable: int
     planned_assessments: int
     within_limit: int
+    request_ids: tuple[int, ...] = ()
+    historical_preserved: int = 0
 
 
 @dataclass(frozen=True)
@@ -149,7 +159,7 @@ class AIScreeningWorkflow:
         return self.repository.list_active_job_ids() if options.job_ids is None else options.job_ids
 
     def _inspect(self, job_id: int, config: AIScreeningConfig, fingerprint: str, rules_hash: str,
-                 mode: AIScreeningMode) -> _Selection:
+                 mode: AIScreeningMode, unassessed_only=False) -> _Selection:
         snapshot = self.repository.get_screening_snapshot(job_id)
         if snapshot is None:
             return _Selection(AISelectionKind.UNAVAILABLE, "Selected job does not exist")
@@ -164,6 +174,8 @@ class AIScreeningWorkflow:
         if eligibility.guard is None:
             return _Selection(AISelectionKind(eligibility.status.value), eligibility.message)
         outdated = False
+        if unassessed_only and not eligibility.has_ai_decision and eligibility.has_ai_history:
+            return _Selection(AISelectionKind.REVIEW_REQUIRED, "Historical AI assessment preserved; review deliberately", snapshot, eligibility)
         if eligibility.has_ai_decision:
             existing = eligibility.effective_attempt
             outdated = (existing.provider != config.provider or existing.model != config.model
@@ -178,24 +190,28 @@ class AIScreeningWorkflow:
                   context: TaskContext | None = None) -> AIPreflight:
         ids = self._select_ids(config, rules, options)
         fingerprint, rules_hash = config.fingerprint, rules.fingerprint
-        eligible = assessed = needs = excluded = outdated = unavailable = planned = 0
+        eligible = assessed = needs = excluded = outdated = unavailable = planned = historical = 0
+        request_ids = []
         for index, job_id in enumerate(ids):
             if context is not None:
                 context.raise_if_cancelled()
                 context.report_progress("ai_preflight", index, len(ids), "Checking eligibility for AI screening")
-            item = self._inspect(job_id, config, fingerprint, rules_hash, options.mode)
+            item = self._inspect(job_id, config, fingerprint, rules_hash, options.mode, options.unassessed_only)
             eligible += int(item.eligible)
             assessed += int(item.eligible and item.eligibility.has_ai_decision)
             outdated += int(item.outdated)
+            historical += int(item.kind is AISelectionKind.REVIEW_REQUIRED)
             needs += int(item.kind is AISelectionKind.NEEDS_DETERMINISTIC)
             excluded += int(item.kind is AISelectionKind.EXCLUDED)
             unavailable += int(item.kind is AISelectionKind.UNAVAILABLE)
             planned += int(item.kind is AISelectionKind.REQUEST)
+            if item.kind is AISelectionKind.REQUEST:
+                request_ids.append(job_id)
         if context is not None:
             context.raise_if_cancelled()
             context.report_progress("ai_preflight", len(ids), len(ids), "Preflight complete")
         within_limit = planned if options.max_assessments is None else min(planned, options.max_assessments)
-        return AIPreflight(len(ids), eligible, assessed, needs, excluded, outdated, unavailable, planned, within_limit)
+        return AIPreflight(len(ids), eligible, assessed, needs, excluded, outdated, unavailable, planned, within_limit, tuple(request_ids), historical)
 
     def run(self, config: AIScreeningConfig, rules: FilterRuleSet, *, options: AIScreeningOptions,
             context: TaskContext, progress: Callable[[AIScreeningProgress], None] | None = None) -> AIScreeningSummary:
@@ -236,6 +252,7 @@ class AIScreeningWorkflow:
         def issue(job_id, category, message) -> None:
             issues.append(AIWorkflowIssue(job_id, category, message))
 
+        frozen_requests = None if options.planned_job_ids is None else set(options.planned_job_ids)
         emit("ai_selected")
         for job_id in ids:
             if progress_failed:
@@ -244,7 +261,7 @@ class AIScreeningWorkflow:
                 status = AIWorkflowStatus.CANCELLED
                 break
             try:
-                item = self._inspect(job_id, config, fingerprint, rules_hash, options.mode)
+                item = self._inspect(job_id, config, fingerprint, rules_hash, options.mode, options.unassessed_only)
             except (sqlite3.Error, OSError, KeyError, ValueError) as exc:
                 issue(job_id, "infrastructure", f"Could not inspect canonical job ({type(exc).__name__})")
                 status = AIWorkflowStatus.FAILED
@@ -257,6 +274,11 @@ class AIScreeningWorkflow:
             if item.kind is not AISelectionKind.REQUEST:
                 issue(job_id, item.kind.value, item.message)
                 counts = replace(counts, skipped=counts.skipped + 1)
+                emit("ai_job_processed", job_id)
+                continue
+            if frozen_requests is not None and job_id not in frozen_requests:
+                counts = replace(counts, skipped=counts.skipped + 1)
+                issue(job_id, "not_authorised", "Not eligible in the confirmed plan")
                 emit("ai_job_processed", job_id)
                 continue
             if options.max_assessments is not None and counts.logical_assessments >= options.max_assessments:
@@ -290,7 +312,7 @@ class AIScreeningWorkflow:
                     status = AIWorkflowStatus.FAILED
                     fatal = True
                     break
-                if latest.guard != guard:
+                if latest.guard != guard or (options.unassessed_only and latest.has_ai_history):
                     issue(job_id, "eligibility_changed", "Vacancy or decision changed before request")
                     break
                 if context.cancellation_requested:

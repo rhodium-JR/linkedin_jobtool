@@ -1,12 +1,12 @@
 """Read models and worker operations for the desktop matching workspace."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import sqlite3
 from typing import Callable
 
-from .ai_matching import MatchingExecutionOptions, MatchingPlan, MatchingWorkflow
+from .ai_matching import MatchingExecutionOptions, MatchingMode, MatchingPlan, MatchingWorkflow
 from .ai_matching_provider import OpenAIMatchingProvider
 from .contracts import TaskContext
 from .filter_config import FilterConfigService
@@ -16,6 +16,7 @@ from .matching import (Freshness, ImportedMatchingResult, MatchingApplicability,
 from .matching_config import (MatchingConfigError, MatchingConfigService, MatchingConfigurationReadiness,
                               MatchingOptions)
 from .screening import ScreeningJobView
+from .processing_scope import ProcessingScope, ScopeKind, resolve_scope, execution_scope_label
 from .screening_workspace import ScreeningWorkspaceData, build_workspace, read_screening_readiness
 
 
@@ -141,6 +142,7 @@ class MatchingOverview:
     needs_basic: int | None
     needs_ai: int | None
     unsuccessful: int
+    historical_review: int = 0
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,7 @@ class MatchingWorkspaceData:
     rule_fingerprint: str | None
     rules_error: str | None
     database_error: str | None = None
+    last_run_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,11 +169,12 @@ def read_desktop_workspace(database: Path, root: Path, options: MatchingOptions)
     provenance = readiness.snapshot.provenance if readiness.snapshot else None
     try:
         views = MatchingService(database).list_job_views(rule_fingerprint=rule_hash, provenance=provenance)
+        last_run = resolve_scope(database, ProcessingScope(ScopeKind.LAST_RUN)).label
     except (ValueError, OSError, sqlite3.Error) as exc:
         error = f"Canonical database unavailable ({type(exc).__name__})"
         return DesktopWorkspaceData(ScreeningWorkspaceData(screening_readiness, (), None, error),
                                     MatchingWorkspaceData(readiness, (), None, rule_hash, screening_readiness.rules_error, error))
-    screening = build_workspace(screening_readiness, tuple(view.job for view in views))
+    screening = replace(build_workspace(screening_readiness, tuple(view.job for view in views)), last_run_label=last_run)
     rows = tuple(MatchingRow(view.job, view.state, display_assessment(view.state), READINESS_LABELS[view.state.readiness.reason])
                  for view in views)
     active = tuple(row for row in rows if not row.job.state.archived)
@@ -179,15 +183,16 @@ def read_desktop_workspace(database: Path, root: Path, options: MatchingOptions)
     overview = MatchingOverview(
         sum(row.state.readiness.general_eligible for row in active),
         sum(row.state.readiness.ready for row in active) if ready_known else None,
-        sum(row.state.pending for row in active) if ready_known else None,
+        sum(row.state.pending and row.state.latest_native_successful is None and row.state.latest_imported_assessment is None for row in active) if ready_known else None,
         sum(row.display.freshness == "Current" for row in applicable) if provenance else None,
         sum(row.state.freshness.outdated for row in applicable) if provenance else None,
         sum(row.display.freshness == "Unknown" for row in applicable),
         sum(row.state.imported_only for row in active if row.state.readiness.general_eligible),
-        screening.overview.awaiting_basic, screening.overview.awaiting_ai,
+        sum(row.needs_basic for row in screening.rows if not row.job.state.archived) if rule_hash else None, screening.overview.awaiting_ai,
         sum(row.state.latest_unsuccessful is not None for row in active),
+        sum(row.state.pending and (row.state.latest_native_successful is not None or row.state.latest_imported_assessment is not None) for row in active),
     )
-    return DesktopWorkspaceData(screening, MatchingWorkspaceData(readiness, rows, overview, rule_hash, screening_readiness.rules_error))
+    return DesktopWorkspaceData(screening, MatchingWorkspaceData(readiness, rows, overview, rule_hash, screening_readiness.rules_error, last_run_label=last_run))
 
 
 @dataclass(frozen=True)
@@ -196,6 +201,7 @@ class DesktopMatchingPlan:
     readiness: MatchingConfigurationReadiness = field(repr=False)
     root: Path = field(repr=False)
     scope_label: str
+    config_options: MatchingOptions | None = field(default=None, repr=False)
 
 
 def prepare_matching_plan(database: Path, root: Path, config_options: MatchingOptions,
@@ -208,8 +214,11 @@ def prepare_matching_plan(database: Path, root: Path, config_options: MatchingOp
         problem = problem or next((check.message for check in readiness.checks if check.blocking and check.component != "credentials"), None)
         raise MatchingConfigError(problem or "Invalid matching configuration")
     context.raise_if_cancelled()
+    if isinstance(scope, ProcessingScope):
+        resolved = resolve_scope(database, scope)
+        scope, options = resolved.label, replace(options, job_ids=resolved.ids)
     plan = MatchingWorkflow(MatchingService(database)).preflight(readiness.snapshot, rules, options=options, context=context)
-    return DesktopMatchingPlan(plan, readiness, root, scope)
+    return DesktopMatchingPlan(plan, readiness, root, execution_scope_label(scope, reassessment=options.mode is not MatchingMode.PENDING), config_options)
 
 
 def run_confirmed_matching(approved: DesktopMatchingPlan, context: TaskContext, progress: Callable,
@@ -219,6 +228,12 @@ def run_confirmed_matching(approved: DesktopMatchingPlan, context: TaskContext, 
     if (not approved.readiness.credentials_available or not config_service.credentials_available()
             or approved.plan.preflight.planned_assessments == 0):
         raise MatchingConfigError("No matching requests started — check credentials and the planned assessment count")
+    if approved.config_options is not None:
+        current = config_service.inspect(approved.config_options).snapshot
+        if (current is None or current.provenance != approved.plan.config.provenance
+                or current.settings != approved.plan.config.settings or current.connection != approved.plan.config.connection
+                or FilterConfigService(approved.root).load().fingerprint != approved.plan.rule_fingerprint):
+            raise MatchingConfigError("Configuration changed after preflight; review a new plan")
     workflow = MatchingWorkflow(MatchingService(approved.plan.database_path),
                                 lambda: provider_factory(config_service.resolve_api_key))
     return workflow.run(approved.plan, context=context, progress=progress).task_outcome()

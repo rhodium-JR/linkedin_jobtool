@@ -510,7 +510,7 @@ def test_frozen_plan_modes_and_decline_then_run(desktop, monkeypatch):
     panel.run_button.click(); wait_idle(window)
     assert provider.started == 0 and panel.plan is frozen
     original = frozen.plan.config.evidence.documents[0].text
-    write(root, "prompts/Candidate_Profile.txt", "Changed synthetic evidence after freezing")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     confirmations = approve(panel, monkeypatch)
     panel.run_button.click(); wait_idle(window)
     assert confirmations == [frozen] and provider.started == provider.closed == 1
@@ -874,13 +874,22 @@ def test_visual_layout_and_confirmation_synthetic(desktop, tmp_path):
         window.resize(width, height)
         QApplication.processEvents()
         assert window.width() == width and window.height() == height
-        for control in (panel.preflight_button, panel.run_button, panel.cancel_button, panel.table, panel.detail_tabs):
+        assert not panel.preflight_button.isVisible() and not panel.mode_combo.isVisible()
+        for control in (panel.advanced_button, panel.run_button, panel.cancel_button, panel.table, panel.detail_tabs):
             assert control.isVisible() and control.width() > 25 and control.height() > 15
             position = control.mapTo(window, control.rect().bottomRight())
             assert 0 <= position.x() < width and 0 <= position.y() < height
         assert panel.table.height() >= 95
         assert window.grab().save(str(output / f"matching_{width}.png"))
         if width == 820:
+            panel.scope_combo.setCurrentIndex(panel.scope_combo.findData("since"))
+            panel.advanced_button.setChecked(True)
+            QApplication.processEvents()
+            assert window.width() == 820 and window.height() == 600
+            assert panel.scope_date.isVisible() and panel.mode_combo.isVisible()
+            assert window.rect().contains(panel.scope_date.mapTo(window, panel.scope_date.rect().bottomRight()))
+            panel.advanced_button.setChecked(False)
+            panel.scope_combo.setCurrentIndex(0)
             panel.more_filters_button.setChecked(True)
             QApplication.processEvents()
             assert window.width() == 820 and window.height() == 600
@@ -914,3 +923,73 @@ def test_visual_layout_and_confirmation_synthetic(desktop, tmp_path):
     assert not type(panel).confirm_plan(panel, panel.plan)
     assert captured == [True, True] and provider.started == 0
     print(f"Qt platform {QApplication.platformName()}, tested logical window sizes: {sizes}")
+
+
+def test_round2_matching_date_scope_preserves_historical_imported_and_retries(desktop, monkeypatch):
+    from PySide6.QtCore import QDate
+    window, provider, _ = desktop
+    historical, legacy, new, unknown = [ready_job(window, title) for title in ("Historical", "Imported", "New", "Unknown")]
+    native(window, historical)
+    change_version(window, historical)
+    mark_basic(window, historical)
+    ScreeningService(window.db_path).record_ai_result(historical, make_ai_result(), metadata=ScreeningMetadata("synthetic", "screening", "prompt"))
+    imported(window, legacy)
+    with connect(window.db_path) as db:
+        db.execute("UPDATE jobs SET first_seen='2026-12-25'")
+        db.execute("UPDATE jobs SET first_seen=NULL WHERE id=?", (unknown,))
+    service = MatchingService(window.db_path)
+    before = service.get_history(historical), service.get_history(legacy)
+    panel = show_matching(window)
+    panel.scope_combo.setCurrentIndex(panel.scope_combo.findData("since"))
+    panel.scope_date.setDate(QDate(2026, 12, 25))
+    confirmations = approve(panel, monkeypatch)
+    panel.run_button.click(); wait_idle(window)
+    assert len(confirmations) == 1 and len(provider.requests) == 1
+    assert confirmations[0].plan.preflight.planned_assessments == 1
+    assert (service.get_history(historical), service.get_history(legacy)) == before
+    assert service.get_current_state(new).effective_score == 82
+    assert service.get_history(unknown) == ()
+
+
+@pytest.mark.parametrize("change", ["configuration", "model", "epoch"])
+def test_round2_matching_confirmation_invalidates_on_change(desktop, monkeypatch, change):
+    window, provider, root = desktop
+    ready_job(window)
+    panel = show_matching(window)
+    def answer(_plan):
+        assert provider.started == 0 and window.busy
+        if change == "configuration":
+            write(root, "prompts/Candidate_Profile.txt", "Changed synthetic candidate evidence")
+        elif change == "model":
+            monkeypatch.setenv("MATCHING_MODEL", "different-synthetic-model")
+        else:
+            window.database_generation += 1
+        return True
+    monkeypatch.setattr(panel, "confirm_plan", answer)
+    panel.run_button.click(); wait_idle(window)
+    assert provider.started == 0
+
+
+def test_round2_matching_reevaluation_requires_additional_confirmation(desktop, monkeypatch):
+    window, provider, _ = desktop
+    job = ready_job(window)
+    imported(window, job)
+    panel = show_matching(window)
+    panel.advanced_button.setChecked(True)
+    panel.mode_combo.setCurrentIndex(2)
+    confirmations = approve(panel, monkeypatch)
+    questions = []
+    def decline(*args):
+        questions.append(args)
+        assert args[4] == QMessageBox.StandardButton.No and window.busy
+        return QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", decline)
+    panel.run_button.click(); wait_idle(window)
+    assert len(questions) == 1 and not confirmations and provider.started == 0
+    assert "Existing historical results" in questions[0][2]
+    panel.advanced_button.setChecked(False)
+    assert panel.mode_combo.currentData() == MatchingMode.PENDING.value
+    panel.set_selection(())
+    window.open_matching_prerequisites(); wait_idle(window)
+    assert window.filtering_panel.scope_combo.currentData() == "selected"
+    assert window.filtering_panel.selected_ids == ()

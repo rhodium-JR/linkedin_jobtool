@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from typing import Callable
 
-from .ai_screening import AIPreflight, AIScreeningOptions, AIScreeningSummary, AIScreeningWorkflow, AIWorkflowIssue, AIWorkflowStatus
+from .ai_screening import AIPreflight, AIScreeningMode, AIScreeningOptions, AIScreeningSummary, AIScreeningWorkflow, AIWorkflowIssue, AIWorkflowStatus
 from .ai_screening_config import AIScreeningConfig, AIScreeningConfigError, AIScreeningConfigService
 from .ai_screening_provider import OpenAIScreeningProvider
 from .contracts import TaskContext
@@ -14,6 +14,7 @@ from .filter_config import FilterConfigError, FilterConfigService, FilterRuleSet
 from .filter_rules import normalise_filter_text
 from .filtering import FilteringOptions, FilteringSummary, FilteringWorkflow
 from .jobs import SQLiteJobRepository
+from .processing_scope import ProcessingScope, ScopeKind, resolve_scope, execution_scope_label
 from .screening import (ScreeningAttempt, ScreeningCurrentState, ScreeningJobView, ScreeningService, ScreeningState)
 from .tasks import TaskOutcome, TaskState
 
@@ -87,6 +88,8 @@ class ScreeningOverview:
     unsuccessful: int
     matching_eligible: int
     outdated_ai: int | None
+    review_basic: int | None = None
+    review_ai: int | None = None
 
 
 @dataclass(frozen=True)
@@ -95,15 +98,17 @@ class ScreeningWorkspaceData:
     rows: tuple[ScreeningRow, ...]
     overview: ScreeningOverview | None
     database_error: str | None = None
+    last_run_label: str = ""
 
 
 def read_workspace(database: Path, root: Path) -> ScreeningWorkspaceData:
     readiness = read_screening_readiness(root)
     try:
         jobs = ScreeningService(database).list_job_views()
+        last_run = resolve_scope(database, ProcessingScope(ScopeKind.LAST_RUN)).label
     except (ValueError, OSError, sqlite3.Error) as exc:
         return ScreeningWorkspaceData(readiness, (), None, f"Canonical database unavailable ({type(exc).__name__})")
-    return build_workspace(readiness, jobs)
+    return replace(build_workspace(readiness, jobs), last_run_label=last_run)
 
 
 def build_workspace(readiness: ScreeningReadiness, jobs: tuple[ScreeningJobView, ...]) -> ScreeningWorkspaceData:
@@ -120,7 +125,7 @@ def build_workspace(readiness: ScreeningReadiness, jobs: tuple[ScreeningJobView,
         needs_basic = awaits_ai = None
         if rule_hash is not None:
             needs_basic = job.snapshot.version_id is None or not state.deterministic_current(rule_hash)
-            awaits_ai = (not needs_basic and not state.archived and not state.has_ai_decision
+            awaits_ai = (state.deterministic_current(rule_hash) and not state.archived and not state.has_ai_decision and not state.has_ai_history
                          and state.latest_current_deterministic.state is ScreeningState.BASIC_PASSED
                          and state.state is not ScreeningState.BASIC_REJECTED
                          and all(isinstance(value, str) and normalise_filter_text(value)
@@ -132,13 +137,16 @@ def build_workspace(readiness: ScreeningReadiness, jobs: tuple[ScreeningJobView,
                         or effective.model != ai_config.model or effective.prompt_hash != ai_hash))
         rows.append(ScreeningRow(job, needs_basic, awaits_ai, unsuccessful, outdated))
     active = [row for row in rows if not row.job.state.archived]
-    overview = ScreeningOverview(len(active), sum(row.needs_basic for row in active) if rule_hash is not None else None,
+    overview = ScreeningOverview(len(active), sum(row.needs_basic and not row.job.state.has_basic_history for row in active) if rule_hash is not None else None,
         sum(row.job.state.state is ScreeningState.BASIC_REJECTED for row in active),
         sum(row.awaits_ai for row in active) if rule_hash is not None else None,
         sum(row.job.state.state is ScreeningState.AI_ACCEPTED for row in active),
         sum(row.job.state.state is ScreeningState.AI_REJECTED for row in active),
         sum(row.unsuccessful for row in active), sum(row.job.state.matching_eligible for row in active),
-        sum(row.outdated_ai for row in active) if ai_config else None)
+        sum(row.outdated_ai for row in active) if ai_config else None,
+        sum(row.needs_basic and row.job.state.has_basic_history for row in active) if rule_hash else None,
+        sum(row.job.state.has_ai_history and (not row.job.state.has_ai_decision or row.outdated_ai)
+            for row in active) if ai_config else None)
     return ScreeningWorkspaceData(readiness, tuple(rows), overview)
 
 
@@ -150,9 +158,12 @@ class BasicPhase:
 
 
 def run_basic(database: Path, root: Path, options: FilteringOptions, context: TaskContext,
-              progress: Callable) -> TaskOutcome[BasicPhase]:
+              progress: Callable, *, rules: FilterRuleSet | None = None) -> TaskOutcome[BasicPhase]:
     repository = SQLiteJobRepository(database)
-    rules = FilterConfigService(root).load()
+    current_rules = FilterConfigService(root).load()
+    if rules is not None and current_rules.fingerprint != rules.fingerprint:
+        raise FilterConfigError("Basic rules changed after scope preparation; start again")
+    rules = current_rules
     ids = repository.list_active_job_ids() if options.job_ids is None else options.job_ids
     summary = FilteringWorkflow(repository, ScreeningService(database)).run(
         rules, options=replace(options, job_ids=ids), context=context, progress=progress)
@@ -184,11 +195,16 @@ def prepare_preflight(database: Path, root: Path, options: AIScreeningOptions, s
     service = AIScreeningConfigService(root)
     config = service.load()
     credentials = service.credentials_available()
-    ids = repository.list_active_job_ids() if options.job_ids is None else options.job_ids
+    if isinstance(scope_label, ProcessingScope):
+        resolved = resolve_scope(database, scope_label)
+        scope_label, ids = resolved.label, resolved.ids
+    else:
+        ids = repository.list_active_job_ids() if options.job_ids is None else options.job_ids
     options = replace(options, job_ids=ids)
     preflight = AIScreeningWorkflow(repository, ScreeningService(database), _PlanningOnlyProvider()).preflight(
         config, rules, options=options, context=context)
-    return PreflightPlan(database, root, scope_label, options, rules, config, preflight, credentials)
+    options = replace(options, planned_job_ids=preflight.request_ids)
+    return PreflightPlan(database, root, execution_scope_label(scope_label, reassessment=options.mode is not AIScreeningMode.PENDING), options, rules, config, preflight, credentials)
 
 
 def run_confirmed_ai(plan: PreflightPlan, context: TaskContext, progress: Callable,
@@ -196,11 +212,17 @@ def run_confirmed_ai(plan: PreflightPlan, context: TaskContext, progress: Callab
     repository = SQLiteJobRepository(plan.database)
     screening = ScreeningService(plan.database)
     service = AIScreeningConfigService(plan.project_root)
+    context.raise_if_cancelled()
+    if (FilterConfigService(plan.project_root).load().fingerprint != plan.rules.fingerprint
+            or service.load() != plan.config):
+        raise AIScreeningConfigError("Configuration changed after preflight; review a new plan")
+    if not service.credentials_available() or not plan.preflight.within_limit:
+        raise AIScreeningConfigError("No AI requests started - check credentials and the planned assessment count")
     summary = None
     try:
         with provider_factory(service.resolve_api_key) as provider:
             summary = AIScreeningWorkflow(repository, screening, provider).run(
-                plan.config, plan.rules, options=plan.options, context=context, progress=progress)
+                plan.config, plan.rules, options=replace(plan.options, max_assessments=plan.preflight.within_limit), context=context, progress=progress)
     except Exception as exc:
         if summary is None:
             raise

@@ -26,6 +26,7 @@ class FilteringMode(str, Enum):
 class FilteringOptions:
     mode: FilteringMode = FilteringMode.PENDING
     job_ids: tuple[int, ...] | None = None
+    unassessed_only: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, FilteringMode):
@@ -186,6 +187,8 @@ class FilteringWorkflow:
                                 len(selected), counts, cancelled, tuple(issues))
 
     def _already_current(self, snapshot: ScreeningJobSnapshot, options: FilteringOptions, fingerprint: str) -> bool:
+        if options.unassessed_only and self.screening.get_current_state(snapshot.job_id).has_basic_history:
+            return True
         if options.mode is FilteringMode.FORCE or snapshot.version_id is None:
             return False
         attempt = self.screening.get_latest_deterministic_attempt(snapshot.job_id, snapshot.version_id)

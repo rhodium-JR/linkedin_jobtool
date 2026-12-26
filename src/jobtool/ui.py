@@ -700,8 +700,6 @@ class MainWindow(QMainWindow):
             return
         ids = self.matching_panel.selected_ids()
         self.open_filter_selection(ids)
-        if not ids:
-            self.filtering_panel.scope_combo.setCurrentIndex(0)
 
     def open_job_from_issue(self, job_id):
         if self.busy:

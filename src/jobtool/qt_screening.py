@@ -10,6 +10,9 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QPlainTextEdit, QProgressBar, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
+from .qt_processing_scope import scope_controls, scope_choice, confirm_reassessment
+from .services.processing_scope import resolve_scope
+from .services.filter_config import FilterConfigService
 from .services.ai_screening import AIScreeningMode, AIScreeningOptions, AIScreeningProgress, AIScreeningSummary
 from .services.ai_usage import AIUsageTotals
 from .services.filtering import FilteringMode, FilteringOptions, FilteringProgress, FilteringSummary
@@ -25,8 +28,8 @@ class ScreeningPhase(str, Enum):
     AI = "ai"
 
 
-_BASIC_LABELS = {FilteringMode.PENDING: "Pending and changed jobs", FilteringMode.FORCE: "Force re-evaluation"}
-_AI_LABELS = {AIScreeningMode.PENDING: "Pending", AIScreeningMode.OUTDATED: "Outdated assessments", AIScreeningMode.FORCE: "Force re-screening"}
+_BASIC_LABELS = {FilteringMode.PENDING: "Unfiltered jobs", FilteringMode.FORCE: "Force re-evaluation"}
+_AI_LABELS = {AIScreeningMode.PENDING: "Awaiting AI screening", AIScreeningMode.OUTDATED: "Outdated assessments", AIScreeningMode.FORCE: "Force re-screening"}
 _AI_DESCRIPTIONS = {AIScreeningMode.PENDING: "Screen eligible vacancies without an applicable AI decision.",
     AIScreeningMode.OUTDATED: "Re-screen existing decisions with different or unknown AI configuration.",
     AIScreeningMode.FORCE: "Re-screen all selected deterministically eligible vacancies."}
@@ -47,7 +50,7 @@ def usage_text(usage: AIUsageTotals, *, include_request_counts=True) -> str:
 
 
 def _basic_counts(c):
-    return (f"Passed {c.passed} · Rejected {c.rejected} · Already current {c.already_current}\n"
+    return (f"Passed {c.passed} · Rejected {c.rejected} · Current/preserved {c.already_current}\n"
             f"Skipped {c.skipped} · Failed {c.failed} · Historical only {c.historical_only} · AI preserved {c.ai_preserved}")
 
 
@@ -92,7 +95,9 @@ class FilteringPanel(QWidget):
         self.plan: PreflightPlan | None = None
         self._data: ScreeningWorkspaceData | None = None
         self._full = False
-        self._scope_label = "All active vacancies"
+        self._scope_label = "All unprocessed jobs"
+        self._generation = None
+        self._basic_revision = None
         self._ai_options = None
         self._options_revision = 0
         self.latest_basic: FilteringSummary | None = None
@@ -125,10 +130,21 @@ class FilteringPanel(QWidget):
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setVerticalSpacing(4)
-        self.scope_combo = QComboBox()
-        self.scope_combo.addItems(["All active vacancies", "Selected vacancies (0)"])
-        form.addRow("Scope", self.scope_combo)
-        modes = QHBoxLayout()
+        self.scope_combo, self.scope_date = scope_controls()
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(self.scope_combo, 1); scope_row.addWidget(self.scope_date)
+        form.addRow("Scope", scope_row)
+        self.scope_info = QLabel()
+        self.scope_info.setWordWrap(True)
+        self.scope_info.hide()
+        form.addRow(self.scope_info)
+        self.advanced_button = QPushButton("Advanced options")
+        self.advanced_button.setCheckable(True)
+        self.advanced_button.setToolTip("Exceptional re-evaluation requires an additional confirmation; AI work may incur extra charges.")
+        form.addRow(self.advanced_button)
+        self.advanced_options = QWidget()
+        modes = QHBoxLayout(self.advanced_options)
+        modes.setContentsMargins(0, 0, 0, 0)
         modes.setSpacing(6)
         self.basic_mode = QComboBox()
         self.ai_mode = QComboBox()
@@ -138,7 +154,9 @@ class FilteringPanel(QWidget):
             self.ai_mode.addItem(name, mode.value)
         modes.addWidget(QLabel("Basic")); modes.addWidget(self.basic_mode, 1)
         modes.addWidget(QLabel("AI")); modes.addWidget(self.ai_mode, 1)
-        form.addRow("Execution modes", modes)
+        form.addRow(self.advanced_options)
+        self.advanced_options.hide()
+        self.advanced_button.toggled.connect(self.advanced_options.setVisible)
         self.mode_description = QLabel()
         self.mode_description.setWordWrap(True)
         limits = QHBoxLayout()
@@ -155,7 +173,7 @@ class FilteringPanel(QWidget):
         limits.addWidget(self.limit_combo); limits.addWidget(self.limit_spin)
         limits.addStretch()
         form.addRow("AI assessment limit", limits)
-        form.addRow(self.mode_description)
+        self.mode_description.hide()
         layout.addLayout(form)
         self.expenditure_label = QLabel("Retries may incur additional API expenditure. Monetary cost is unavailable.")
         self.expenditure_label.setWordWrap(True)
@@ -167,11 +185,16 @@ class FilteringPanel(QWidget):
         self.preflight_button.clicked.connect(lambda: self.start_preflight(False))
         self.ai_button = QPushButton("Run AI screening")
         self.ai_button.clicked.connect(self.start_ai)
-        self.full_button = QPushButton("Full filtering")
+        self.full_button = QPushButton("Run both")
         self.full_button.clicked.connect(lambda: self.start_basic(True))
         self.cancel_button = QPushButton("Cancel filtering")
         self.cancel_button.clicked.connect(window.request_background_cancellation)
-        for i, button in enumerate((self.basic_button, self.preflight_button, self.ai_button, self.full_button, self.cancel_button)):
+        self.basic_button.setToolTip("Use local filter terms; no AI costs.")
+        self.ai_button.setToolTip("Check search preferences with AI. Automatic read-only preflight; paid work needs confirmation.")
+        self.full_button.setToolTip("Basic filtering, then AI screening within the same frozen vacancy population.")
+        self.preflight_button.setParent(self.advanced_options)
+        modes.addWidget(self.preflight_button)
+        for i, button in enumerate((self.basic_button, self.ai_button, self.full_button, self.cancel_button)):
             buttons.addWidget(button, i // 3, i % 3)
         # Keep execution and cancellation available while reviewing the lower
         # progress/results section or scrolling at smaller window sizes.
@@ -198,6 +221,8 @@ class FilteringPanel(QWidget):
         for control in (self.scope_combo, self.basic_mode, self.ai_mode, self.limit_combo):
             control.currentIndexChanged.connect(self._options_changed)
         self.limit_spin.valueChanged.connect(self._options_changed)
+        self.scope_date.dateChanged.connect(self._options_changed)
+        self.advanced_button.toggled.connect(self._advanced_toggled)
         self._options_changed()
         self.set_actions_enabled(True)
 
@@ -215,13 +240,19 @@ class FilteringPanel(QWidget):
 
     def set_selection(self, ids):
         self.selected_ids = FilteringOptions(job_ids=tuple(ids)).job_ids
-        self.scope_combo.setItemText(1, f"Selected vacancies ({len(self.selected_ids)})")
+        self.scope_combo.setItemText(1, f"Selected jobs only ({len(self.selected_ids)})")
         self.scope_combo.setCurrentIndex(1)
         self.invalidate_preflight("Selection changed")
 
+    def _advanced_toggled(self, opened):
+        if not opened:
+            self.basic_mode.setCurrentIndex(0)
+            self.ai_mode.setCurrentIndex(0)
+
     def _options_changed(self, *_):
+        self._update_scope_info()
         self.limit_spin.setEnabled(self.limit_combo.currentData() == "custom" and self.phase is ScreeningPhase.IDLE)
-        basic = ("Pending evaluates new, changed and unsuccessful evaluations." if self.basic_mode.currentData() == FilteringMode.PENDING.value
+        basic = ("Unfiltered jobs and unsuccessful attempts without previous success." if self.basic_mode.currentData() == FilteringMode.PENDING.value
                  else "Force re-evaluates rules and preserves applicable AI decisions after a pass.")
         self.mode_description.setText(basic + " " + _AI_DESCRIPTIONS[AIScreeningMode(self.ai_mode.currentData())])
         self.invalidate_preflight("Execution options changed")
@@ -232,22 +263,28 @@ class FilteringPanel(QWidget):
             self.plan = None
             self.preflight_view.setPlainText(f"Preflight expired: {reason}. Run a new preflight.")
 
+    def _update_scope_info(self):
+        self.scope_info.setText(self._data.last_run_label if self._data else "Loading recorded scraping run.")
+        self.scope_info.setVisible(self.scope_combo.currentData() == "last_run")
+
     def _selection(self):
-        return None if self.scope_combo.currentIndex() == 0 else self.selected_ids
+        return self.selected_ids if self.scope_combo.currentIndex() == 1 else None
 
     def _scope(self):
-        return self.scope_combo.currentText()
+        return scope_choice(self.scope_combo, self.scope_date, self.selected_ids)
 
     def _options(self):
         limit = self.limit_combo.currentData()
         if limit == "custom":
             limit = self.limit_spin.value()
-        return AIScreeningOptions(AIScreeningMode(self.ai_mode.currentData()), self._selection(), limit)
+        mode = AIScreeningMode(self.ai_mode.currentData())
+        return AIScreeningOptions(mode, self._selection(), limit, unassessed_only=mode is AIScreeningMode.PENDING)
 
     def set_workspace(self, data: ScreeningWorkspaceData):
         if self._data is not None and (self._data.readiness.rules != data.readiness.rules or self._data.readiness.ai_config != data.readiness.ai_config):
             self.invalidate_preflight("Configuration changed")
         self._data = data
+        self._update_scope_info()
         r = data.readiness
         model = r.ai_config.model if r.ai_config else "Unavailable"
         key = "Present; connection unverified" if r.credentials_available else (r.credentials_error or "Missing / unset")
@@ -264,8 +301,8 @@ class FilteringPanel(QWidget):
             self.overview_label.setText(data.database_error or "Database unavailable")
         else:
             number = lambda value: str(value) if value is not None else "—"
-            self.overview_label.setText(f"Active vacancies {o.active} · Awaiting basic {number(o.awaiting_basic)} · Basic rejected {o.basic_rejected} · Awaiting AI {number(o.awaiting_ai)}\n"
-                f"AI accepted {o.ai_accepted} · AI rejected {o.ai_rejected} · Matching eligible {o.matching_eligible} · Latest unsuccessful {o.unsuccessful} · Outdated AI {number(o.outdated_ai)}\nCounts overlap; — requires valid configuration.")
+            self.overview_label.setText(f"Active vacancies {o.active} · Unfiltered {number(o.awaiting_basic)} · Basic rejected {o.basic_rejected} · Awaiting AI screening {number(o.awaiting_ai)}\n"
+                f"AI accepted {o.ai_accepted} · AI rejected {o.ai_rejected} · Matching eligible {o.matching_eligible} · Latest unsuccessful {o.unsuccessful} · Basic review {number(o.review_basic)}; AI review {number(o.review_ai)}\nCounts overlap; — requires valid configuration.")
         self.window.update_actions()
 
     def set_actions_enabled(self, enabled):
@@ -273,7 +310,7 @@ class FilteringPanel(QWidget):
         data = self._data
         basic_ok = bool(data and data.overview is not None and data.readiness.rules is not None)
         ai_ok = bool(basic_ok and data.readiness.ai_config is not None)
-        for control in (self.scope_combo, self.basic_mode, self.ai_mode, self.limit_combo,
+        for control in (self.scope_combo, self.scope_date, self.advanced_button, self.basic_mode, self.ai_mode, self.limit_combo,
                         self.reload_button, self.rules_folder, self.prompts_folder):
             control.setEnabled(idle)
         self.limit_spin.setEnabled(idle and self.limit_combo.currentData() == "custom")
@@ -303,13 +340,38 @@ class FilteringPanel(QWidget):
             return
         db, root = self.window.db_path, self.window.project_root
         self._full = full
-        self._scope_label = self._scope()
+        scope = self._scope()
         self._ai_options = self._options()
-        basic_options = FilteringOptions(FilteringMode(self.basic_mode.currentData()), self._selection())
+        mode = FilteringMode(self.basic_mode.currentData())
+        basic_options = FilteringOptions(mode, unassessed_only=mode is FilteringMode.PENDING)
         self.invalidate_preflight("Basic filtering changes eligibility")
+        self._generation = self.window.database_generation
+        self._basic_revision = self._options_revision
+        self._set_phase(ScreeningPhase.PREFLIGHT)
+        self.operation_label.setText("Resolving processing scope.")
+        self.window.run_background("Resolving processing scope.", lambda context: (resolve_scope(db, scope), FilterConfigService(root).load()),
+            None, result_callback=lambda result: self._scope_ready(result, db, root, basic_options),
+            cancellable=True, screening=True)
+
+    def _scope_ready(self, result, db, root, options):
+        if (result.state is not TaskState.SUCCEEDED or self._generation != self.window.database_generation or db != self.window.db_path
+                or self._basic_revision != self._options_revision or self.window.closing_after_task):
+            self._finish("Basic filtering stopped - scope unavailable or changed")
+            return
+        resolved, rules = result.value
+        self._scope_label = resolved.label
+        self.operation_label.setText(resolved.label)
+        if options.mode is not FilteringMode.PENDING:
+            self._set_phase(ScreeningPhase.CONFIRMING)
+            if not confirm_reassessment(self, resolved.label.replace("All unprocessed jobs", "All active vacancies (re-evaluation)"), "Basic filtering", 0):
+                self._finish("Basic filtering re-evaluation declined")
+                return
+        if (self._generation != self.window.database_generation or self._basic_revision != self._options_revision
+                or self.window.closing_after_task):
+            self._finish("Basic filtering stopped - scope changed")
+            return
         self._set_phase(ScreeningPhase.BASIC)
-        self.operation_label.setText("Basic filtering…")
-        self.window.run_background("Basic filtering…", lambda context, progress: run_basic(db, root, basic_options, context, progress),
+        self.window.run_background("Basic filtering.", lambda context, progress: run_basic(db, root, replace(options, job_ids=resolved.ids), context, progress, rules=rules),
             None, result_callback=lambda result: self._basic_done(result, db, root), detail_callback=self.show_progress, cancellable=True, screening=True)
 
     def _basic_done(self, result: TaskResult, db, root):
@@ -317,21 +379,23 @@ class FilteringPanel(QWidget):
         self.latest_ai = None
         self.issues.clear()
         if self.latest_basic is not None:
-            self.summary_view.setPlainText(basic_summary_text(self.latest_basic))
+            self.summary_view.setPlainText(basic_summary_text(self.latest_basic) + "\nScope: " + self._scope_label)
             self._add_issues(self.latest_basic.issues)
             self._terminal_progress(self.latest_basic.counts.processed, self.latest_basic.selected)
         else:
             self.summary_view.setPlainText(f"Basic filtering — {result.state.value}\n{self._failure_message(result)}")
         self.results_tabs.setCurrentWidget(self.summary_view)
         self.scroll.ensureWidgetVisible(self.results_tabs)
+        valid = (db == self.window.db_path and self._generation == self.window.database_generation
+                 and self._basic_revision == self._options_revision)
         self.window.invalidate_workspace()
-        if result.state is TaskState.SUCCEEDED and self._full and db != self.window.db_path:
+        if result.state is TaskState.SUCCEEDED and self._full and not valid:
             self._finish("Basic filtering completed — active database changed; AI stage stopped", refresh=True)
         elif result.state is TaskState.SUCCEEDED and self._full and not self.window.closing_after_task:
             options = replace(self._ai_options, job_ids=result.value.job_ids)
             self._begin_preflight(db, root, options, self._scope_label, True, result.value.rules)
         else:
-            self._finish(f"Basic filtering {'completed' if result.state is TaskState.SUCCEEDED else result.state.value}", refresh=True)
+            self._finish(f"Basic filtering {'completed' if result.state is TaskState.SUCCEEDED else result.state.value} - {self._scope_label}", refresh=True)
 
     def start_preflight(self, auto_confirm):
         if self.window.busy or self.phase is not ScreeningPhase.IDLE:
@@ -342,6 +406,7 @@ class FilteringPanel(QWidget):
 
     def _begin_preflight(self, db, root, options, scope, auto_confirm, rules=None):
         revision = self._options_revision
+        self._generation = self.window.database_generation
         self._set_phase(ScreeningPhase.PREFLIGHT)
         self.operation_label.setText("Checking AI eligibility…")
         self.preflight_view.setPlainText("Checking eligibility without API requests…")
@@ -360,7 +425,7 @@ class FilteringPanel(QWidget):
             self.scroll.ensureWidgetVisible(self.results_tabs)
             self._finish(message, refresh=self._full)
             return
-        if revision != self._options_revision:
+        if revision != self._options_revision or self._generation != self.window.database_generation:
             self.preflight_view.setPlainText("Preflight expired: choices or database changed. Run a new preflight.")
             self._finish("AI preflight expired — options changed")
             return
@@ -389,12 +454,12 @@ class FilteringPanel(QWidget):
         p = plan.preflight
         limit = plan.options.max_assessments
         attempts = plan.config.settings.max_attempts
-        upper = (p.selected if limit is None else min(p.selected, limit)) * attempts
+        upper = p.within_limit * attempts
         ceiling = (f"{upper} within frozen selection" if limit is None else
                    f"{limit * attempts} under configured limit (selected scope caps this at {upper})")
         return (f"Mode: {_AI_LABELS[plan.options.mode]} · Scope: {plan.scope_label} · Model: {plan.config.model}\n"
                 f"Selected {p.selected} · Deterministically eligible {p.eligible} · Already assessed {p.already_assessed} · Outdated {p.outdated}\n"
-                f"Requires basic filtering {p.needs_deterministic} · Excluded {p.excluded} · Unavailable/invalid {p.unavailable}\n"
+                f"Historical AI preserved for review {p.historical_preserved} � Requires basic filtering {p.needs_deterministic} · Excluded {p.excluded} · Unavailable/invalid {p.unavailable}\n"
                 f"Planned logical assessments {p.planned_assessments} · Within limit {p.within_limit}\n"
                 f"Assessment limit: {'No limit' if limit is None else limit} · Maximum attempts/assessment: {attempts} · Potential maximum provider invocations: {ceiling}\n"
                 f"Snapshot: prompt {plan.config.fingerprint[:12]}, rules {plan.rules.fingerprint[:12]}. Eligibility is advisory; the original selected IDs and this configuration will be reused.\n"
@@ -411,7 +476,7 @@ class FilteringPanel(QWidget):
 
     def _confirm(self):
         plan = self.plan
-        if plan is None or plan.database != self.window.db_path:
+        if plan is None or plan.database != self.window.db_path or self._generation != self.window.database_generation:
             self.invalidate_preflight("Active database changed")
             self._finish("Run a new AI preflight before starting", refresh=True)
             return
@@ -420,14 +485,22 @@ class FilteringPanel(QWidget):
             return
         self._set_phase(ScreeningPhase.CONFIRMING)
         repeated = "\nThis mode may repeat previously paid assessments." if plan.options.mode is not AIScreeningMode.PENDING else ""
+        if repeated and not confirm_reassessment(self, plan.scope_label.replace("All unprocessed jobs", "All active vacancies (re-evaluation)"), _AI_LABELS[plan.options.mode],
+                                                plan.preflight.within_limit * plan.config.settings.max_attempts):
+            self._finish("AI re-evaluation declined - no requests started", refresh=self._full)
+            return
+        if self.plan is not plan or self._generation != self.window.database_generation or self.window.closing_after_task:
+            self._finish("Preflight no longer applies - run preflight again")
+            return
         answer = QMessageBox.question(self, "Confirm paid AI screening", self.plan_text(plan) + repeated + "\n\nStart AI screening using this immutable preflight snapshot?",
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes or self.window.closing_after_task:
-            self._finish("AI screening declined — completed basic results retained")
+            self._finish("AI screening declined; completed basic results retained; AI screening not run")
             return
-        if plan.database != self.window.db_path or self.plan is not plan:
+        if plan.database != self.window.db_path or self.plan is not plan or self._generation != self.window.database_generation:
             self._finish("Preflight no longer applies — run preflight again")
             return
+        self.plan = None
         self._set_phase(ScreeningPhase.AI)
         self.operation_label.setText("AI screening…")
         factory = self.window.ai_provider_factory
@@ -451,7 +524,7 @@ class FilteringPanel(QWidget):
         self.results_tabs.setCurrentWidget(self.summary_view)
         self.scroll.ensureWidgetVisible(self.results_tabs)
         self.invalidate_preflight("AI screening changes eligibility")
-        self._finish(f"AI screening {status}", refresh=True)
+        self._finish(f"AI screening {status}" + (f": {self._failure_message(result)}" if self.latest_ai is None else ""), refresh=True)
 
     @staticmethod
     def _failure_message(result):

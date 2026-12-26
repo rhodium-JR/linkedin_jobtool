@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from .qt_matching_views import ScoreItem, assessment_text as matching_assessment_text, matching_cell, plain_tooltip
 from .qt_screening import usage_text
 from .services.ai_usage import AIUsageTotals
+from .services.processing_scope import discovery_date
 from .services.job_database_workspace import JobStage, derive_stage, has_submission
 from .services.matching_workspace import ASSESSMENT_LABELS
 from .services.screening import (AIScreeningResult, DeterministicScreeningResult, ImportedScreeningResult,
@@ -117,17 +118,6 @@ def vacancy_url(value):
     if not url.isValid() or url.scheme().lower() not in {"http", "https"} or not url.host() or url.userInfo():
         return None
     return url
-
-
-def discovery_date(value):
-    """Calendar date of first discovery in local time; preserve legacy wall dates."""
-    if not value:
-        return None
-    try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return (stamp.astimezone() if stamp.tzinfo else stamp).date()
-    except (ValueError, OverflowError, TypeError, AttributeError, OSError):
-        return None
 
 
 class JobDatabasePanel(QWidget):

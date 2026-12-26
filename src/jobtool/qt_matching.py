@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from .qt_matching_views import ScoreItem, assessment_text, matching_cell, plain_tooltip, provenance_text, show
 from .qt_screening import usage_text
+from .qt_processing_scope import scope_controls, scope_choice, confirm_reassessment
 from .services.ai_matching import MatchingExecutionOptions, MatchingMode, MatchingProgress, MatchingSummary
 from .services.candidate_evidence import EvidenceOptions, EvidenceStatus
 from .services.matching import MatchLevel
@@ -27,8 +28,8 @@ class MatchingPhase(str, Enum):
     RUNNING = "running"
 
 
-MODE_LABELS = {MatchingMode.PENDING: "Pending", MatchingMode.OUTDATED: "Outdated", MatchingMode.FORCE: "Force"}
-MODE_HELP = {MatchingMode.PENDING: "Ready vacancies needing a native assessment. Existing native and protected imported assessments are preserved.",
+MODE_LABELS = {MatchingMode.PENDING: "Unmatched jobs", MatchingMode.OUTDATED: "Review outdated assessments", MatchingMode.FORCE: "Force re-evaluation"}
+MODE_HELP = {MatchingMode.PENDING: "Ready vacancies with no previous successful assessment. Historical native and imported assessments are preserved.",
              MatchingMode.OUTDATED: "Ready native assessments with known outdated evidence, instructions or configuration. Imported-only scores are preserved.",
              MatchingMode.FORCE: "Deliberately reassess all scoped ready vacancies, including existing and imported assessments. Additional API expenditure is possible."}
 
@@ -84,7 +85,7 @@ def plan_text(approved):
     return (f"Mode: {MODE_LABELS[plan.options.mode]} · Scope: {approved.scope_label}\n"
             + repeat +
             f"Selected {p.selected} · AI accepted {p.general_eligible} · Ready {p.ready}\n"
-            f"Unmatched {p.unmatched} · Native {p.existing_native} (current {p.current_native}, outdated {p.outdated_native}) · Protected imported {p.imported_only}\n"
+            f"Unmatched {p.unmatched} · Native {p.existing_native} (current {p.current_native}, outdated {p.outdated_native}) · Protected imported {p.imported_only}; Historical review {p.historical_preserved}\n"
             f"Unknown provenance {p.unknown_provenance} · Outdated evidence {p.outdated_evidence}, instructions {p.outdated_instructions}, configuration {p.outdated_configuration}\n"
             f"Needs basic {p.needs_deterministic} · Needs AI {p.needs_ai_screening} · Excluded {p.excluded} · Unavailable {p.unavailable}\n"
             f"Eligible for mode {p.eligible_for_mode} · Planned logical assessments {p.planned_assessments} · Limit excluded {p.limit_excluded}\n"
@@ -97,7 +98,7 @@ def plan_text(approved):
             f"Guidance fingerprint: {show(provenance.instructions.guidance_fingerprint)}\nConfiguration fingerprint: {provenance.configuration.fingerprint}\n"
             f"Rules: {plan.rule_fingerprint} · Response contract: {c.response_contract_version}\n"
             "Counts overlap. Monetary expenditure is unknown. The ceiling is an upper bound on provider invocations; actual requests may differ.\n"
-            "The confirmed evidence, instructions, model, rules and candidate scope will be reused even if local files subsequently change."
+            "The confirmed evidence, instructions, model, rules and candidate scope are frozen. Configuration changes before execution require a new plan."
             + "\n\nEvidence and configuration\n" + evidence_text(approved.readiness) + f"\n\nFrozen canonical vacancy IDs\n{selected_ids}")
 
 
@@ -129,6 +130,7 @@ class MatchingPanel(QWidget):
         self.phase = MatchingPhase.IDLE
         self.plan = None
         self._revision = 0
+        self._generation = None
         self._data = None
         self.rows = ()
         self._selected = ()
@@ -154,8 +156,7 @@ class MatchingPanel(QWidget):
         self.mode_combo = _choice(())
         for mode, name in MODE_LABELS.items():
             self.mode_combo.addItem(name, mode.value)
-        self.scope_combo = _choice(("All active", "Selected (0)"))
-        self.scope_combo.setToolTip("Selected means explicitly selected table rows. Visible filtered rows do not define all-active scope.")
+        self.scope_combo, self.scope_date = scope_controls()
         self.limit_combo = _choice(())
         self.limit_combo.addItem("Unlimited", None)
         for value in (10, 25, 50, 100):
@@ -166,13 +167,31 @@ class MatchingPanel(QWidget):
         self.preflight_button = QPushButton("Preflight")
         self.run_button = QPushButton("Run matching")
         self.cancel_button = QPushButton("Cancel")
-        for label, widget in (("Mode", self.mode_combo), ("Scope", self.scope_combo), ("Limit", self.limit_combo)):
-            controls.addWidget(QLabel(label)); controls.addWidget(widget)
+        self.advanced_button = QPushButton("Advanced options")
+        self.advanced_button.setCheckable(True)
+        self.advanced_button.setToolTip("Re-evaluation can repeat paid work and requires additional confirmation.")
+        controls.addWidget(self.scope_combo)
+        controls.addWidget(self.scope_date)
+        controls.addWidget(QLabel("Limit")); controls.addWidget(self.limit_combo)
         controls.addWidget(self.limit_spin)
-        for button in (self.preflight_button, self.run_button, self.cancel_button):
+        self.run_button.setToolTip("Assess suitability against candidate evidence; automatic read-only preflight checks eligibility before paid confirmation.")
+        for button in (self.run_button, self.cancel_button, self.advanced_button):
             controls.addWidget(button)
         controls.addStretch()
         layout.addLayout(controls)
+        self.scope_info = _label("")
+        self.scope_info.hide()
+        layout.addWidget(self.scope_info)
+        self.advanced_options = QWidget()
+        advanced_processing = QHBoxLayout(self.advanced_options)
+        advanced_processing.setContentsMargins(0, 0, 0, 0)
+        advanced_processing.addWidget(QLabel("Assessment mode"))
+        advanced_processing.addWidget(self.mode_combo, 1)
+        advanced_processing.addWidget(self.preflight_button)
+        self.advanced_options.hide()
+        self.advanced_button.toggled.connect(self.advanced_options.setVisible)
+        self.advanced_button.toggled.connect(self._advanced_toggled)
+        layout.addWidget(self.advanced_options)
         self.config_label = _label("Matching configuration has not been inspected.")
         self.config_label.setToolTip("See Evidence for source validation and warnings. Provider compatibility is unverified.")
         layout.addWidget(self.config_label)
@@ -294,6 +313,7 @@ class MatchingPanel(QWidget):
         for control in (self.mode_combo, self.scope_combo, self.limit_combo):
             control.currentIndexChanged.connect(self._options_changed)
         self.limit_spin.valueChanged.connect(self._options_changed)
+        self.scope_date.dateChanged.connect(self._options_changed)
         for control in (self.include_cv, self.include_skills):
             control.toggled.connect(self._evidence_changed)
         self.guidance_combo.currentIndexChanged.connect(self._evidence_changed)
@@ -311,15 +331,25 @@ class MatchingPanel(QWidget):
         limit = self.limit_combo.currentData()
         if limit == "custom":
             limit = self.limit_spin.value()
-        ids = None if self.scope_combo.currentIndex() == 0 else self.selected_ids()
-        return MatchingExecutionOptions(MatchingMode(self.mode_combo.currentData()), ids, limit)
+        ids = self.selected_ids() if self.scope_combo.currentIndex() == 1 else None
+        mode = MatchingMode(self.mode_combo.currentData())
+        return MatchingExecutionOptions(mode, ids, limit, unassessed_only=mode is MatchingMode.PENDING)
+
+    def _advanced_toggled(self, opened):
+        if not opened:
+            self.mode_combo.setCurrentIndex(0)
 
     def _options_changed(self, *_):
+        self._update_scope_info()
         self.limit_spin.setVisible(self.limit_combo.currentData() == "custom")
         self.mode_combo.setToolTip(MODE_HELP[MatchingMode(self.mode_combo.currentData())])
         self.invalidate_preflight("Execution options changed")
         if hasattr(self.window, "matching_panel"):
             self.window.update_actions()
+
+    def _update_scope_info(self):
+        self.scope_info.setText(self._data.last_run_label if self._data else "Loading recorded scraping run.")
+        self.scope_info.setVisible(self.scope_combo.currentData() == "last_run")
 
     def _evidence_changed(self, *_):
         self.guidance_text.setVisible(self.guidance_combo.currentIndex() == 2)
@@ -342,6 +372,7 @@ class MatchingPanel(QWidget):
 
     def set_workspace(self, data):
         self._data, self.rows = data, data.rows
+        self._update_scope_info()
         original_level = self.level_filter.currentText()
         levels = [level.value for level in MatchLevel]
         extra_levels = sorted({row.display.level for row in self.rows if row.display.level not in {*levels, "—"}})
@@ -354,8 +385,8 @@ class MatchingPanel(QWidget):
             self.overview_label.setText(data.database_error or "Database unavailable")
         else:
             n = lambda value: str(value) if value is not None else "—"
-            self.overview_label.setText(f"AI accepted {o.accepted} · Ready locally {n(o.ready)} · Pending {n(o.pending)} · Current {n(o.current)} · Outdated {n(o.outdated)} · Imported protected {o.imported}\n"
-                f"Unknown native {o.unknown_native} · Needs basic {n(o.needs_basic)} · Needs AI {n(o.needs_ai)} · Unsuccessful history {o.unsuccessful}")
+            self.overview_label.setText(f"AI accepted {o.accepted} · Ready locally {n(o.ready)} · Unmatched {n(o.pending)} · Current {n(o.current)} · Outdated {n(o.outdated)} · Imported protected {o.imported}\n"
+                f"Historical review {o.historical_review}; Unknown native {o.unknown_native} · Needs basic {n(o.needs_basic)} · Needs AI {n(o.needs_ai)} · Unsuccessful history {o.unsuccessful}")
         r = data.readiness
         key = "Credentials present (unverified)" if r.credentials_available else "Credentials missing or unavailable"
         model = r.snapshot.model if r.snapshot else "Matching configuration unavailable"
@@ -371,7 +402,7 @@ class MatchingPanel(QWidget):
         data = self._data
         valid = bool(data and data.overview is not None and data.rule_fingerprint and data.readiness.configuration_valid
                      and not self.window._matching_dirty)
-        for control in (self.mode_combo, self.scope_combo, self.limit_combo, self.limit_spin, self.include_cv,
+        for control in (self.mode_combo, self.scope_combo, self.scope_date, self.advanced_button, self.limit_combo, self.limit_spin, self.include_cv,
                         self.include_skills, self.guidance_combo, self.guidance_text, self.reload_button):
             control.setEnabled(idle)
         self.preflight_button.setEnabled(idle and valid)
@@ -453,7 +484,7 @@ class MatchingPanel(QWidget):
             self._selected = ids
             if self.scope_combo.currentIndex() == 1:
                 self.invalidate_preflight("Selected vacancies changed")
-        self.scope_combo.setItemText(1, f"Selected ({len(ids)})")
+        self.scope_combo.setItemText(1, f"Selected jobs only ({len(ids)})")
         self.count_label.setText(f"{self.table.rowCount():,} of {len(self.rows):,} vacancies · {len(ids)} selected · Score is AI suitability")
         current = self.table.item(self.table.currentRow(), 0)
         chosen = current.data(Qt.ItemDataRole.UserRole) if current and current.data(Qt.ItemDataRole.UserRole) in ids else (ids[0] if ids else None)
@@ -552,7 +583,8 @@ class MatchingPanel(QWidget):
         self.invalidate_preflight("Preparing a new plan")
         revision = self._revision
         db, root = self.window.db_path, self.window.project_root
-        config, options, scope = self.config_options(), self.execution_options(), self.scope_combo.currentText()
+        self._generation = self.window.database_generation
+        config, options, scope = self.config_options(), self.execution_options(), scope_choice(self.scope_combo, self.scope_date, self.selected_ids())
         self._set_phase(MatchingPhase.PREFLIGHT)
         self.operation_label.setText("Read-only preflight…")
         self.preflight_view.setPlainText("Reviewing canonical eligibility and configuration without API requests…")
@@ -567,7 +599,7 @@ class MatchingPanel(QWidget):
             self.preflight_view.setPlainText(text); self._finish(f"Matching preflight {result.state.value}: {text}")
             return
         approved = result.value
-        if revision != self._revision or approved.plan.database_path != self.window.db_path.resolve():
+        if revision != self._revision or self._generation != self.window.database_generation or approved.plan.database_path != self.window.db_path.resolve():
             self._finish("Preflight expired — scope or configuration changed")
             return
         self.plan = approved
@@ -620,19 +652,27 @@ class MatchingPanel(QWidget):
 
     def _confirm(self):
         approved = self.plan
-        if approved is None or approved.plan.database_path != self.window.db_path.resolve():
+        if approved is None or self._generation != self.window.database_generation or approved.plan.database_path != self.window.db_path.resolve():
             self.invalidate_preflight("Active database changed"); self._finish("Run a new matching preflight")
             return
         if approved.plan.preflight.planned_assessments == 0 or not approved.readiness.credentials_available:
             self._finish("No matching requests will start — check plan and credentials")
             return
         self._set_phase(MatchingPhase.CONFIRMING)
+        if approved.plan.options.mode is not MatchingMode.PENDING and not confirm_reassessment(
+                self, approved.scope_label.replace("All unprocessed jobs", "All active vacancies (re-evaluation)"), MODE_LABELS[approved.plan.options.mode], approved.plan.preflight.invocation_ceiling):
+            self._finish("Matching re-evaluation declined - no requests started")
+            return
+        if self.plan is not approved or self._generation != self.window.database_generation or self.window.closing_after_task:
+            self._finish("Preflight no longer applies - run preflight again")
+            return
         if not self.confirm_plan(approved) or self.window.closing_after_task:
             self._finish("Matching declined — no requests started")
             return
-        if self.plan is not approved or approved.plan.database_path != self.window.db_path.resolve():
+        if self.plan is not approved or self._generation != self.window.database_generation or approved.plan.database_path != self.window.db_path.resolve():
             self._finish("Preflight no longer applies — run preflight again")
             return
+        self.plan = None
         self._set_phase(MatchingPhase.RUNNING)
         self.review_button.setChecked(True)
         self.detail_tabs.setCurrentWidget(self.summary_view)

@@ -896,3 +896,58 @@ Construct the durable generation and document services for the active database/r
   checks passed. Local HEAD and tracking origin/main remain at ca6fe59;
   the managed .git read-only restriction prevented commit/push without
   re-probing or bypassing it. Issues #2, #4 and #5 remain open for review.
+
+
+## Alpha development round 2 - filtering and matching scopes
+
+- Started on clean main at cb781dfaf4366dba842137a050796f0aaf0cae4e.
+  GitHub main and open issue #3 verified through the connector. Round 1 is
+  approved; issues #2, #4 and #5 are closed. Issue #3 left open for review.
+- Shared Qt-independent processing_scope.py resolves active canonical IDs
+  in bulk: all, latest persisted scrape run and its distinct observations,
+  local first-discovery date boundary, or explicit selection. Both panels
+  show the latest run's date, recorded status/partial status and active
+  candidate count; no fallback for missing or empty runs. The shared
+  discovery_date helper retains the Job Database's semantics. Scope controls
+  have a native calendar picker and short tooltips.
+- Default desktop execution preserves previously successful assessments across
+  versions and imported history; basic, AI and matching expose unfiltered,
+  awaiting screening, unmatched and separate review counts. Canonical
+  pending/outdated/force contracts are retained; the stricter routine
+  desktop policy is carried into the workflow options and checked again
+  during execution, not implemented as Qt eligibility logic. Force and
+  outdated controls and the optional advisory preflight button are in
+  collapsed Advanced options. Collapsing resets modes; no persistent
+  authorisation. Advanced execution needs an additional default-No warning
+  before paid confirmation (or before local forced basic filtering).
+- Normal screening/matching run buttons automatically prepare read-only
+  background plans. Screening freezes both scope and preflight-eligible
+  request IDs and caps paid starts at the reviewed logical count. Matching
+  retains its existing immutable plan and guard. Both invalidate reviewed
+  plans on database generation, selection, scope or local configuration
+  changes; revalidate rule and AI fingerprints before provider construction.
+  This deliberately supersedes the earlier pre-execution file-change reuse
+  behaviour; during execution the authorised configuration remains fixed.
+  Task coordination, cancellation, retry accounting and history preserved.
+- Run both freezes the ID population before the basic phase and passes it to
+  the AI service even if new observations/jobs appear meanwhile. Declining
+  AI retains local decisions and reports no AI execution. Empty Matching
+  selection carried into Filtering remains an explicit empty scope.
+- No schema migration (v5), private files or production data modified, no
+  live LinkedIn/OpenAI calls. Prompt restructuring, Qt timer, document export,
+  interviews, readiness redesign, Analytics/Settings and packaging remain
+  deferred. Managed .git remains read-only; no workarounds, commit or push.
+- Verification: complete offscreen regression via repository venv:
+  **1,060 passed, 3 skipped, 0 failed** (287.50 s, exit 0). The same
+  established environmental skips remain: synthetic MiKTeX compiler exit
+  3221226505, denied native symbolic-link creation, denied native junction
+  creation. During the complete run a final narrow configuration guard
+  refinement was made (compare model/settings/connection as well as
+  assessment provenance) and two model-change test cases were added.
+  Final affected-code regression on screening, matching, their Qt workspaces,
+  workspace read models and processing scopes: **213 passed, 0 failed,
+  0 skipped** (59.83 s); final native Windows Qt checks **5 passed** (5.81 s),
+  including minimum 820 x 600 logical geometry, native date-picker/Advanced
+  layout, default-decline paid confirmation and re-evaluation, and frozen
+  combined scope with declined AI. No repeated complete suite run. Compilation
+  and Git whitespace checks passed. No live validation performed.

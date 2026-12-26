@@ -264,6 +264,7 @@ class AIEligibility:
     message: str
     guard: AIScreeningGuard | None = None
     effective_attempt: ScreeningAttempt | None = None
+    has_ai_history: bool = False
 
     @property
     def has_ai_decision(self) -> bool:
@@ -284,6 +285,9 @@ class ScreeningCurrentState:
     archived: bool = False
     latest_current_deterministic: ScreeningAttempt | None = None
     equivalent_import_version_ids: tuple[int, ...] = ()
+
+    has_basic_history: bool = False
+    has_ai_history: bool = False
 
     @property
     def has_ai_decision(self) -> bool:
@@ -509,16 +513,16 @@ class ScreeningService:
             return AIEligibility(AIEligibilityStatus.UNAVAILABLE, "Vacancy unavailable, archived or version changed")
         deterministic = self._latest_deterministic_attempt(db, job_id, version_id)
         return self._eligibility_from_inputs(snapshot, deterministic, fingerprint,
-            lambda: self._current_state(db, self._require_job(db, job_id)).effective_attempt)
+            lambda: self._current_state(db, self._require_job(db, job_id)))
 
     @staticmethod
     def eligibility_from_state(snapshot, state, fingerprint):
         """Same guard conditions using already-read canonical state."""
         return ScreeningService._eligibility_from_inputs(snapshot, state.latest_current_deterministic,
-                                                         fingerprint, lambda: state.effective_attempt)
+                                                         fingerprint, lambda: state)
 
     @staticmethod
-    def _eligibility_from_inputs(snapshot, deterministic, fingerprint, effective_attempt):
+    def _eligibility_from_inputs(snapshot, deterministic, fingerprint, read_state):
         if snapshot.version_id is None or snapshot.archived:
             return AIEligibility(AIEligibilityStatus.UNAVAILABLE, "Vacancy unavailable, archived or version changed")
         job_id, version_id = snapshot.job_id, snapshot.version_id
@@ -532,12 +536,13 @@ class ScreeningService:
             return AIEligibility(AIEligibilityStatus.EXCLUDED, "Excluded by current deterministic rules")
         if deterministic.state is not ScreeningState.BASIC_PASSED:
             return AIEligibility(AIEligibilityStatus.NEEDS_DETERMINISTIC, "Latest deterministic evaluation did not pass")
-        effective = effective_attempt()
+        state = read_state()
+        effective = state.effective_attempt
         if effective is not None and effective.state is ScreeningState.BASIC_REJECTED:
             return AIEligibility(AIEligibilityStatus.EXCLUDED, "Effective deterministic rejection")
         guard = AIScreeningGuard(job_id, version_id, fingerprint, deterministic.attempt_id,
                                  effective.attempt_id if effective is not None else None)
-        return AIEligibility(AIEligibilityStatus.READY, "Ready", guard, effective)
+        return AIEligibility(AIEligibilityStatus.READY, "Ready", guard, effective, state.has_ai_history)
 
     def get_current_state(self, job_id: int) -> ScreeningCurrentState:
         self._validate_job_id(job_id)
@@ -827,7 +832,9 @@ class ScreeningService:
             state = unsuccessful.state if unsuccessful is not None else ScreeningState.UNPROCESSED
         return ScreeningCurrentState(job_id, state, version_id, latest, effective,
                                      latest_current, latest_successful, job["archived_at"] is not None,
-                                     latest_deterministic, equivalent_import_version_ids)
+                                     latest_deterministic, equivalent_import_version_ids,
+                                     any(a.state in {ScreeningState.BASIC_PASSED, ScreeningState.BASIC_REJECTED} for a in history),
+                                     any(a.state in {ScreeningState.AI_ACCEPTED, ScreeningState.AI_REJECTED} for a in history))
 
     @classmethod
     def _attempt_from_row(cls, row) -> ScreeningAttempt:
