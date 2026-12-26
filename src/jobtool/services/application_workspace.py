@@ -49,10 +49,16 @@ class RunMetrics:
 
 class ApplicationWorkspace:
     """One instance per active database, used only inside coordinated workers."""
-    def __init__(self, database, root, *, output_root=None, provider_factory=None, popen=None):
+    def __init__(self, database, root, *, output_root=None, provider_factory=None, popen=None, verification=None):
         self.apps = ApplicationService(database)
         self.root = Path(root)
         self.config = ApplicationConfigurationService(root)
+        self.verification = verification if provider_factory is None else None
+        self._credential_capture = []
+        if self.verification is not None:
+            from .ai_application_provider import OpenAIApplicationProvider
+            provider_factory = lambda: OpenAIApplicationProvider(
+                self.verification.capture_resolver(self.config.resolve_api_key, self._credential_capture))
         self.generation = DurableApplicationGeneration(self.apps, self.config, output_root, provider_factory=provider_factory)
         self.documents = ApplicationDocuments(self.generation)
         self.working = ApplicationWorkingCopies(self.documents)
@@ -61,6 +67,32 @@ class ApplicationWorkspace:
         self.importer = ApplicationDocumentImport(self.documents)
         self.recovery = ApplicationDocumentRecovery(self.documents)
         self.repository = self.generation.repository
+
+    def begin_verification(self, plan):
+        self._credential_capture.clear()
+        if self.verification is None:
+            return None
+        from ..readiness import application_catalog, application_identity
+        from .application_materials import MaterialRole
+        try:
+            hashes, catalogue = application_catalog(self.root)
+            current = self.config.inspect().materials
+            # Frozen/resumed/custom inputs are not proof of current default files.
+            if any(hashes.get(p.contract.stage) != p.instruction_hash for p in plan.snapshot.prompts):
+                return None
+            for role in (MaterialRole.MASTER_CV, MaterialRole.TEMPLATE):
+                if (plan.snapshot.materials.for_roles(role)
+                        and plan.snapshot.materials.dimension_hash(role) != current.dimension_hash(role)):
+                    return None
+            return application_identity(plan.snapshot.configuration, catalogue, current)
+        except (OSError, ValueError, RuntimeError):
+            # Verification must not prevent the already authorised generation.
+            return None
+
+    def finish_verification(self, config_identity, result):
+        if self.verification is not None and config_identity is not None:
+            self.verification.record_ai("application", config_identity, result,
+                token=self._credential_capture[-1] if self._credential_capture else None, trusted=True)
 
     def summaries(self):
         return self.apps.list_summaries(include_archived=True, metadata_only=True)

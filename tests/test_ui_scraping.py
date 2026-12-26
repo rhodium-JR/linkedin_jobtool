@@ -19,7 +19,7 @@ from jobtool.ui import MainWindow
 
 def make_window(tmp_path, monkeypatch, *, database_path=None):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr("jobtool.ui.readiness", lambda *args, **kwargs: [])
     searches = (
         SearchDefinition("Data", "DE", "https://www.linkedin.com/jobs/search/?keywords=data", 10),
         SearchDefinition("Design", "NL", "https://www.linkedin.com/jobs/search/?keywords=design", 15),

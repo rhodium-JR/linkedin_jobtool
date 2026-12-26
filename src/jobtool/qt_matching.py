@@ -7,10 +7,12 @@ from PySide6.QtCore import Qt, Signal, QItemSelectionModel, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
     QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
-    QHeaderView, QProgressBar)
+    QHeaderView, QProgressBar, QMenu)
 
 from .qt_matching_views import ScoreItem, assessment_text, matching_cell, plain_tooltip, provenance_text, show
 from .qt_screening import usage_text
+from .readiness import matching_identity
+from .qt_config_shortcuts import open_configuration, shortcut_text
 from .qt_processing_scope import scope_controls, scope_choice, confirm_reassessment
 from .services.ai_matching import MatchingExecutionOptions, MatchingMode, MatchingProgress, MatchingSummary
 from .services.candidate_evidence import EvidenceOptions, EvidenceStatus
@@ -127,6 +129,7 @@ class MatchingPanel(QWidget):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self._service_check = None
         self.phase = MatchingPhase.IDLE
         self.plan = None
         self._revision = 0
@@ -268,7 +271,11 @@ class MatchingPanel(QWidget):
         self.include_cv = QCheckBox("Master CV"); self.include_skills = QCheckBox("Transferable skills")
         self.guidance_combo = _choice(("No guidance", "Applicant comments file", "Enter guidance"))
         self.reload_button = QPushButton("Reload configuration")
-        for widget in (self.include_cv, self.include_skills, self.guidance_combo, self.reload_button):
+        self.config_shortcuts = QPushButton("Open files")
+        self.config_menu = QMenu(self.config_shortcuts)
+        self.config_shortcuts.setMenu(self.config_menu)
+        self.config_menu.aboutToShow.connect(self._populate_config_menu)
+        for widget in (self.include_cv, self.include_skills, self.guidance_combo, self.reload_button, self.config_shortcuts):
             evidence_controls.addWidget(widget)
         evidence_layout.addLayout(evidence_controls)
         self.guidance_text = QPlainTextEdit(); self.guidance_text.setPlaceholderText("Optional applicant guidance for this run"); self.guidance_text.setMaximumHeight(85); self.guidance_text.hide()
@@ -327,6 +334,22 @@ class MatchingPanel(QWidget):
                                applicant_guidance=self.guidance_text.toPlainText() if mode == 2 else None,
                                applicant_comments_file=DEFAULT_APPLICANT_COMMENTS if mode == 1 else None)
 
+    def _populate_config_menu(self):
+        self.config_menu.clear()
+        options = self.config_options()
+        evidence = options.evidence
+        entries = (
+            ("Matching prompt", "prompts/02_Matching_prompt.txt", "examples/prompts/02_Matching_prompt.txt", options.prompt_path),
+            ("Candidate profile", "prompts/Candidate_Profile.txt", "examples/prompts/Candidate_Profile.txt", evidence.candidate_profile),
+            ("Master CV (optional)", "My_Profile/Master_CV.tex", "defaults/example_profile/Master_CV.tex", evidence.master_cv),
+            ("Transferable skills (optional)", "My_Profile/Transferable_Skills_Evidence_Bank.txt", "defaults/example_profile/Transferable_Skills_Evidence_Bank.txt", evidence.transferable_skills),
+            ("Applicant comments (optional)", str(DEFAULT_APPLICANT_COMMENTS), None, options.applicant_comments_file),
+        )
+        for label, local, example, explicit in entries:
+            action = self.config_menu.addAction(shortcut_text(self.window.project_root, label, local, example, explicit=explicit))
+            action.triggered.connect(lambda _checked=False, local=local, example=example, explicit=explicit:
+                                     open_configuration(self, self.window.project_root, local, example, explicit=explicit))
+
     def execution_options(self):
         limit = self.limit_combo.currentData()
         if limit == "custom":
@@ -352,6 +375,7 @@ class MatchingPanel(QWidget):
         self.scope_info.setVisible(self.scope_combo.currentData() == "last_run")
 
     def _evidence_changed(self, *_):
+        self.window.mark_readiness_dirty()
         self.guidance_text.setVisible(self.guidance_combo.currentIndex() == 2)
         self.invalidate_preflight("Evidence options changed")
         self.window.invalidate_matching_workspace()
@@ -360,6 +384,7 @@ class MatchingPanel(QWidget):
         self.window.update_actions()
 
     def _reload_configuration(self):
+        self.window.mark_readiness_dirty()
         self.invalidate_preflight("Configuration refreshed")
         self.window.invalidate_matching_workspace()
         self.window.maybe_refresh_workspace(force=True)
@@ -387,15 +412,27 @@ class MatchingPanel(QWidget):
             n = lambda value: str(value) if value is not None else "—"
             self.overview_label.setText(f"AI accepted {o.accepted} · Ready locally {n(o.ready)} · Unmatched {n(o.pending)} · Current {n(o.current)} · Outdated {n(o.outdated)} · Imported protected {o.imported}\n"
                 f"Historical review {o.historical_review}; Unknown native {o.unknown_native} · Needs basic {n(o.needs_basic)} · Needs AI {n(o.needs_ai)} · Unsuccessful history {o.unsuccessful}")
+        self._render_configuration(data)
         r = data.readiness
-        key = "Credentials present (unverified)" if r.credentials_available else "Credentials missing or unavailable"
-        model = r.snapshot.model if r.snapshot else "Matching configuration unavailable"
-        self.config_label.setText(f"{model} · {key} · {'Rules valid' if data.rule_fingerprint else 'Rules unavailable'} · See Evidence")
         self.evidence_view.setPlainText(evidence_text(r) + (f"\n\nDeterministic rules: {data.rules_error}" if data.rules_error else "\n\nDeterministic rules validated."))
         if self._summary_display_pending and self.latest_summary is not None:
             self._display_summary(self.latest_summary)
         self.render()
         self.window.update_actions()
+
+    def set_service_readiness(self, check):
+        self._service_check = check
+        if self._data is not None:
+            self._render_configuration(self._data)
+
+    def _render_configuration(self, data):
+        r = data.readiness
+        key = "Credentials present (unverified)" if r.credentials_available else "Credentials missing or unavailable"
+        check = self._service_check
+        if r.credentials_available and r.snapshot and check and check.config_identity == matching_identity(r.snapshot):
+            key = check.detail
+        model = r.snapshot.model if r.snapshot else "Matching configuration unavailable"
+        self.config_label.setText(f"{model} · {key} · {'Rules valid' if data.rule_fingerprint else 'Rules unavailable'} · See Evidence")
 
     def set_actions_enabled(self, enabled):
         idle = enabled and self.phase is MatchingPhase.IDLE
@@ -403,7 +440,7 @@ class MatchingPanel(QWidget):
         valid = bool(data and data.overview is not None and data.rule_fingerprint and data.readiness.configuration_valid
                      and not self.window._matching_dirty)
         for control in (self.mode_combo, self.scope_combo, self.scope_date, self.advanced_button, self.limit_combo, self.limit_spin, self.include_cv,
-                        self.include_skills, self.guidance_combo, self.guidance_text, self.reload_button):
+                        self.include_skills, self.guidance_combo, self.guidance_text, self.reload_button, self.config_shortcuts):
             control.setEnabled(idle)
         self.preflight_button.setEnabled(idle and valid)
         self.run_button.setEnabled(idle and valid and data.readiness.credentials_available)
@@ -678,7 +715,7 @@ class MatchingPanel(QWidget):
         self.detail_tabs.setCurrentWidget(self.summary_view)
         self.operation_label.setText("Matching…")
         factory = self.window.matching_provider_factory
-        self.window.run_background("AI matching…", lambda ctx, progress: run_confirmed_matching(approved, ctx, progress, factory), None,
+        self.window.run_background("AI matching…", lambda ctx, progress: run_confirmed_matching(approved, ctx, progress, factory, verification=self.window.verification), None,
             result_callback=self._matching_done, detail_callback=self.show_progress, cancellable=True, matching=True)
 
     @staticmethod
@@ -690,6 +727,7 @@ class MatchingPanel(QWidget):
         return f"Operation could not complete ({result.error_type or 'error'}). Refresh and retry."
 
     def _matching_done(self, result):
+        self.window.mark_readiness_dirty()
         summary = result.value if isinstance(result.value, MatchingSummary) else None
         self.issues.clear()
         if summary is not None:

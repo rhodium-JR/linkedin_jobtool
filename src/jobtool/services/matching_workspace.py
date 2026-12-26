@@ -222,7 +222,7 @@ def prepare_matching_plan(database: Path, root: Path, config_options: MatchingOp
 
 
 def run_confirmed_matching(approved: DesktopMatchingPlan, context: TaskContext, progress: Callable,
-                           provider_factory=OpenAIMatchingProvider):
+                           provider_factory=OpenAIMatchingProvider, *, verification=None):
     context.raise_if_cancelled()
     config_service = MatchingConfigService(approved.root)
     if (not approved.readiness.credentials_available or not config_service.credentials_available()
@@ -234,6 +234,13 @@ def run_confirmed_matching(approved: DesktopMatchingPlan, context: TaskContext, 
                 or current.settings != approved.plan.config.settings or current.connection != approved.plan.config.connection
                 or FilterConfigService(approved.root).load().fingerprint != approved.plan.rule_fingerprint):
             raise MatchingConfigError("Configuration changed after preflight; review a new plan")
-    workflow = MatchingWorkflow(MatchingService(approved.plan.database_path),
-                                lambda: provider_factory(config_service.resolve_api_key))
-    return workflow.run(approved.plan, context=context, progress=progress).task_outcome()
+    capture = []
+    trusted = verification is not None and provider_factory is OpenAIMatchingProvider
+    resolver = verification.capture_resolver(config_service.resolve_api_key, capture) if trusted else config_service.resolve_api_key
+    workflow = MatchingWorkflow(MatchingService(approved.plan.database_path), lambda: provider_factory(resolver))
+    summary = workflow.run(approved.plan, context=context, progress=progress)
+    if trusted:
+        from ..readiness import matching_identity
+        verification.record_ai("matching", matching_identity(approved.plan.config), summary,
+                               token=capture[-1] if capture else None, trusted=True)
+    return summary.task_outcome()

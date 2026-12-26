@@ -208,7 +208,7 @@ def prepare_preflight(database: Path, root: Path, options: AIScreeningOptions, s
 
 
 def run_confirmed_ai(plan: PreflightPlan, context: TaskContext, progress: Callable,
-                     provider_factory=OpenAIScreeningProvider) -> TaskOutcome[AIScreeningSummary]:
+                     provider_factory=OpenAIScreeningProvider, *, verification=None) -> TaskOutcome[AIScreeningSummary]:
     repository = SQLiteJobRepository(plan.database)
     screening = ScreeningService(plan.database)
     service = AIScreeningConfigService(plan.project_root)
@@ -219,8 +219,11 @@ def run_confirmed_ai(plan: PreflightPlan, context: TaskContext, progress: Callab
     if not service.credentials_available() or not plan.preflight.within_limit:
         raise AIScreeningConfigError("No AI requests started - check credentials and the planned assessment count")
     summary = None
+    capture = []
+    trusted = verification is not None and provider_factory is OpenAIScreeningProvider
+    resolver = verification.capture_resolver(service.resolve_api_key, capture) if trusted else service.resolve_api_key
     try:
-        with provider_factory(service.resolve_api_key) as provider:
+        with provider_factory(resolver) as provider:
             summary = AIScreeningWorkflow(repository, screening, provider).run(
                 plan.config, plan.rules, options=replace(plan.options, max_assessments=plan.preflight.within_limit), context=context, progress=progress)
     except Exception as exc:
@@ -228,6 +231,10 @@ def run_confirmed_ai(plan: PreflightPlan, context: TaskContext, progress: Callab
             raise
         summary = replace(summary, status=AIWorkflowStatus.FAILED, issues=summary.issues + (
             AIWorkflowIssue(None, "provider_cleanup", f"Provider cleanup failed ({type(exc).__name__})"),))
+    if trusted:
+        from ..readiness import screening_identity
+        verification.record_ai("screening", screening_identity(plan.config), summary,
+                               token=capture[-1] if capture else None, trusted=True)
     state = {AIWorkflowStatus.CANCELLED: TaskState.CANCELLED,
              AIWorkflowStatus.FAILED: TaskState.FAILED}.get(summary.status, TaskState.SUCCEEDED)
     return TaskOutcome(state, summary, "AIScreeningFailed" if state is TaskState.FAILED else None,

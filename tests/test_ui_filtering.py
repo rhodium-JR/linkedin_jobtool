@@ -95,7 +95,7 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setenv("FILTER_MODEL", "synthetic-model")
     for name in ("OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr("jobtool.ui.readiness", lambda *args, **kwargs: [])
     monkeypatch.setattr(SearchConfigService, "load", lambda self: ())
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
     app = QApplication.instance() or QApplication([])
@@ -214,6 +214,7 @@ def test_preflight_background_zero_requests_and_immutable_confirmed_snapshot(des
     assert len(questions) == 1 and "immutable preflight snapshot" in questions[0][1]
     assert provider.started == provider.closed == 1 and provider.worker_ids[0] != main_thread
     assert len(provider.calls) == 1 and provider.calls[0].config.fingerprint == plan.config.fingerprint
+    assert not window.verification.path.exists()  # Injected mock is never evidence of compatibility.
     assert panel.latest_ai.status is AIWorkflowStatus.COMPLETED
     assert window.task_coordinator.last_result.state is TaskState.SUCCEEDED
     assert "AI screening completed" in window.task_status.text()

@@ -19,7 +19,7 @@ from test_ui_filtering import wait_idle
 @pytest.fixture
 def desktop_app(project, monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY', 'synthetic-key')
-    monkeypatch.setattr('jobtool.ui.readiness', lambda: [])
+    monkeypatch.setattr('jobtool.ui.readiness', lambda *args, **kwargs: [])
     monkeypatch.setattr(SearchConfigService, 'load', lambda self: ())
     qt = QApplication.instance() or QApplication([])
     font = Path(r"C:\Windows\Fonts\segoeui.ttf")

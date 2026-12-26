@@ -309,3 +309,61 @@ those exact IDs for automatic AI preflight. Declining the paid stage retains
 completed local work and explicitly reports that AI screening was not run.
 No schema migration, prompt changes, provider changes or production-data
 changes. All other alpha issues and Phase 7B remain deferred.
+
+## Alpha development round 3 - readiness and configuration organisation
+
+The main heading has a compact, keyboard-accessible readiness button with a
+coloured dot and text: **Setup incomplete** (red), **Files ready** (amber),
+or **Ready** (green). Its details pop-up separates the local database, local
+filter rules, LinkedIn scraping, AI screening, matching and application
+generation; disabled/optional evidence and external LaTeX tools do not block
+the overall status. Local checks are read-only, use the existing configuration
+services and run through the global background task coordinator at startup,
+after relevant operations/configuration refreshes and on explicit refresh.
+They do not scrape, submit, invoke providers or issue paid test requests.
+
+Only a protocol-validated real scraping run with completed searches, or a
+validated new response from a production provider, is evidence of successful
+external compatibility. Successful portions of incomplete runs can verify a
+workflow; unsuccessful attempts, invalid responses, reused results and
+injected test providers cannot. Authentication, billing and configuration
+failures are distinguished from transient failures/cancellation. Each workflow
+is independent. Readiness is informational and does not grant execution
+authorisation or change eligibility, paid confirmation or task safety.
+
+Private, versioned workspace-readiness.json beside the active database stores
+only a workflow's latest sanitised outcome, UTC timestamp and configuration
+identity. Relevant provider/model/connection, instructions/evidence or browser/
+search configuration changes invalidate the corresponding verification.
+Application compatibility covers the active prompt catalogue and default
+Master CV/cover template; individual optional materials and generated content
+remain subject to each application's normal preparation checks. No credential,
+raw response, personal evidence or reusable credential hash is stored. A
+process-local credential continuity token is discarded on exit; previous
+verification is explicitly amber following restart until a new genuine
+operation succeeds. Missing/corrupt metadata is treated as unverified.
+A deleted browser profile requires a fresh sign-in; creation is normally
+handled by the existing scraping workflow. Known configuration failures are
+shown as red until the configuration changes or real success replaces them.
+
+Filtering provides direct Filter terms (opens the active rules directory,
+never executes it), Filter prompt, and Search preferences shortcuts. Matching
+provides a compact Open files menu for its prompt, profile and supported
+optional CV, skills and applicant-comments sources. The active local/example
+resolver is used, example fallback is labelled, and missing/unopenable files
+are reported. Optional evidence remains opt-in. No physical files have been
+relocated or replaced; application-generation prompts remain separate.
+
+Native Windows investigation reproduced the 20 ms precise-timer warning
+during the existing Applications combo-box size-adjustment setters. A
+standalone Qt-only test reproduced the fallback starting at combo box 17
+when rapidly creating 100 controls and setting the two sizing properties.
+The warning did not occur with a small standalone window; observed native
+layout, cancellation and task coordination remained functional. This
+identifies the internal Qt widget timing path, not an application 20 ms
+scraping/task timer. No timer intervals, styling, warning handlers or global
+timer policy were changed in production. The underlying Windows timer
+allocation failure is environment-dependent and has not been repaired.
+
+No schema migration, private configuration changes, live service calls or
+other alpha issues are included.

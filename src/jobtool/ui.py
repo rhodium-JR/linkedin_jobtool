@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QProcess, QSignalBlocker, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
 from .data import (SCHEMA_VERSION, activate_staging, backup_database, compare_import, database_schema_version,
                    default_data_dir, initialize, inspect_sources,
                    restore_database, stage_import)
-from .readiness import readiness
+from .readiness import readiness, aggregate, VerificationStore, METADATA_NAME, scraping_identity
 from .qt_tasks import TaskWorker
 from .qt_scrape import ScrapeProcess
 from .qt_screening import FilteringPanel, ScreeningPhase
@@ -34,6 +35,9 @@ from .services.contracts import ProgressEvent, TaskContext
 from .services.search_config import SearchConfigError, SearchConfigService
 from .services.tasks import TaskCoordinator, TaskResult, TaskState
 from profile_config import resolve_linkedin_profile_dir
+
+
+_REAL_SCRAPE_PROCESS = ScrapeProcess
 
 
 class MainWindow(QMainWindow):
@@ -57,11 +61,18 @@ class MainWindow(QMainWindow):
             startup_error = f"Canonical database unavailable ({type(exc).__name__})"
         self.task_coordinator = TaskCoordinator()
         self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+        self.verification = VerificationStore(self.db_path.parent / METADATA_NAME)
+        self._readiness_dirty = True
+        self._readiness_requested = False
+        self._force_workspace_refresh = False
+        self._readiness_checks = ()
+        self._scrape_verification = None
+        self._scrape_configuration_failure = False
         self.ai_provider_factory = ai_provider_factory
         self.matching_provider_factory = matching_provider_factory
         self.application_workspace_factory = application_workspace_factory or (
             lambda db, root: ApplicationWorkspace(db, root, output_root=application_output_root,
-                                                  provider_factory=application_provider_factory))
+                                                  provider_factory=application_provider_factory, verification=self.verification))
         self.scrape_process: ScrapeProcess | None = None
         self._scrape_task_id: str | None = None
         self._close_when_scrape_done = False
@@ -83,16 +94,23 @@ class MainWindow(QMainWindow):
         heading.setObjectName("heading")
         heading_row = QHBoxLayout()
         heading_row.addWidget(heading, 1)
-        self.readiness_button = QPushButton("Workspace readiness")
-        self.readiness_button.setCheckable(True)
+        self.readiness_button = QPushButton("Checking setup")
+        self.readiness_button.setToolTip("Open detailed workspace readiness")
+        self.readiness_button.clicked.connect(self.show_readiness)
         heading_row.addWidget(self.readiness_button)
         layout.addLayout(heading_row)
+        self.readiness_dialog = QDialog(self)
+        self.readiness_dialog.setWindowTitle("Workspace readiness")
+        self.readiness_dialog.resize(490, 330)
+        details = QVBoxLayout(self.readiness_dialog)
         self.readiness_view = QTextEdit()
         self.readiness_view.setReadOnly(True)
-        self.readiness_view.setMaximumHeight(75)
-        layout.addWidget(self.readiness_view)
-        self.readiness_view.hide()
-        self.readiness_button.toggled.connect(self.readiness_view.setVisible)
+        self.readiness_view.setPlainText("Checking the local configuration.")
+        details.addWidget(self.readiness_view, 1)
+        refresh = QPushButton("Refresh local checks")
+        refresh.clicked.connect(self.request_readiness)
+        details.addWidget(refresh)
+        self._render_readiness(())
         self.task_status = QLabel(startup_error or "Ready")
         self.task_status.setWordWrap(True)
         self.progress_bar = QProgressBar()
@@ -201,7 +219,6 @@ class MainWindow(QMainWindow):
             QScrollBar::add-page, QScrollBar::sub-page { background:#202530; }
             QHeaderView::section { background:#252c38; padding:6px; border:0; }
         """)
-        self.show_readiness()
         self.load_searches()
         self.update_actions()
         if startup_existing:
@@ -217,6 +234,7 @@ class MainWindow(QMainWindow):
         else:
             action = "upgrade" if upgrade else "validation"
             self.task_status.setText(f"Database {action} failed ({result.error_type or 'error'}). Original database retained; restore or restart to retry.")
+        self.mark_readiness_dirty()
         self.update_actions()
 
     @property
@@ -452,10 +470,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "No searches selected", "Select at least one configured search before starting.")
             return
         self.scrape_issues.clear()
+        self._scrape_configuration_failure = False
         self.scrape_current.setText("Current search: —")
         self.scrape_stage.setText("Stage: initialisation")
         profile = resolve_linkedin_profile_dir(self.project_root)
         worker = ScrapeProcess(self.db_path, self.project_root, profile)
+        self._scrape_verification = (scraping_identity(profile, self.search_definitions)
+            if type(worker) is _REAL_SCRAPE_PROCESS and worker.command == (sys.executable, ["-m", "jobtool.scrape_child"]) else None)
         self.scrape_process = worker
         worker.message.connect(self._scrape_message)
         worker.diagnostic.connect(self._scrape_diagnostic)
@@ -518,6 +539,8 @@ class MainWindow(QMainWindow):
                 self.task_status.setText(message.get("message") or message["status"].replace("_", " ").capitalize())
         elif kind == "issue":
             issue = message["issue"]
+            if issue["category"] == "configuration" and issue["severity"] == "error":
+                self._scrape_configuration_failure = True
             self.scrape_issues.append(f"{issue['severity'].upper()} [{issue['category']}] {issue['message']}")
 
     def _scrape_diagnostic(self, message):
@@ -532,7 +555,18 @@ class MainWindow(QMainWindow):
                 error_type="ScrapeProcessError" if task_state is TaskState.FAILED else None,
                 error_message=outcome.get("error_message") if task_state is TaskState.FAILED else None)
             self._scrape_task_id = None
+        worker = self.scrape_process
+        summary = outcome.get("summary")
+        if (self._scrape_verification is not None and type(worker) is _REAL_SCRAPE_PROCESS
+                and worker.protocol_error is None and worker.terminal is not None
+                and outcome.get("run_id") == worker.run_id and summary is not None):
+            if self._scrape_configuration_failure:
+                self.verification.record("scraping", self._scrape_verification, "configuration", trusted=True)
+            elif summary.searches_completed > 0:
+                self.verification.record("scraping", self._scrape_verification, "verified", trusted=True)
+        self._scrape_verification = None
         self.scrape_process = None
+        self.mark_readiness_dirty()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if outcome.get("status") == "succeeded" else 0)
         for control in (self.select_all_button, self.start_selected_button, self.start_all_button):
@@ -571,9 +605,63 @@ class MainWindow(QMainWindow):
             self._close_when_scrape_done = False
             QTimer.singleShot(0, lambda: self.close() if self._close_when_idle else None)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._readiness_dirty:
+            QTimer.singleShot(0, self.maybe_refresh_workspace)
+
+    def _render_readiness(self, checks):
+        state, label = aggregate(checks)
+        dot = QPixmap(14, 14)
+        dot.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(dot)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor({"Red": "#f16d70", "Amber": "#efba57", "Green": "#65cb92"}[state]))
+        painter.drawEllipse(2, 2, 10, 10)
+        painter.end()
+        self.readiness_button.setIcon(QIcon(dot))
+        self.readiness_button.setText(label)
+        self.readiness_button.setAccessibleName(f"Workspace readiness: {label}")
+        labels = {"Green": "Ready / verified", "Amber": "Present / unverified",
+                  "Red": "Missing, invalid or known failure", "Grey": "Optional / not applicable"}
+        self.readiness_view.setPlainText("\n\n".join(
+            f"{c.name}: {labels.get(c.state, c.state)}\n{c.detail}" for c in checks)
+            or "Checking local configuration.")
+        for name, attr in (("AI screening", "filtering_panel"), ("Matching", "matching_panel")):
+            panel = getattr(self, attr, None)
+            if panel is not None:
+                panel.set_service_readiness(next((c for c in checks if c.name == name), None))
+
+    def mark_readiness_dirty(self):
+        self._readiness_dirty = True
+
+    def request_readiness(self):
+        self.mark_readiness_dirty()
+        self._readiness_requested = True
+        self.maybe_refresh_workspace()
+
     def show_readiness(self):
-        lines = [f"{c.state}: {c.name} — {c.detail}" for c in readiness()]
-        self.readiness_view.setPlainText("\n".join(lines))
+        self.readiness_dialog.show()
+        self.readiness_dialog.raise_()
+        self.request_readiness()
+
+    def _refresh_readiness(self):
+        self._readiness_dirty = self._readiness_requested = False
+        root, generation = self.project_root, self.database_generation
+        options, database_ready = self.matching_panel.config_options(), self._db_available
+        def loaded(result):
+            if generation != self.database_generation:
+                self.mark_readiness_dirty()
+            elif result.state is TaskState.SUCCEEDED:
+                self._readiness_checks = tuple(result.value)
+                self._render_readiness(self._readiness_checks)
+            else:
+                from .readiness import Check
+                self._render_readiness((Check("Workspace configuration", "Red", "Local inspection failed; refresh to retry"),))
+        self.run_background("Inspecting workspace readiness", lambda _ctx: readiness(root, self.verification,
+                            database_ready=database_ready, matching_options=options),
+                            None, result_callback=loaded, silent=True)
 
     def invalidate_workspace(self):
         self._workspace_dirty = True
@@ -588,12 +676,18 @@ class MainWindow(QMainWindow):
         self.matching_panel.clear_history()
 
     def refresh_jobs(self, *, force=False):
+        self.mark_readiness_dirty()
         self.invalidate_workspace()
         self.maybe_refresh_workspace(force=force)
 
     def maybe_refresh_workspace(self, *_, force=False):
+        self._force_workspace_refresh |= force
         if self.busy or self.closing_after_task:
             return
+        if self._readiness_dirty and (self.isVisible() or self._readiness_requested):
+            self._refresh_readiness()
+            return
+        force, self._force_workspace_refresh = self._force_workspace_refresh, False
         if self.workspace_tabs.currentWidget() is self.applications_panel:
             if self.applications_panel.dirty and self._db_available:
                 self.applications_panel.refresh()

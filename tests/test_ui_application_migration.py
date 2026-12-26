@@ -17,7 +17,7 @@ def test_v4_startup_migration_is_background_and_gated(tmp_path, monkeypatch):
     path = make_v4(tmp_path / "old.sqlite3")
     entered, release = threading.Event(), threading.Event()
     owner = threading.get_ident()
-    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr("jobtool.ui.readiness", lambda *args, **kwargs: [])
     monkeypatch.setattr(SearchConfigService, "load", lambda self: ())
     def upgrade(db):
         assert threading.get_ident() != owner

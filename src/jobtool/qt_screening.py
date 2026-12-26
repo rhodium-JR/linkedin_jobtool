@@ -10,6 +10,8 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QPlainTextEdit, QProgressBar, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
+from .readiness import screening_identity
+from .qt_config_shortcuts import open_configuration, shortcut_text
 from .qt_processing_scope import scope_controls, scope_choice, confirm_reassessment
 from .services.processing_scope import resolve_scope
 from .services.filter_config import FilterConfigService
@@ -90,6 +92,7 @@ class FilteringPanel(QWidget):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self._service_check = None
         self.phase = ScreeningPhase.IDLE
         self.selected_ids: tuple[int, ...] = ()
         self.plan: PreflightPlan | None = None
@@ -120,11 +123,19 @@ class FilteringPanel(QWidget):
         config_buttons = QHBoxLayout()
         self.reload_button = QPushButton("Reload configuration")
         self.reload_button.clicked.connect(lambda: window.refresh_jobs(force=True))
-        self.rules_folder = QPushButton("Rules folder")
-        self.rules_folder.clicked.connect(lambda: self._open_config("filters"))
-        self.prompts_folder = QPushButton("Prompts folder")
-        self.prompts_folder.clicked.connect(lambda: self._open_config("prompts"))
-        for button in (self.reload_button, self.rules_folder, self.prompts_folder):
+        self.rules_folder = QPushButton("Filter terms")
+        self.filter_prompt = QPushButton("Filter prompt")
+        self.search_preferences = QPushButton("Search preferences")
+        self._shortcuts = (
+            (self.rules_folder, "Filter terms", "filters/Basic_filters.py", "examples/filters/Basic_filters.py", True),
+            (self.filter_prompt, "Filter prompt", "prompts/01_Filter_prompt.txt", "examples/prompts/01_Filter_prompt.txt", False),
+            (self.search_preferences, "Search preferences", "prompts/Search_Preferences.txt", "examples/prompts/Search_Preferences.txt", False),
+        )
+        config_buttons.addWidget(self.reload_button)
+        for button, label, local, example, folder in self._shortcuts:
+            button.clicked.connect(lambda _checked=False, local=local, example=example, folder=folder:
+                                   open_configuration(self, window.project_root, local, example, folder=folder))
+            button.setToolTip("Open the active configuration" + (" folder" if folder else " file") + "; example fallback is identified.")
             config_buttons.addWidget(button)
         layout.addLayout(config_buttons)
         form = QFormLayout()
@@ -226,13 +237,6 @@ class FilteringPanel(QWidget):
         self._options_changed()
         self.set_actions_enabled(True)
 
-    def _open_config(self, name):
-        root = self.window.project_root
-        path = root / name
-        if not path.is_dir():
-            path = root / "examples" / name
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-
     def _issue_clicked(self, item):
         job_id = item.data(Qt.ItemDataRole.UserRole)
         if job_id is not None:
@@ -284,16 +288,11 @@ class FilteringPanel(QWidget):
         if self._data is not None and (self._data.readiness.rules != data.readiness.rules or self._data.readiness.ai_config != data.readiness.ai_config):
             self.invalidate_preflight("Configuration changed")
         self._data = data
+        for button, label, local, example, folder in self._shortcuts:
+            button.setText(shortcut_text(self.window.project_root, label, local, example))
         self._update_scope_info()
+        self._render_configuration(data)
         r = data.readiness
-        model = r.ai_config.model if r.ai_config else "Unavailable"
-        key = "Present; connection unverified" if r.credentials_available else (r.credentials_error or "Missing / unset")
-        self.config_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.config_label.setText(
-            f"Rules: {'Validated' if r.rules is not None else r.rules_error} · {r.rules_source}\n"
-            f"AI prompt: {r.prompt_source} · Preferences: {r.preferences_source}\n"
-            f"AI configuration: {'Validated locally' if r.ai_config else r.ai_error} · Model: {model} · Credentials: {key}\n"
-            f"Database: {data.database_error or 'Validated canonical database'}")
         attempts = r.ai_config.settings.max_attempts if r.ai_config else 3
         self.expenditure_label.setText(f"Up to {attempts} provider attempts per logical assessment. Retries may incur additional API expenditure. Changing prompts/models never starts paid screening. Monetary cost: unavailable.")
         o = data.overview
@@ -305,13 +304,32 @@ class FilteringPanel(QWidget):
                 f"AI accepted {o.ai_accepted} · AI rejected {o.ai_rejected} · Matching eligible {o.matching_eligible} · Latest unsuccessful {o.unsuccessful} · Basic review {number(o.review_basic)}; AI review {number(o.review_ai)}\nCounts overlap; — requires valid configuration.")
         self.window.update_actions()
 
+    def set_service_readiness(self, check):
+        self._service_check = check
+        if self._data is not None:
+            self._render_configuration(self._data)
+
+    def _render_configuration(self, data):
+        r = data.readiness
+        model = r.ai_config.model if r.ai_config else "Unavailable"
+        key = "Present; connection unverified" if r.credentials_available else (r.credentials_error or "Missing / unset")
+        check = self._service_check
+        if r.credentials_available and r.ai_config and check and check.config_identity == screening_identity(r.ai_config):
+            key = check.detail
+        self.config_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.config_label.setText(
+            f"Rules: {'Validated' if r.rules is not None else r.rules_error} · {r.rules_source}\n"
+            f"AI prompt: {r.prompt_source} · Preferences: {r.preferences_source}\n"
+            f"AI configuration: {'Validated locally' if r.ai_config else r.ai_error} · Model: {model} · Credentials: {key}\n"
+            f"Database: {data.database_error or 'Validated canonical database'}")
+
     def set_actions_enabled(self, enabled):
         idle = enabled and self.phase is ScreeningPhase.IDLE
         data = self._data
         basic_ok = bool(data and data.overview is not None and data.readiness.rules is not None)
         ai_ok = bool(basic_ok and data.readiness.ai_config is not None)
         for control in (self.scope_combo, self.scope_date, self.advanced_button, self.basic_mode, self.ai_mode, self.limit_combo,
-                        self.reload_button, self.rules_folder, self.prompts_folder):
+                        self.reload_button, self.rules_folder, self.filter_prompt, self.search_preferences):
             control.setEnabled(idle)
         self.limit_spin.setEnabled(idle and self.limit_combo.currentData() == "custom")
         self.basic_button.setEnabled(idle and basic_ok)
@@ -504,10 +522,11 @@ class FilteringPanel(QWidget):
         self._set_phase(ScreeningPhase.AI)
         self.operation_label.setText("AI screening…")
         factory = self.window.ai_provider_factory
-        self.window.run_background("AI screening…", lambda context, progress: run_confirmed_ai(plan, context, progress, factory),
+        self.window.run_background("AI screening…", lambda context, progress: run_confirmed_ai(plan, context, progress, factory, verification=self.window.verification),
             None, result_callback=self._ai_done, detail_callback=self.show_progress, cancellable=True, screening=True)
 
     def _ai_done(self, result):
+        self.window.mark_readiness_dirty()
         if not self._full:
             self.latest_basic = None
             self.issues.clear()

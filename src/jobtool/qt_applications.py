@@ -464,12 +464,14 @@ class ApplicationsPanel(QWidget):
         if self.review is not review or identity!=self.current_id or revision!=self.revision:return
         self.review=None;self._stage_progress={}
         def work(s,ctx,progress):
+            verification_identity=s.begin_verification(plan)
             if isinstance(review,FinalisationReview):
                 auth=s.working.authorise_finalisation(review,confirmed=True)
                 result=s.working.execute_finalisation(review,auth,use_confirmed_frozen=frozen,context=ctx,progress_callback=progress)
             else:
                 auth=s.generation.authorise(plan,confirmed=True)
                 result=s.generation.execute(plan,auth,context=ctx,progress_callback=progress)
+            s.finish_verification(verification_identity,result)
             package=None;issue=None
             if registration and result.durable and not ctx.cancellation_requested:
                 try:package=s.documents.register_generated(identity,result.execution_id)
@@ -478,6 +480,7 @@ class ApplicationsPanel(QWidget):
             status=TaskState.CANCELLED if actual=="cancelled" else (TaskState.SUCCEEDED if actual=="succeeded" else TaskState.FAILED)
             return TaskOutcome(status,(result,package,issue))
         def done(data):
+            self.window.mark_readiness_dirty()
             result,package,issue=data;self.generation_result=result
             text=run_result_text(result)
             if package:text+=f"\nRegistered {len(package.documents)} document versions; {'complete package' if package.complete else 'partial outputs'}"

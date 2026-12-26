@@ -951,3 +951,60 @@ Construct the durable generation and document services for the active database/r
   layout, default-decline paid confirmation and re-evaluation, and frozen
   combined scope with declined AI. No repeated complete suite run. Compilation
   and Git whitespace checks passed. No live validation performed.
+
+## Alpha development round 3 - readiness and configuration organisation
+
+- Started from clean main at 0941b3a9d7fbe791973f53211710553c65354603;
+  verified GitHub main and open issues #6, #7, #11 and #12 using the
+  connector. All four are left open pending review.
+- Replaced the broad file-presence readiness display with a compact
+  colour-and-text main-heading indicator and non-modal details pop-up.
+  Independent checks reuse the existing search, deterministic-filter,
+  AI-screening, matching and application preparation services. Local
+  inspection runs on the shared coordinator; a pending forced workspace
+  refresh is preserved across that inspection. No live readiness test.
+- Added minimal, versioned, atomic, private workspace-readiness.json records
+  beside the active database, with one sanitised outcome, timestamp and
+  configuration identity per workflow. Genuine validated new results from
+  production adapters (or validated real scraping-child completed searches)
+  provide evidence; injected provider factories, malformed responses,
+  local reuse and mere attempts do not. Partial genuine success can verify.
+  Authentication, billing and configuration failures are distinguished
+  from transient outcomes; prior evidence survives transient failure.
+  Provider credential continuity stays in process memory only; no secret or
+  reusable key hash persisted. Prior verification on restart is amber until
+  a genuine new result; known same-configuration setup failures remain
+  visible. Individual application options/materials still require existing
+  preflight; global application identity includes the default core materials
+  and prompt catalogue. Metadata failure does not undo a completed operation.
+- Filtering shortcuts resolve the active rules directory and prompt/preferences
+  files; Matching's compact Evidence menu resolves the matching prompt,
+  candidate profile, optional CV, skills and applicant-comments file.
+  Examples and missing files are identified; native opening is guarded.
+  No moves, copies or edits of personal/default prompt and evidence files.
+- Native Windows timer investigation: observed 14 exact warning instances
+  on the synthetic startup, and traced them to QComboBox size-adjustment
+  setters at qt_application_views.py:45-46 during Applications construction.
+  A separate Qt-only diagnostic reproduced the warning at the 17th of 100
+  rapidly created combo boxes (168 fallback warnings in that diagnostic);
+  small standalone windows did not reproduce it. The application has no
+  explicit 20 ms timer. Existing matching debounce is 350 ms; scraping
+  cancellation timers are 20,000/1,500 ms. The observed 20 ms native fallback
+  is Qt's internal widget sizing timing under Windows timer allocation
+  pressure, not task sequencing. No proven functional problem; no
+  production warning suppression or speculative timing/style change.
+- Schema remains v5. No production database, configuration, prompts, evidence
+  or documents modified. No live LinkedIn/OpenAI calls. Managed .git is
+  read-only; preserve the local changes for the user's normal commit/push
+  workflow. All other alpha issues and Phase 7B remain deferred.
+- Final verification after the last production-code change: repository venv
+  complete offscreen regression **1,067 passed, 3 skipped, 0 failed**
+  (387.84 s, exit 0). The three existing skips were the unavailable native
+  compiler (3221226505), denied Windows symbolic-link creation and denied
+  junction creation. Native Windows Qt checks **6 passed, 0 failed**
+  (13.41 s), covering synthetic readiness, shortcut resolution, minimum
+  logical window size and visual layout, payment confirmation/cancellation
+  and global task coordination. The exact timer warning was captured during
+  the native diagnostic; normal interaction remained functional. The
+  managed Git restriction prevented commit/push; local HEAD remains
+  0941b3a9d7fbe791973f53211710553c65354603. No live service validation.

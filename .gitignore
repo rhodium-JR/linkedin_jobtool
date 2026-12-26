@@ -47,3 +47,7 @@ venv/
 config.local.py
 maintenance/open_link.py
 maintenance/testing.py
+
+# Private readiness verification (also when an alternative database is configured)
+workspace-readiness.json
+workspace-readiness-*.tmp

@@ -25,7 +25,7 @@ class CloseEvent:
 
 def test_close_waits_for_coordinated_background_task(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr("jobtool.ui.readiness", lambda *args, **kwargs: [])
     monkeypatch.setattr(SearchConfigService, "load", lambda self: (
         SearchDefinition("Synthetic", "DE", "https://www.linkedin.com/jobs/search/"),))
     app = QApplication.instance() or QApplication([])

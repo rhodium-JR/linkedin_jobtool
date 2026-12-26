@@ -89,7 +89,7 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setenv("FILTER_MODEL", "synthetic-screening-model")
     for name in ("OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("jobtool.ui.readiness", lambda: [])
+    monkeypatch.setattr("jobtool.ui.readiness", lambda *args, **kwargs: [])
     monkeypatch.setattr(SearchConfigService, "load", lambda self: ())
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
     app = QApplication.instance() or QApplication([])
@@ -301,7 +301,7 @@ def test_round_one_navigation_and_filter_reset(desktop, monkeypatch):
         "Scraping", "Filtering", "Matching"]
     first, second = ready_job(window, "First"), ready_job(window, "Second")
     panel = show_database(window)
-    window.resize(820, 600); window.show(); QApplication.processEvents()
+    window.resize(820, 600); window.show(); QApplication.processEvents(); wait_idle(window)
     assert (window.width(), window.height()) == (820, 600)
     for control in (panel.reset_filters_button, panel.stage_filter, panel.open_links_button,
                     panel.columns_button, panel.table, window.database_button):
@@ -516,6 +516,7 @@ def test_frozen_plan_modes_and_decline_then_run(desktop, monkeypatch):
     assert confirmations == [frozen] and provider.started == provider.closed == 1
     assert provider.requests[0].config.evidence.documents[0].text == original
     assert provider.requests[0].provenance == frozen.plan.config.provenance
+    assert not window.verification.path.exists()  # Injected mock is never evidence of compatibility.
     assert provider.worker_ids[0] != threading.get_ident()
     assert panel.latest_summary.counts.applicable_successful == 1
     assert window.task_coordinator.last_result.state is TaskState.SUCCEEDED

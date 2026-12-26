@@ -159,3 +159,26 @@ desktop interface are the next implementation stage; no new window or chart has
 been introduced yet. All reports use recorded facts, not predictions or
 automatic changes to filters/matching, and never invoke paid AI or submit
 applications.
+
+## Workspace readiness and configuration shortcuts
+
+The coloured status beside the application heading summarises local setup and
+external compatibility. Click it to see individual workflow status and refresh
+local checks. **Files ready** means the relevant files are locally valid but
+one or more external services have not yet been verified in this session;
+previous successful verification is explicitly distinguished from current
+verification. The programme records genuine successful workflow activity,
+not a paid connectivity test; it never contacts LinkedIn or OpenAI merely to
+check readiness. An actual blocking failure is distinguished from temporary
+failure or cancellation. A fresh launch conservatively treats previous
+credential/browser verification as historical.
+
+In Find jobs > Filtering, use **Filter terms** (opens the active rules folder),
+**Filter prompt** and **Search preferences**. In Matching > Evidence, use
+**Open files** for the matching prompt, candidate profile and optional CV,
+skills evidence and applicant comments. Local files take precedence over
+bundled examples; a fallback is identified. Edit the personal working files
+using your existing tools and reload configuration. These shortcuts do not
+enable optional evidence, edit files automatically or move prompts. The
+workspace-readiness.json metadata beside your database is private and
+Git-ignored; it contains no API key or raw evidence.
