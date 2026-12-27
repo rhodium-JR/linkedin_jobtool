@@ -26,6 +26,8 @@ from .qt_matching import MatchingPanel, MatchingPhase
 from .qt_applications import ApplicationsPanel
 from .qt_dashboard import DashboardPanel
 from .qt_analytics import AnalyticsPanel
+from .qt_settings import SettingsDialog
+from .qt_preferences import InterfacePreferences
 from .services.application_workspace import ApplicationWorkspace
 from .services.applications import ApplicationService
 from .services.ai_screening_provider import OpenAIScreeningProvider
@@ -97,6 +99,12 @@ class MainWindow(QMainWindow):
         heading.setObjectName("heading")
         heading_row = QHBoxLayout()
         heading_row.addWidget(heading, 1)
+        self.settings_dialog = None
+        self.settings_button = QPushButton("⚙")
+        self.settings_button.setToolTip("Settings and Prompt Manager")
+        self.settings_button.setAccessibleName("Settings")
+        self.settings_button.clicked.connect(lambda: self.open_settings())
+        heading_row.addWidget(self.settings_button)
         self.readiness_button = QPushButton("Checking setup")
         self.readiness_button.setToolTip("Open detailed workspace readiness")
         self.readiness_button.clicked.connect(self.show_readiness)
@@ -113,6 +121,12 @@ class MainWindow(QMainWindow):
         refresh = QPushButton("Refresh local checks")
         refresh.clicked.connect(self.request_readiness)
         details.addWidget(refresh)
+        self.readiness_settings = QPushButton("Open relevant Settings")
+        menu = QMenu(self.readiness_settings)
+        for category in ("General", "Scraping", "Filtering", "Matching", "Applications", "AI configuration"):
+            menu.addAction(category, lambda _=False,c=category: self.open_settings(c))
+        self.readiness_settings.setMenu(menu)
+        details.addWidget(self.readiness_settings)
         self._render_readiness(())
         self.task_status = QLabel(startup_error or "Ready")
         self.task_status.setWordWrap(True)
@@ -151,6 +165,9 @@ class MainWindow(QMainWindow):
         scrape_layout = QVBoxLayout(scrape_box)
         self.search_config_status = QLabel("Loading configured searches…")
         scrape_layout.addWidget(self.search_config_status)
+        self.search_settings_button=QPushButton("Manage searches")
+        self.search_settings_button.clicked.connect(lambda:self.open_settings("Scraping","searches"))
+        scrape_layout.addWidget(self.search_settings_button)
         profile_note = QLabel(
             "The desktop and terminal workflows share the persistent Chrome profile "
             "(LINKEDIN_PROFILE_DIR or the project default); run only one at a time.")
@@ -192,6 +209,8 @@ class MainWindow(QMainWindow):
         self.workspace_tabs.addTab(self.applications_panel, "Applications")
         self.analytics_panel = AnalyticsPanel(self)
         self.workspace_tabs.addTab(self.analytics_panel, "Analytics")
+        self.interface_preferences=InterfacePreferences(self)
+        self.interface_preferences.restore()
         self.jobs_panel.prepare_application.connect(self.open_application_for_job)
         self.matching_panel.prepare_application.connect(self.open_application_for_job)
         self.table = self.jobs_panel.table
@@ -289,6 +308,10 @@ class MainWindow(QMainWindow):
     def update_actions(self):
         enabled = not self.busy and not self.closing_after_task
         self.database_button.setEnabled(enabled)
+        self.settings_button.setEnabled(enabled)
+        self.readiness_settings.setEnabled(enabled)
+        self.search_settings_button.setEnabled(enabled)
+        if self.settings_dialog is not None and self.settings_dialog.isVisible():self.settings_dialog.update_actions()
         for action in self.database_menu.actions():
             action.setEnabled(enabled)
         scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
@@ -376,6 +399,10 @@ class MainWindow(QMainWindow):
             self.maybe_refresh_workspace()
 
     def closeEvent(self, event):
+        if self.settings_dialog is not None and self.settings_dialog.isVisible():
+            self.settings_dialog.reject()
+            if self.settings_dialog is not None:
+                event.ignore();return
         if (self.scrape_process and self.scrape_process.process
                 and self.scrape_process.process.state() != QProcess.ProcessState.NotRunning):
             answer = QMessageBox.question(
@@ -402,6 +429,8 @@ class MainWindow(QMainWindow):
             if self.applications_panel.dialog(self.applications_panel.tracking.close_check,
                                               require_visible=False,declined=False):
                 self.applications_panel.tracking.drafts.clear()
+                try:self.interface_preferences.save()
+                except (ValueError,OSError):self.task_status.setText("Interface preferences could not be saved")
                 event.accept()
             else:
                 event.ignore()
@@ -699,8 +728,34 @@ class MainWindow(QMainWindow):
         self.invalidate_workspace()
         self.maybe_refresh_workspace(force=force)
 
+    def open_settings(self, category="General", key=None):
+        if self.busy or self.closing_after_task:return
+        if self.settings_dialog is not None and self.settings_dialog.isVisible():
+            self.settings_dialog.raise_();return
+        self.readiness_dialog.hide()
+        dialog=SettingsDialog(self);self.settings_dialog=dialog
+        def finished(_):
+            self.settings_dialog=None;dialog.deleteLater();self.update_actions();self.maybe_refresh_workspace()
+        dialog.finished.connect(finished);dialog.show();dialog.open_category(category,key)
+
+    def configuration_saved(self,key,fields=()):
+        """Invalidate affected plans; readiness identities preserve unrelated verification."""
+        self.mark_readiness_dirty();self.dashboard_panel.invalidate();self.analytics_panel.invalidate()
+        if key=="searches":self.load_searches();self._workspace_dirty=True
+        screening=key in {"rules","filter_prompt","preferences"} or any(f.startswith("FILTER_") for f in fields)
+        matching=key in {"matching_prompt","profile","skills","guidance","preferences"} or any(f.startswith("MATCHING_") for f in fields)
+        application=key in {"materials","profile","skills","guidance","preferences","feedback"} or key.startswith("P") and key[1:].isdigit() or any(f.startswith("APPLICATION_") for f in fields)
+        if screening:
+            self._workspace_dirty=True;self.filtering_panel.invalidate_preflight("Settings changed")
+        if matching or screening:self.invalidate_matching_workspace()
+        if application:
+            if key=="materials" or any(f.startswith("APPLICATION_") for f in fields):self.applications_panel.preparation.reload_defaults(fields)
+            self.applications_panel.invalidate_review("Settings changed; review preparation again.")
+        self.update_actions()
+
     def maybe_refresh_workspace(self, *_, force=False):
         self._force_workspace_refresh |= force
+        if self.settings_dialog is not None and self.settings_dialog.isVisible():return
         if self.busy or self.closing_after_task:
             return
         if self._readiness_dirty and (self.isVisible() or self._readiness_requested):

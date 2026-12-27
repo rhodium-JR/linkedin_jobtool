@@ -134,8 +134,8 @@ class FilteringPanel(QWidget):
         config_buttons.addWidget(self.reload_button)
         for button, label, local, example, folder in self._shortcuts:
             button.clicked.connect(lambda _checked=False, local=local, example=example, folder=folder:
-                                   open_configuration(self, window.project_root, local, example, folder=folder))
-            button.setToolTip("Open the active configuration" + (" folder" if folder else " file") + "; example fallback is identified.")
+                                   window.open_settings("Filtering", {"filters/Basic_filters.py":"rules","prompts/01_Filter_prompt.txt":"filter_prompt","prompts/Search_Preferences.txt":"preferences"}[local]))
+            button.setToolTip("Open the integrated Settings editor; example fallback is identified.")
             config_buttons.addWidget(button)
         layout.addLayout(config_buttons)
         form = QFormLayout()

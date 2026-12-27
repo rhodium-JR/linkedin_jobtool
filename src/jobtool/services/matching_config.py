@@ -323,7 +323,7 @@ class MatchingConfigService:
         self._provider = OpenAIConfigurationSource(self.project_root, environ=environ)
 
     def inspect(self, options: MatchingOptions = MatchingOptions(),
-                settings: AIRequestSettings = AIRequestSettings()) -> MatchingConfigurationReadiness:
+                settings: AIRequestSettings | None = None) -> MatchingConfigurationReadiness:
         if not isinstance(options, MatchingOptions):
             raise TypeError("Expected MatchingOptions")
         evidence = self.evidence_service.inspect(options.evidence)
@@ -342,6 +342,11 @@ class MatchingConfigService:
                 ConfigurationCheck("credentials", ConfigurationStatus.UNKNOWN, "Credential presence unavailable", True),
             ))
         else:
+            if settings is None:
+                try:
+                    settings = self._provider.request_settings(values, "MATCHING")
+                except AIScreeningConfigError:
+                    settings = None
             available = self._provider.credentials_available(values)
             key = self._provider.setting(values, "OPENAI_API_KEY") if available else None
             try:
@@ -397,7 +402,7 @@ class MatchingConfigService:
         return MatchingConfigurationReadiness(evidence, tuple(checks), snapshot)
 
     def prepare(self, options: MatchingOptions = MatchingOptions(),
-                settings: AIRequestSettings = AIRequestSettings()) -> MatchingConfigSnapshot:
+                settings: AIRequestSettings | None = None) -> MatchingConfigSnapshot:
         """Prepare once per run. A missing key does not prevent local preparation."""
         readiness = self.inspect(options, settings)
         if readiness.snapshot is None:

@@ -90,7 +90,7 @@ Phases 6B–6E implement local application tracking, material preparation, durab
 - **Tracking** records actual submission and optional exact matching/document references, recruitment events, status corrections, notes and archive/restore. Generation and approval do not change submission. Use the actual date or explicitly mark a genuinely unknown historical date. Unsaved note drafts are retained per application within the session; save them before exit or restoring another database. Closing or replacing the database prompts for an explicit discard decision. Replacement clears temporary guidance, cached records and reviews rather than associating them with possibly reused numeric IDs.
 - All longer operations share the global desktop task gate. Cancel is cooperative and an in-flight provider request may finish. Private application files are outside SQLite; back up both the canonical database and every private application storage parent (the default is `Applications/`). A database-only restore does not restore documents or resolve ambiguous historical folders.
 
-The compact Applications summary uses canonical metadata; Settings and Prompt Manager remain subsequent stages. Some wide tables require horizontal scrolling at the minimum window width; resize or collapse the review pane to give the selected table more space. Cancelling an optional evidence-file picker leaves the previous selection intact; use Clear to remove that role's selection. Run history shows the selected application's durable stage accounting, with uncertain or unavailable token totals labelled accordingly. If approval warnings change after review, inspect and confirm again.
+The compact Applications summary uses canonical metadata; Settings and Prompt Manager are available from the heading cog. Some wide tables require horizontal scrolling at the minimum window width; resize or collapse the review pane to give the selected table more space. Cancelling an optional evidence-file picker leaves the previous selection intact; use Clear to remove that role's selection. Run history shows the selected application's durable stage accounting, with uncertain or unavailable token totals labelled accordingly. If approval warnings change after review, inspect and confirm again.
 
 ## Preparing private application materials
 
@@ -181,11 +181,11 @@ not a paid connectivity test; it never contacts LinkedIn or OpenAI merely to
 check readiness. An actual blocking failure is distinguished from temporary
 failure or cancellation. A fresh launch labels retained verification as historical, not a new live test.
 
-In Find jobs > Filtering, use **Filter terms** (opens the active rules folder),
+In Find jobs > Filtering, use **Filter terms** (opens the integrated exclusion editor),
 **Filter prompt** and **Search preferences**. In Matching > Evidence, use
 **Open files** for the matching prompt, candidate profile and optional CV,
 skills evidence and applicant comments. Local files take precedence over
-bundled examples; a fallback is identified. Edit the personal working files
+bundled examples; a fallback is identified. Edit the personal working files through Settings or externally
 using your existing tools and reload configuration. These shortcuts do not
 enable optional evidence, edit files automatically or move prompts. The
 workspace-readiness.json metadata beside your database is private and
@@ -235,7 +235,7 @@ loads in the background; wait for its current report before drilling down or
 exporting. The reporting period defaults to All time; choose a date range and
 aggregation, or use Reset to clear all filters. Relevant tabs also offer exact
 company/location, outcome, submission age, score origin/range, or funnel
-threshold filters. These settings are not saved across launches.
+threshold filters. Enable remembering them in Settings > Appearance & preferences if desired.
 
 Hover over charts for counts, open **Definitions and coverage** for methodology,
 and scroll to **Supporting tables** for exact values and denominators. Click
@@ -250,3 +250,53 @@ are separately labelled. Recorded responses and interview/offer rates are
 observations, not predictions. Unknown dates and tokens remain unavailable;
 AI usage is known recorded accounting, not a billing statement or cost estimate.
 Analytics never launches scraping, AI, application generation or submission.
+
+
+## Alpha round 6A: Settings and Prompt Manager
+
+Click the **Settings cog** in the heading when no workflow is active. No setup
+wizard is required. Settings uses the existing private files and local-first
+resolvers; it never copies every shipped example or changes canonical records.
+
+- **General** shows the database/schema, configuration root, readiness and
+  parent for new application folders. Changing the parent affects future folders
+  only. Open the directories directly; database relocation remains deferred.
+- **Scraping** manages the existing search triples (name, country, full LinkedIn
+  search URL) and browser-profile path. Duplicate/edit/reorder/remove searches;
+  the URL retains its supported query parameters. Profile settings use
+  `LINKEDIN_PROFILE_DIR`; saving does not start Chrome.
+- **Filtering** edits the four ordered exclusion lists, including rejection
+  reasons. Add/edit/remove, paste one term per line (optional tab and reason),
+  search and move terms. Duplicate normalised terms and empty rows are marked in
+  the count. Custom Python is not rewritten; continue to edit it externally.
+- **Matching** exposes prompt, factual profile, optional CV/skills/guidance and
+  current-session evidence selections. These require explicit opt-in; changing
+  a file alone never enables it. The same choices remain in Find jobs > Matching.
+- **Applications** selects default Master CV, cover-letter template, optional
+  skills, archive and feedback paths, and trusted external editor/compiler
+  configuration. Originals open externally, rather than editing LaTeX in a new
+  IDE. Optional evidence and style letters still require explicit selection
+  in Preparation. No document generation or compilation is triggered.
+- **AI configuration** independently configures screening, matching and
+  application-generation defaults. Existing environment values take precedence
+  over `.env`, then defaults. Environment-controlled values are read-only here;
+  explicit per-run application options are still supported. The API key is never
+  shown; set it externally as before. No compatibility check is a paid request.
+- **Prompt Manager** selects the actual screening/matching prompts, preferences,
+  candidate profile, applicant guidance and P01–P10, with search, word/character
+  counts, structural validation, external opening, revert and restore default.
+  The example source is read-only; explicitly confirm creation of a private
+  override. Existing personal prompt contents are not rewritten automatically.
+- **Appearance & preferences** opts in to remembering ordinary database filters,
+  Dashboard periods and Analytics periods/filters at the next launch. Existing
+  Job Database column settings are retained. Reset restores those defaults.
+  Explicit selections, paid approvals and advanced reassessment are never saved.
+
+Save explicitly. Editors check external changes before overwrite, retain failed
+unsaved drafts, and create timestamped backups in ignored `user_data/cfg_backups/`.
+For text/literal files, use **Backup history** to load a previous draft and save
+it deliberately. Dotenv backups preserve existing private values, potentially
+including the API key; protect this directory along with `.env`. Closing or
+switching a dirty editor asks before discarding. Saving changes readiness and
+expires affected reviews without running or reassessing anything. Full
+configuration precedence and supported keys are in DESKTOP_APP_SPEC.md.

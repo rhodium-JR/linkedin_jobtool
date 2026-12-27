@@ -165,6 +165,23 @@ class OpenAIConfigurationSource:
     def model(self, values: Mapping[str, str | None], name: str) -> str | None:
         return self.setting(values, name, _DEFAULT_MODEL)
 
+    def request_settings(self, values, prefix, defaults=AIRequestSettings()):
+        """Resolve optional workflow settings using the existing environment/dotenv precedence."""
+        from dataclasses import replace
+        updates = {}
+        for field, converter in (("timeout_seconds", float), ("max_attempts", int),
+                                 ("initial_backoff_seconds", float), ("max_backoff_seconds", float),
+                                 ("reasoning_effort", str), ("max_output_tokens", int)):
+            key = f"{prefix}_{field.upper()}"
+            value = self.setting(values, key)
+            if value is None:
+                continue
+            try:
+                updates[field] = None if field in {"reasoning_effort", "max_output_tokens"} and not value.strip() else converter(value)
+            except (ValueError, TypeError, OverflowError):
+                raise AIScreeningConfigError(f"Invalid {key}") from None
+        return replace(defaults, **updates)
+
     def connection(self, values: Mapping[str, str | None]) -> OpenAIConnectionSettings:
         return OpenAIConnectionSettings(self.setting(values, "OPENAI_BASE_URL"),
                                         self.setting(values, "OPENAI_ORG_ID"),
@@ -207,10 +224,10 @@ class AIScreeningConfigService(OpenAIConfigurationSource):
         except (OSError, UnicodeError):
             raise AIScreeningConfigError(f"Missing or invalid active {filename}") from None
 
-    def load(self, settings: AIRequestSettings = AIRequestSettings()) -> AIScreeningConfig:
+    def load(self, settings: AIRequestSettings | None = None) -> AIScreeningConfig:
         values = self.read_dotenv()
         return AIScreeningConfig(
             model=self.model(values, "FILTER_MODEL"), prompt=self._read_prompt("01_Filter_prompt.txt"),
-            preferences=self._read_prompt("Search_Preferences.txt"), settings=settings,
+            preferences=self._read_prompt("Search_Preferences.txt"), settings=settings if settings is not None else self.request_settings(values, "FILTER"),
             connection=self.connection(values),
         )

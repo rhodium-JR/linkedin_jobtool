@@ -43,5 +43,6 @@ class SearchConfigService:
         if spec is None or spec.loader is None:
             raise SearchConfigError(f"Could not load search configuration: {path}")
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # Read fresh source rather than a potentially stale timestamp-based pyc.
+        exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
         return module

@@ -1213,3 +1213,68 @@ existing workflow eligibility or paid authorisation.
   GitHub connector independently confirmed the latest remote commit and open
   issue #10. The managed read-only .git restriction remains; no commit or push
   attempted, and all changes are retained in the working tree for review.
+
+## Alpha round 6A - Settings and Prompt Manager (#10, part C)
+
+Implemented from main baseline 06f071f65909e4f479fb2fd420b46373301d29db.
+No schema migration or unrelated product development. The heading cog opens
+an idle-only, modal Settings window; primary navigation remains Dashboard,
+Find jobs, Job Database, Applications, Analytics. It shares the global worker,
+blocks configuration edits during tasks/confirmation, suspends automatic
+workspace refresh while the dialog is open, and refreshes local readiness after
+closing. No paid request, live scraping or automatic processing.
+
+- New `services/settings_config.py` is the Qt-independent configuration inventory,
+  bounded private file snapshot/safe-save service, literal AST editors for
+  supported search triples and all four phrase/reason rule lists, and validation
+  adapters to the existing AI, material and prompt contracts. Existing runtime
+  custom Python compatibility is retained; the integrated editors never execute
+  custom code. Unchanged source/comments retained; edited list comments may move.
+  Explicit example override confirmation, external-edit byte comparison, backup
+  before atomic replace, UTF-8 and newline/BOM preservation, alias refusal.
+  `user_data/cfg_backups/` is ignored; dotenv backups are private and can contain
+  existing credentials. No key is rendered or edited in the interface. Text and
+  literal backup versions can load into a draft. File-save errors retain drafts.
+- `qt_settings.py` and `qt_settings_editors.py` provide eight categories, native
+  dark compact file/table editors, category/file switching warnings, search,
+  restore/revert/backup history, independent model/request controls with source
+  labels, path selectors, external openings and existing future-folder-parent
+  and tool configuration. Read-only matching CV preview; session-only explicit
+  matching evidence opt-in. Application defaults are configurable while actual
+  per-run optional evidence and historical-letter selections remain explicit.
+- `services/ai_screening_config.py`, `matching_config.py`, `application_config.py`,
+  `qt_application_preparation.py` resolve optional request/material defaults using
+  the existing environment-over-dotenv architecture, preserve direct per-run
+  overrides and validators. `search_config.py` compiles fresh trusted source so
+  a same-size search edit cannot be masked by timestamp-cached bytecode.
+  `readiness.py` uses resolved application defaults; identity comparisons retain
+  unrelated previous verification records. Existing workflow shortcuts route to
+  relevant Settings editors (`qt_screening.py`, `qt_matching.py`, `ui.py`).
+- `qt_preferences.py` implements opt-in private versioned filter persistence on
+  accepted close, safe recovery of corrupt/older values, no stored record IDs,
+  plans, paid authorisations or re-evaluation modes; existing column preferences
+  remain independent. Reset includes columns. Detailed inventory and precedence
+  in DESKTOP_APP_SPEC.md; user workflow in README.md.
+- `tests/test_settings.py` adds synthetic regressions for literal search/rule
+  editing and normalisation/order, unsupported Python, example overrides, prompt
+  marker checks and Unicode/LaTeX, backups/conflict/failed writes, independent AI
+  settings and environment precedence, credential exclusion, native navigation,
+  preferences, affected preflight expiry, unrelated readiness and no paid calls.
+  Existing focused configuration/Qt tests: 230 passed. Final new focused set:
+  nine passed. Final complete regression and native verification below.
+- Final comprehensive regression: 1,101 passed, 3 skipped, zero failed in
+  317.67 seconds. Skips: native MiKTeX compiler unavailable (exit 3221226505),
+  Windows symbolic-link creation denied, and Windows junction creation denied.
+- Native Windows Qt Settings suite: nine passed (5.97 seconds) at 820 × 600,
+  1040 × 700 and 1248 × 704 logical pixels, effective Windows scaling 300%.
+  Settings, Filter terms and Prompt Manager screenshots captured for all three
+  sizes. Additional minimum-size test at effective 375% scale: one passed,
+  eight deselected (4.35 seconds). Separate synthetic native smoke verified
+  material path selection, default resolution, optional evidence opt-in,
+  external tool settings and category/footer accessibility.
+- Git diff whitespace check clean (line-ending notices only). Local HEAD and
+  origin/main remain 06f071f65909e4f479fb2fd420b46373301d29db; GitHub remote
+  verified at that baseline. The managed read-only .git restriction remains;
+  changes are preserved locally without attempting a workaround. Issue #10
+  remains open for review. No live calls, production/private data edits or
+  new schema migrations. Round 6B has not started.

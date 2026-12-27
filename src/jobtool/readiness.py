@@ -254,7 +254,8 @@ def readiness(root, store, *, database_ready, matching_options=MatchingOptions()
         checks.append(Check("Matching", "Red", "Missing or invalid matching configuration"))
     try:
         service = ApplicationConfigurationService(root)
-        app = service.inspect()
+        defaults = service.default_options()
+        app = service.inspect(options=defaults)
         # Selection of an individual application is not global configuration.
         blockers = [c for c in app.checks if c.blocking and c.component != "application"]
         if blockers or token is None:
@@ -263,7 +264,7 @@ def readiness(root, store, *, database_ready, matching_options=MatchingOptions()
         else:
             values = service.provider.read_dotenv()
             config = ApplicationGenerationConfigSnapshot(service.provider.setting(values, "APPLICATION_MODEL", DEFAULT_APPLICATION_MODEL),
-                                                          DEFAULT_APPLICATION_SETTINGS, service.provider.connection(values))
+                                                          defaults.settings, service.provider.connection(values))
             _, catalog = application_catalog(root)
             checks.append(store.check("application", "Application generation", application_identity(config, catalog, app.materials), token=token))
         for check in app.checks:

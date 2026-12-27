@@ -1,7 +1,7 @@
 """Read-only application preparation and dependency provenance for Phase 6D."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import json
 from pathlib import Path
@@ -322,6 +322,19 @@ class ApplicationConfigurationService:
         self.root = Path(project_root)
         self.material_service = ApplicationMaterialService(self.root)
         self.provider = OpenAIConfigurationSource(self.root, environ=environ)
+
+    def default_options(self):
+        """Resolve private default material paths and request settings, not opt-in evidence."""
+        from .settings_config import MATERIAL_KEYS
+        values = self.provider.read_dotenv()
+        materials = ApplicationMaterialOptions()
+        paths = {}
+        for attr, key in MATERIAL_KEYS.items():
+            value = self.provider.setting(values, key)
+            if value is not None:
+                paths[attr] = Path(value) if value.strip() else None if attr == "feedback" else getattr(materials, attr)
+        return ApplicationGenerationOptions(materials=replace(materials, **paths),
+            settings=self.provider.request_settings(values, "APPLICATION", DEFAULT_APPLICATION_SETTINGS))
 
     def resolve_api_key(self):
         """Only for a deliberately authorised future provider invocation."""

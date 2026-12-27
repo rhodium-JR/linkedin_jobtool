@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFileDialog, QHBoxLayout,
 from .qt_application_views import label, plain, combo, button, human, STAGES, meta
 from .qt_screening import usage_text
 from .services.application_materials import ApplicationMaterialOptions
-from .services.application_config import ApplicationGenerationOptions, ApplicationOperation
+from .services.application_config import ApplicationGenerationOptions, ApplicationOperation, ApplicationConfigurationService
 
 
 def review_text(review):
@@ -66,17 +66,18 @@ class PreparationPane(QWidget):
         outer.addLayout(top)
         self.advanced_box = QWidget()
         form = QFormLayout(self.advanced_box)
-        defaults = ApplicationMaterialOptions()
+        defaults = self.configured_defaults().materials
         self.cv = QLineEdit(str(defaults.master_cv)); self.template = QLineEdit(str(defaults.cover_template))
         self.skills = QCheckBox("Include transferable skills"); self.profile = QCheckBox("Include candidate profile")
-        self.prefs = QCheckBox("Include search preferences"); self.feedback = QLineEdit(str(defaults.feedback))
+        self.prefs = QCheckBox("Include search preferences"); self.feedback = QLineEdit(str(defaults.feedback or ""))
         self.match = QCheckBox("Include selected matching advisory"); self.match.setChecked(True)
         self.model = QLineEdit(); self.model.setPlaceholderText("Configured default")
-        defaults_settings = ApplicationGenerationOptions().settings
+        defaults_settings = self.configured_defaults().settings
         self.timeout = QSpinBox(); self.timeout.setRange(1,900); self.timeout.setValue(int(defaults_settings.timeout_seconds))
         self.attempts = QSpinBox(); self.attempts.setRange(1,5); self.attempts.setValue(defaults_settings.max_attempts)
         self.reasoning = combo(("Provider default", "none", "minimal", "low", "medium", "high", "xhigh", "max"))
         self.output_limit = QSpinBox(); self.output_limit.setRange(0,1000000); self.output_limit.setSpecialValueText("Provider default")
+        self.reasoning.setCurrentText(defaults_settings.reasoning_effort or "Provider default"); self.output_limit.setValue(defaults_settings.max_output_tokens or 0)
         self.vetted_label = label("None selected (explicit factual use)")
         self.extra_label = label("None selected"); self.style_label = label("None selected (style only)")
         def path_row(edit, title):
@@ -113,6 +114,22 @@ class PreparationPane(QWidget):
                       else w.valueChanged if isinstance(w,QSpinBox) else w.toggled)
             signal.connect(lambda *_: self.changed.emit())
 
+    def configured_defaults(self):
+        try:
+            return ApplicationConfigurationService(self.panel.window.project_root).default_options()
+        except (ValueError,OSError):
+            return ApplicationGenerationOptions()
+
+    def reload_defaults(self,keys=()):
+        defaults=self.configured_defaults(); m=defaults.materials; s=defaults.settings
+        for key,widget,value in (("APPLICATION_MASTER_CV",self.cv,str(m.master_cv)),("APPLICATION_COVER_TEMPLATE",self.template,str(m.cover_template)),("APPLICATION_FEEDBACK",self.feedback,str(m.feedback or ""))):
+            if key in keys:widget.setText(value)
+        if "APPLICATION_TIMEOUT_SECONDS" in keys:self.timeout.setValue(int(s.timeout_seconds))
+        if "APPLICATION_MAX_ATTEMPTS" in keys:self.attempts.setValue(s.max_attempts)
+        if "APPLICATION_REASONING_EFFORT" in keys:self.reasoning.setCurrentText(s.reasoning_effort or "Provider default")
+        if "APPLICATION_MAX_OUTPUT_TOKENS" in keys:self.output_limit.setValue(s.max_output_tokens or 0)
+        if "APPLICATION_MODEL" in keys:self.model.clear()
+
     def _choose_path(self, edit, title):
         path,_=self.panel.dialog(QFileDialog.getOpenFileName,self,title,str(self.panel.window.project_root),"Materials (*.tex *.txt *.md);;All files (*)",declined=("",""))
         if path:
@@ -121,7 +138,7 @@ class PreparationPane(QWidget):
     def _choose_files(self, role):
         title = {"style":"Select style references", "vetted":"Select explicitly vetted factual historical letters", "evidence":"Select additional factual evidence"}[role]
         paths,_=self.panel.dialog(QFileDialog.getOpenFileNames,self,title,
-                                            str(self.panel.window.project_root),"Materials (*.tex *.txt *.md)",declined=([],""))
+                                            str(self.panel.window.project_root / self.configured_defaults().materials.historical_directory if role in {"style","vetted"} else self.panel.window.project_root),"Materials (*.tex *.txt *.md)",declined=([],""))
         if paths:
             self._set_files(role,tuple(Path(p) for p in paths))
 
@@ -135,7 +152,7 @@ class PreparationPane(QWidget):
         self.changed.emit()
 
     def options(self):
-        defaults = ApplicationGenerationOptions()
+        defaults = ApplicationConfigurationService(self.panel.window.project_root).default_options()
         materials = replace(defaults.materials, master_cv=Path(self.cv.text()), cover_template=Path(self.template.text()),
             include_transferable_skills=self.skills.isChecked(), include_candidate_profile=self.profile.isChecked(),
             include_search_preferences=self.prefs.isChecked(), supplementary_files=self.extra_files, style_letters=self.style_files,

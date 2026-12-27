@@ -524,3 +524,53 @@ with additional documented aggregations, without a schema migration.
   Prompt Manager, packaging and coordinated backup remain deferred.
 
 See ANALYTICS_METRICS.md for exact populations, coverage and denominator rules.
+
+## Alpha round 6A - Settings and Prompt Manager (#10, part C)
+
+A compact Settings cog in the heading opens a modal, native dark Settings
+window while the application is idle. The five existing primary workspaces
+remain unchanged. Category sidebar: General, Scraping, Filtering, Matching,
+Applications, AI configuration, Prompt Manager and Appearance/preferences.
+Readiness details and workflow configuration shortcuts link to the relevant
+editors. A modal editor suppresses automatic workspace refresh until closed;
+reads and substantive validation/saves use the existing global task gate.
+Configuration cannot be saved during a workflow or paid confirmation.
+
+### Configuration inventory and precedence
+
+| Configuration | Active/private path and fallback | Validation and editing |
+|---|---|---|
+| Search list (required for scraping) | `searches/Search_list.py`, else `examples/searches/Search_list.py` | Existing `(name, country, full HTTP(S) URL)` triples, at least one. Add, edit, duplicate, delete and reorder; full LinkedIn URL retains its supported parameters. No invented enabled field. |
+| LinkedIn browser profile | `LINKEDIN_PROFILE_DIR` environment, then project `.env`, then `linkedin_profile/` | Existing resolver, relative to root. Select/open directory; no cookie access or browser launch. |
+| Basic filter terms | `filters/Basic_filters.py`, else `examples/filters/Basic_filters.py` | Four ordered phrase/reason lists: title, description, location, company. Safe AST literal parsing in editor; reuse FilterRuleSet and normalisation. Paste multiple terms with optional tab-separated reasons; identify duplicate normalised terms and empty rows. Existing trusted runtime compatibility retained for custom files, which the editor refuses to rewrite. |
+| Screening prompt/search preferences | `prompts/01_Filter_prompt.txt`, `prompts/Search_Preferences.txt`; respective `examples/prompts/` fallback | Active source shown; required screening placeholders validated, preference text can be empty. |
+| Matching prompt/profile | `prompts/02_Matching_prompt.txt`, `prompts/Candidate_Profile.txt`; respective `examples/prompts/` fallback | Matching placeholder validator, bounded meaningful UTF-8 evidence. Existing evidence validator still excludes fictional profiles, including copied examples. |
+| Optional matching evidence/guidance | `My_Profile/Master_CV.tex`, `My_Profile/Transferable_Skills_Evidence_Bank.txt` with matching's existing `defaults/example_profile/` fallback, and `prompts/Applicant_comments.txt` | CV read-only preview/external editing, skills and comments text editor. Explicit session-only CV/skills/guidance selection remains required; file edits never opt in. |
+| Application materials | Existing `My_Profile/` Master CV, letter template, skills, feedback, Previous_Cover_Letters paths by default. Optional environment then `.env` path keys `APPLICATION_MASTER_CV`, `APPLICATION_COVER_TEMPLATE`, `APPLICATION_TRANSFERABLE_SKILLS`, `APPLICATION_HISTORICAL_DIRECTORY`, `APPLICATION_FEEDBACK` (blank feedback disables it). | Browse/open actual default material paths; validate newly selected documents/templates and reject known fictional material. LaTeX editing external. Separate default feedback text editor and externally selected path access. Preparation's existing explicit selections take precedence; historical references are not auto-included. |
+| P01–P10 | `prompts/application_pipeline/<contract filename>` with per-file `examples/application_pipeline/` fallback | Discover via actual contracts; validate reserved role markers and required roles, preserve ordinary braces/Unicode/LaTeX. Legacy inactive prompts are not listed as active. |
+| AI model and request settings | Existing project `.env`, environment overrides, existing defaults; `FILTER_MODEL`, `MATCHING_MODEL`, `APPLICATION_MODEL`. Optional corresponding `*_TIMEOUT_SECONDS`, `*_MAX_ATTEMPTS`, `*_REASONING_EFFORT`, `*_MAX_OUTPUT_TOKENS`, `*_INITIAL_BACKOFF_SECONDS`, `*_MAX_BACKOFF_SECONDS`. | Shared AIRequestSettings validator, application-specific bounds. Current explicit per-run application controls remain supported. Environment-controlled default values shown read-only. Credential presence only; credentials remain externally managed. |
+| Applications parent and tools | Existing `user_data/application_storage.json` and `user_data/application_tools.json` | Existing Round 4 parent service (only future folders); existing EditorSettings and CompilerSettings structured arguments and bounds. No compile or launch on save. |
+| Interface preferences | Ignored `user_data/interface_preferences.json` (version 1) and existing per-database `.columns.ini` | Opt in to remembering Job Database filters, Dashboard reporting period and Analytics period/filters; restore valid values only, capture on accepted close. No record selections, task authorisations or reassessment modes persisted. Reset includes columns. |
+
+The integrated editors accept supported literal configuration only; no arbitrary
+Python is executed by the editor. Preserve untouched source and comments where
+practical (comments inside a rewritten list are retained, but can move within
+that list). Custom code remains externally editable, not silently replaced.
+Prompt Manager has multiline editing, search, counts, source/path, revert draft,
+restore shipped default, external open, and selectable private backup history.
+Save validates structure, not writing quality or live model compatibility.
+Example overrides are created only after explicit confirmation; shipped examples
+are never written. No global migration or copy-on-startup.
+
+Safe saves use bounded UTF-8 reads, byte snapshots, newline/BOM preservation,
+linked-path refusal, private `user_data/cfg_backups/` timestamped previous-version
+copies and same-directory atomic replacement. Detect external changes and offer
+reload, cancel or explicitly confirmed overwrite with backup. A failed write
+retains the draft. Dotenv edits merge only supported non-secret keys; the private
+previous `.env` backup can contain existing credentials and must remain private.
+No credential content is displayed or exported by Settings. Settings changes
+invalidate the relevant prepared plans and trigger existing local readiness
+identity rechecks; unrelated recorded verification is preserved. No automatic
+scraping, screening, matching, generation, compilation or submission.
+Database schema remains v5. Database relocation, coordinated backup/storage
+management, packaging and other deferred work are outside Round 6A.

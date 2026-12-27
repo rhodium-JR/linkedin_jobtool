@@ -348,7 +348,7 @@ class MatchingPanel(QWidget):
         for label, local, example, explicit in entries:
             action = self.config_menu.addAction(shortcut_text(self.window.project_root, label, local, example, explicit=explicit))
             action.triggered.connect(lambda _checked=False, local=local, example=example, explicit=explicit:
-                                     open_configuration(self, self.window.project_root, local, example, explicit=explicit))
+                                     self.window.open_settings("Matching", {"My_Profile/Master_CV.tex":"master_cv","prompts/02_Matching_prompt.txt":"matching_prompt","prompts/Candidate_Profile.txt":"profile","My_Profile/Transferable_Skills_Evidence_Bank.txt":"skills",str(DEFAULT_APPLICANT_COMMENTS):"guidance"}[local]))
 
     def execution_options(self):
         limit = self.limit_combo.currentData()
