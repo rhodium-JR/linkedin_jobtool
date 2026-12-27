@@ -1149,3 +1149,67 @@ Construct the durable generation and document services for the active database/r
   Analytics, recruitment and Qt regression run: 35 passed. Final native Dashboard
   run: six passed, as above. Local worktree retains all changes for user review;
   no commit or push attempted under the established managed Git restriction.
+
+## Alpha round 5B - detailed Analytics workspace (#10, part B)
+
+Implemented on approved Round 5A main baseline 65a51b501d132efa573b29decedfc3fffde0c898.
+Dashboard remains the initial workspace; Analytics is the last top-level tab.
+The five report tabs use one lazy, cancellable, globally coordinated background
+load with immutable query/revision and database-generation checks; dirty views
+refresh on demand, stale snapshots cannot drill down/export, and no polling is
+introduced. No change to schema v5, canonical evidence, historical records,
+existing workflow eligibility or paid authorisation.
+
+- `services/analytics_workspace.py` adds Qt-independent aggregate projections,
+  and `services/analytics.py` provides the read-only consistent single-tab
+  snapshot with SQLite cancellation progress handling. The existing Phase 7A
+  reports remain; the discovery funnel has additive threshold metrics.
+  `analytics_queries.py` and `analytics_recruitment.py` expose effective event
+  identifiers/round correction metadata without private note bodies;
+  `analytics_dashboard.py` shares the operational usable-score predicate.
+- Application activity uses actual submissions and elapsed calendar-day rates;
+  recruitment uses explicit effective milestones, corrected interview rounds and
+  valid observed response times. Matching separates current usable native and
+  protected imported scores from retained submission scores and cohorts.
+  Scraping separates first discoveries, runs, observations, native execution
+  counts and a single effective-state funnel. AI usage preserves durable
+  accounting/coverage and stage reuse without double-counting; no cost guesses.
+  Precise definitions and denominator/unknown rules: ANALYTICS_METRICS.md.
+- `qt_analytics.py` owns scoped controls, revision/epoch guards, lazy refresh,
+  report rendering, exact-ID drill-downs and background aggregate CSV export
+  (UTF-8 BOM, spreadsheet formula protection, period/filter/definition metadata).
+  `qt_analytics_charts.py` provides native painted grouped charts with tooltips;
+  `qt_dashboard_components.py` adds reusable card values/chart options. The
+  period default is All time; filter preferences are session-only. Charts use
+  hover, not click-to-drill; exact populations are exposed via cards/tables.
+  `ui.py`, `qt_job_database.py` and `qt_applications.py` integrate the workspace
+  and explicit clearable Analytics populations, retaining global gating.
+- `tests/test_analytics_workspace.py` covers cohort definitions, provenance,
+  date and round corrections, usage coverage, navigation, filtering, refresh,
+  cancellation, replacement and layout. `tests/test_analytics_performance.py`
+  extends the representative synthetic benchmark to the new tabs;
+  `tests/test_ui_matching.py` updates the primary navigation assertion.
+- Focused regression: 33 passed in 33.34 s. Final-code native Windows Qt at
+  300% scaling: 6 passed in 8.02 s; checked 820 x 600, 1040 x 700 and 1248 x 704
+  logical sizes, including visible tabs and controls, with screenshots of each
+  tab at the minimum and largest sizes. Vertical report scrolling is intentional.
+- Representative synthetic database: 10,000 vacancies, 30,000 observations,
+  20,000 screening records, 10,000 matching records, 1,000 applications,
+  5,000 events and 6,000 generation stages. Per-tab worker retrieval / ready /
+  chart grab / filter ready (seconds): Application activity .031 / .053 / .007 /
+  .056; Recruitment outcomes .044 / .075 / .002 / .092; Matching effectiveness
+  1.577 / 1.602 / .002 / 1.576; Scraping and screening 1.987 / 2.015 / .003 /
+  1.856; AI usage 1.279 / 1.310 / .002 / 1.074. Maximum GUI heartbeat gap for
+  the three longer worker loads was .097 s. Synthetic benchmark, not a
+  production performance guarantee. No new dependencies, private data changes,
+  production database access, live LinkedIn or paid provider requests. Settings,
+  Prompt Manager, coordinated backup, storage relocation and packaging remain
+  deferred. Issue #10 remains open pending review; stop after Round 5B.
+- Complete regression after the final production-code change: **1,092 passed,
+  3 skipped, 0 failed** in 315.74 s (5:15). Existing skips only: native compiler
+  failure 3221226505, Windows symbolic-link creation denied, and Windows
+  junction creation denied. Git diff --check clean (line-ending warnings only).
+- Local main and origin/main tracking ref remain at the approved baseline;
+  GitHub connector independently confirmed the latest remote commit and open
+  issue #10. The managed read-only .git restriction remains; no commit or push
+  attempted, and all changes are retained in the working tree for review.

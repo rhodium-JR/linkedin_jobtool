@@ -25,6 +25,7 @@ from .qt_job_database import JobDatabasePanel
 from .qt_matching import MatchingPanel, MatchingPhase
 from .qt_applications import ApplicationsPanel
 from .qt_dashboard import DashboardPanel
+from .qt_analytics import AnalyticsPanel
 from .services.application_workspace import ApplicationWorkspace
 from .services.applications import ApplicationService
 from .services.ai_screening_provider import OpenAIScreeningProvider
@@ -189,6 +190,8 @@ class MainWindow(QMainWindow):
         self.find_tabs.addTab(self.matching_panel, "Matching")
         self.applications_panel = ApplicationsPanel(self)
         self.workspace_tabs.addTab(self.applications_panel, "Applications")
+        self.analytics_panel = AnalyticsPanel(self)
+        self.workspace_tabs.addTab(self.analytics_panel, "Analytics")
         self.jobs_panel.prepare_application.connect(self.open_application_for_job)
         self.matching_panel.prepare_application.connect(self.open_application_for_job)
         self.table = self.jobs_panel.table
@@ -298,6 +301,8 @@ class MainWindow(QMainWindow):
         self.cancel_background_button.setEnabled(self.background_cancellable)
         if hasattr(self, "dashboard_panel"):
             self.dashboard_panel.update_actions()
+        if hasattr(self, "analytics_panel"):
+            self.analytics_panel.update_actions()
         if hasattr(self, "filtering_panel"):
             self.filtering_panel.set_actions_enabled(enabled and self._db_available)
         if hasattr(self, "jobs_panel"):
@@ -319,6 +324,8 @@ class MainWindow(QMainWindow):
             self.task_status.setText(text)
             if self.dashboard_panel.loading:
                 self.dashboard_panel.status.setText("Cancelling dashboard refresh...")
+            elif self.analytics_panel.loading:
+                self.analytics_panel.status.setText("Cancelling Analytics report...")
             elif self.applications_panel.phase != "idle":
                 self.applications_panel.message(text)
             elif self.matching_panel.phase is not MatchingPhase.IDLE:
@@ -646,6 +653,7 @@ class MainWindow(QMainWindow):
 
     def request_readiness(self):
         self.dashboard_panel.invalidate()
+        self.analytics_panel.invalidate()
         self.mark_readiness_dirty()
         self._readiness_requested = True
         self.maybe_refresh_workspace()
@@ -682,6 +690,7 @@ class MainWindow(QMainWindow):
     def invalidate_matching_workspace(self):
         self._matching_dirty = True
         self.dashboard_panel.invalidate()
+        self.analytics_panel.invalidate()
         self.matching_panel.invalidate_preflight("Canonical data or matching configuration changed")
         self.matching_panel.clear_history()
 
@@ -702,6 +711,9 @@ class MainWindow(QMainWindow):
             self._pending_inactivity = None
         if self.workspace_tabs.currentWidget() is self.dashboard_panel and self.isVisible():
             self.dashboard_panel.refresh()
+            return
+        if self.workspace_tabs.currentWidget() is self.analytics_panel:
+            self.analytics_panel.refresh()
             return
         if self.workspace_tabs.currentWidget() is self.applications_panel:
             if self.applications_panel.dirty and self._db_available:
@@ -780,6 +792,19 @@ class MainWindow(QMainWindow):
                 self.open_job_detail(job_id)
             elif job_id is not None:
                 self.jobs_panel.clear_detail("Vacancy is no longer available.")
+
+    def analytics_drill(self, target, ids, label):
+        """Navigate using immutable exact cohort IDs, never execute workflows."""
+        if self.busy or self.closing_after_task or not self._db_available:
+            return
+        if target == "jobs":
+            self._workspace_dirty = self._matching_dirty = True
+            self.jobs_panel.show_dashboard_population(ids, "Analytics: " + label)
+            self.workspace_tabs.setCurrentWidget(self.jobs_panel)
+        elif target == "applications":
+            self.applications_panel.show_dashboard_population(ids, "Analytics: " + label)
+            self.workspace_tabs.setCurrentWidget(self.applications_panel)
+        self.maybe_refresh_workspace()
 
     def dashboard_drill(self, key, ids):
         """Read-only navigation to explicit snapshot populations; no work starts."""
@@ -1000,6 +1025,7 @@ class MainWindow(QMainWindow):
         self.database_generation += 1
         self._pending_inactivity = None
         self.dashboard_panel.invalidate(replacement=True)
+        self.analytics_panel.invalidate(replacement=True)
         if self.jobs_panel.dashboard_ids is not None:self.jobs_panel.reset_filters(render=False)
         self._db_available = True
         self._pending_matching_selection = None

@@ -453,3 +453,38 @@ period. Occurrence is displayed separately when it differs or is unknown.
 Relevant scraping, screening, matching, creation, submission, generation and
 recruitment events are included, not fictional reconstructed imported activity
 or private response bodies. Some run events have no single target to open.
+
+## Alpha round 5B detailed workspace
+
+`AnalyticsService.workspace_report(query, view, context=..., assessment_origin=...,
+submission_score_range=...)` returns immutable aggregate cards, charts and tables
+for one tab in a read-only, cancellable transaction. All original Phase 7A report
+APIs and Round 5A operational Dashboard definitions remain available. Unlike the
+Dashboard's local calendar, the Analytics reports retain Phase 7A's UTC calendar
+attribution for stored timestamps. Calendar ranges are inclusive; all-time
+includes undated submissions in totals, never assigns a date or plots them.
+First-discovery counts require known first_seen. Unknown historical execution
+and usage dates are not reconstructed. Automatic bucket sizing uses the existing
+calendar-period policy; explicit Daily, Weekly and Monthly aggregation is available.
+Current inventories are not historical as-of estimates.
+
+| View | Population and metric definitions |
+|---|---|
+| Application activity | Actual submitted application attempts, including archived. Distinct known employer names (trimmed, case-insensitive); active inventory is current unarchived submitted Applied/Assessment/Interview, independent of period. Weekly/monthly rates are dated submissions divided by elapsed inclusive days, multiplied by 7 or 30.44. All-time starts at earliest dated submission. Previous-period comparison uses the immediately preceding equal number of days; zero baseline has no percentage. Cumulative count uses selected period only. |
+| Recruitment outcomes | Denominator is actual submissions in the selected cohort (after relevant filters). Response means an explicit effective response_received event, a recorded lower bound. Interview, offer, rejection and no-response use existing effective historical milestones, which can overlap. Current outcome distribution is mutually exclusive and reflects present status, not historical as-of status. Confirmed rejection, no response, withdrawal and unresolved are distinct. Current unresolved inventory excludes archived, No response and terminal outcomes. Future appointments do not constitute historical attainment until their date. Corrected explicit interview rounds are counted once per application, fourth+ grouped; completion is separate, and conversion uses the intersection with the previous explicit round. Unknown rounds do not imply earlier rounds. Elapsed days use only valid actual submission and first qualifying event dates; median/mean are conditional on observed dated events. |
+| Matching effectiveness | Active current usable native matches require effective successful assessment and current readiness/provenance; protected imported scores are separate. Inability to verify native readiness makes native inventory unavailable. Submission scores are the exact retained valid assessment (including zero, separate Native/Imported/Unverified provenance), never the latest vacancy score. Score bands 0-39, 40-59, 60-69, 70-79, 80-89 and 90-100; unknown counts remain visible but do not receive score-dependent rates. Within each band response/interview/offer numerators use effective recorded milestones and denominators are submitted applications in that band. Associations do not imply causation or statistical probabilities. |
+| Scraping and screening | Unique first discoveries separate from scraping runs and repeated observation rows. Successful non-superseded native filtering/screening attempts are pass/reject denominators, with unique evaluated, failure, skip and superseded counts separate. Recorded rejection reasons only. Imported records are not dated native executions. Discovery funnel uses nested Phase 7A effective-state intersections, not independently windowed attempts nor a reconstructed historical sequence. Additional cohort_matched_above_threshold and cohort_submitted_above_threshold metrics retain the same effective-native matched population and actual submission requirement; manual submissions are separate. Current usable score inventory (native/protected imported, thresholds 60/70/80/90) is stricter and period-independent. |
+| AI usage | Existing durable usage accounting, grouped by workflow, model, generation stage and period; P10 remains its existing finalisation workflow dimension. Logical operations, recorded invocations, received/validated responses, retries, uncertain requests and missing accounting are distinct. Token subtotals are known reported input/output/cached input/reasoning, with reported/potentially-sent coverage for each field. Cached/reasoning subsets are not added to total. Zero recorded activity in an empty chart bucket is not zero for requests with missing usage reports. Reused stages and failed/interrupted/cancelled stage outcomes are counted separately; reused artefacts never add parent tokens again. No inferred old usage or monetary costs. |
+
+Company/location filters use case-insensitive exact stored labels (application
+snapshots for application cohorts); no geographic inference. Employer/location
+charts present top ten plus Other. Current outcome filters apply to applications;
+30/60-day maturity requires actual submission dates and is not the inactivity
+rule. Score range/origin are submission-only filters in Matching effectiveness;
+current vacancy inventory ignores them, maturity, outcome and period. Scraping
+run counts are independent of vacancy filters. AI usage only has period and
+aggregation filters. Small sample means denominator below ten and rates with
+zero denominator are unavailable. Current inventories and historical cohorts may
+legitimately differ. The GUI exposes definitions, coverage and a supporting table
+selector; chart hover is informational. Drill-downs use exact immutable IDs only
+where available, and CSV exports contain aggregate rows, not individual records.

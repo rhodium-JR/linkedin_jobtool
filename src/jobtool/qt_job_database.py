@@ -537,7 +537,8 @@ class JobDatabasePanel(QWidget):
         self.set_actions_enabled(self._actions_enabled)
         self.count_label.setText(f"{len(visible)} of {len(self.rows)} vacancies · Select rows for filtering, matching or details")
         if self.dashboard_ids is not None:
-            self.count_label.setText(f"Dashboard: {self.dashboard_label} | {len(visible)} of {len(self.dashboard_ids)} snapshot vacancies | Reset filters to clear")
+            label=self.dashboard_label if self.dashboard_label.startswith("Analytics: ") else f"Dashboard: {self.dashboard_label}"
+            self.count_label.setText(f"{label} | {len(visible)} of {len(self.dashboard_ids)} snapshot vacancies | Reset filters to clear")
         if mode == "Awaiting AI screening" and any(row.awaits_ai is None for row in self.rows):
             self.count_label.setText("Awaiting AI requires validated deterministic rules. Reload configuration.")
 

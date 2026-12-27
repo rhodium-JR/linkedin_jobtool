@@ -15,9 +15,10 @@ from jobtool.services.screening import (ScreeningService, ScreeningStage, Screen
                                         DeterministicScreeningResult)
 from test_matching_service import PROVENANCE, RULES, result
 from test_screening_service import make_ai_result
+from test_ui_matching import desktop
 
 
-def test_representative_analytics_workload(tmp_path, monkeypatch):
+def test_representative_analytics_workload(tmp_path, monkeypatch, desktop):
     path=tmp_path/"workload.db"
     initialize(path)
     stamp="2025-01-03T12:00:00+00:00"
@@ -123,3 +124,51 @@ def test_representative_analytics_workload(tmp_path, monkeypatch):
     assert report.generation.metric("generation_runs").value==2000
     assert report.generation.metric("stage_attempts").value==6000
     assert report.usage[0].potentially_sent_requests==22500
+
+    # Round 5B: exercise the same large database through the actual lazy Qt worker.
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from jobtool.ui import MainWindow
+    from jobtool.services.analytics_workspace import VIEWS, read_workspace
+    from jobtool.qt_analytics_charts import AggregateChart
+    from jobtool.qt_dashboard_components import SubmissionChart
+    from test_ui_filtering import wait_idle
+    import threading
+    _,provider,root=desktop
+    measurements=[]; heartbeats=[]
+    def measured(*args,**kwargs):
+        start=perf_counter()
+        value=read_workspace(*args,**kwargs)
+        measurements.append((args[3],perf_counter()-start,threading.get_ident()))
+        return value
+    monkeypatch.setattr("jobtool.qt_analytics.read_workspace",measured)
+    window=MainWindow(project_root=root,database_path=path,matching_provider_factory=provider)
+    timer=QTimer();timer.setInterval(40);timer.timeout.connect(lambda:heartbeats.append(perf_counter()));timer.start()
+    try:
+        window.show();wait_idle(window,timeout=45)
+        panel=window.analytics_panel
+        window.workspace_tabs.setCurrentWidget(panel)
+        for index,view in enumerate(VIEWS):
+            start=perf_counter();before=len(heartbeats)
+            panel.period.setCurrentText("All time");panel.tabs.setCurrentIndex(index);wait_idle(window,timeout=45)
+            assert panel.data is not None and panel.data.view==view,panel.status.text()
+            elapsed=perf_counter()-start
+            ticks=heartbeats[before:];gap=max((b-a for a,b in zip(ticks,ticks[1:])),default=0)
+            if index==4:
+                assert next(c for c in panel.data.cards if c.label=="Reused generation stages").value==3000
+                assert next(c for c in panel.data.cards if c.label=="Known input tokens").value==4500000
+            start=perf_counter()
+            page=panel.pages[view]
+            for chart in (*page.findChildren(AggregateChart),*page.findChildren(SubmissionChart)):
+                assert not chart.grab().isNull()
+            rendering=perf_counter()-start
+            start=perf_counter();panel.period.setCurrentText("Last 90 days");wait_idle(window,timeout=45)
+            assert panel.data is not None and panel.data.query.start is not None
+            refresh=perf_counter()-start
+            print(f"Round 5B {view}: worker={measurements[-2][1]:.3f}s, ready={elapsed:.3f}s, charts={rendering:.3f}s, filter={refresh:.3f}s (worker={measurements[-1][1]:.3f}s), heartbeat count={len(ticks)} max gap={gap:.3f}s")
+        assert all(t!=threading.get_ident() for _,_,t in measurements)
+        assert not provider.requests
+    finally:
+        timer.stop()
+        if window.busy:window.request_background_cancellation();wait_idle(window,timeout=45)
+        window.close();QApplication.processEvents()

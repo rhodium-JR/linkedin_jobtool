@@ -258,7 +258,8 @@ class ApplicationsPanel(QWidget):
         self.inactive_button.setVisible(bool(inactive))
         filtered=[]; query=self.search.text().strip().casefold()
         if self.dashboard_ids is not None:
-            self.metrics.setText(f"Dashboard: {self.dashboard_label} | {len(self.dashboard_ids)} snapshot applications")
+            label=self.dashboard_label if self.dashboard_label.startswith("Analytics: ") else f"Dashboard: {self.dashboard_label}"
+            self.metrics.setText(f"{label} | {len(self.dashboard_ids)} snapshot applications")
         for row in self.rows:
             a=row.application
             if self.dashboard_ids is not None and a.id not in self.dashboard_ids:continue
@@ -364,6 +365,7 @@ class ApplicationsPanel(QWidget):
         self._pending_selection_id=identity if identity is not None else self.current_id
         self.window._workspace_dirty=True; self.window._matching_dirty=True
         self.window.dashboard_panel.invalidate()
+        self.window.analytics_panel.invalidate()
         if identity is not None:
             self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_clear.hide()
             self.search.blockSignals(True);self.search.clear();self.search.blockSignals(False)

@@ -46,6 +46,7 @@ class Recruitment:
     current_terminal: bool
     invalid_dates: int
     invalid_milestones: tuple[str, ...]
+    effective_event_ids: tuple[int, ...] = ()
 
     def reached(self, milestone):
         return bool(self.milestones.get(milestone))
@@ -117,14 +118,15 @@ def recruitment(model):
                 continue
             milestone = MILESTONES.get(kind) or STATUS_MILESTONE.get(e["new_status"])
             day = calendar_date(e["actual_occurred_at"], e["date_precision"])
-            events.append((milestone, day, kind, e["actual_occurred_at"] if e["date_precision"]=="timestamp" else None))
+            events.append((milestone, day, kind, e["actual_occurred_at"] if e["date_precision"]=="timestamp" else None, e["id"]))
         # Reversed submissions do not establish recruitment attainment; unknown
         # historical event dates remain undated, never replaced with recorded_at.
         valid_events = []
+        valid_ids = []
         invalid_milestones = []
         milestones = defaultdict(list)
         if submitted and (submission_day is None or submission_day <= q.reference_date):
-            for milestone, day, kind, timestamp in events:
+            for milestone, day, kind, timestamp, event_id in events:
                 if day is not None and day > q.reference_date:
                     continue
                 timestamp_before = timestamp is not None and r["submission_date_precision"]=="timestamp" and known_after(r["applied_at"],timestamp)
@@ -134,6 +136,7 @@ def recruitment(model):
                         invalid_milestones.append(milestone)
                     continue
                 valid_events.append((milestone, day, kind, timestamp))
+                valid_ids.append(event_id)
                 if milestone:
                     milestones[milestone].append(day)
         terminal = r["status"] in TERMINAL
@@ -142,7 +145,7 @@ def recruitment(model):
         if terminal and not any(milestones.get(x) for x in ("offer", "rejection", "withdrawal")):
             terminal = False
         records.append(Recruitment(r, submitted, submission_day, created, dict(milestones),
-                                   tuple(valid_events), corrected, ambiguous, terminal, invalid,tuple(invalid_milestones)))
+                                   tuple(valid_events), corrected, ambiguous, terminal, invalid,tuple(invalid_milestones),tuple(valid_ids)))
     return records
 
 

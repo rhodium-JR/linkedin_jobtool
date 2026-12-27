@@ -264,7 +264,11 @@ class ReadModel:
                 CASE WHEN event_type='submission_corrected' AND json_valid(metadata_json)
                      THEN json_extract(metadata_json,'$.reversed') END reversed,
                 CASE WHEN event_type='generation_finished' AND json_valid(metadata_json)
-                     THEN json_extract(metadata_json,'$.status') END generation_status
+                     THEN json_extract(metadata_json,'$.status') END generation_status,
+                CASE WHEN event_type IN ('interview_scheduled','interview_completed','interview_round_corrected')
+                     AND json_valid(metadata_json) THEN json_object(
+                     'interview_round',json_extract(metadata_json,'$.interview_round'),
+                     'target_event_id',json_extract(metadata_json,'$.target_event_id')) ELSE '{}' END metadata_json
                 FROM application_events ORDER BY application_id,id"""):
             if r["application_id"] in self.applications:
                 result[r["application_id"]].append(r)

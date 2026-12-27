@@ -18,6 +18,24 @@ DASHBOARD_THRESHOLD = 70
 PERIODS = ("Last 7 days", "Last 30 days", "This month", "This year", "All time", "Custom date range")
 
 
+def usable_match(state, screening_state, query):
+    """Shared effective current-native or protected imported score classification."""
+    native = state.effective_assessment
+    if native is not None and native.score is not None:
+        if query.rule_fingerprint is None or query.matching_provenance is None:
+            return "unverified", native.score
+        if state.readiness.ready and all(x is Freshness.CURRENT for x in (
+                state.freshness.evidence, state.freshness.instructions, state.freshness.configuration)):
+            return "native", native.score
+        return None, None
+    imported = state.latest_imported_score
+    if (state.imported_only and imported and imported.successful and imported.score is not None
+            and imported.attempt_id not in state.historical_import_ids and screening_state not in
+            {ScreeningState.BASIC_REJECTED, ScreeningState.AI_REJECTED}):
+        return "imported", imported.score
+    return None, None
+
+
 def reporting_query(label, today, start=None, end=None):
     """Inclusive local reporting dates; retain the catalogue's bucket contract."""
     if label == PERIODS[0]:
@@ -154,19 +172,14 @@ def build_dashboard(model, context, *, ai_ready, matching_ready):
             matching_review.add(i)
         if not q.includes(days[i]):
             continue
-        native = ms.effective_assessment
-        if native is not None and native.score is not None and native.score >= DASHBOARD_THRESHOLD:
-            if q.rule_fingerprint is None or q.matching_provenance is None:
+        origin, score = usable_match(ms, s.state, q)
+        if score is not None and score >= DASHBOARD_THRESHOLD:
+            if origin == "unverified":
                 native_unverified = True
-            elif ms.readiness.ready and all(x is Freshness.CURRENT for x in (ms.freshness.evidence,
-                                                                           ms.freshness.instructions, ms.freshness.configuration)):
+            elif origin in ("native", "imported"):
                 good.add(i)
-            continue
-        imported = ms.latest_imported_score
-        if (ms.imported_only and imported and imported.successful and imported.score >= DASHBOARD_THRESHOLD
-                and imported.attempt_id not in ms.historical_import_ids and s.state not in
-                {ScreeningState.BASIC_REJECTED, ScreeningState.AI_REJECTED}):
-            good.add(i); imported_good.add(i)
+                if origin == "imported":
+                    imported_good.add(i)
     invalid_screen = active_jobs & model.invalid_screening
     invalid_match = active_jobs - states.keys()
     known_rules = q.rule_fingerprint is not None or not active_jobs

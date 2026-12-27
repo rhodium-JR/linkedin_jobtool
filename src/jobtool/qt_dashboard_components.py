@@ -26,7 +26,7 @@ class MetricCard(QPushButton):
         self.setEnabled(False)
 
     def update_metric(self, count, detail, enabled):
-        self.value.setText('Unavailable' if count is None else f'{count:,}')
+        self.value.setText('Unavailable' if count is None else f'{count:,}' if isinstance(count, (int, float)) else str(count))
         self.value.setStyleSheet('font-size:13pt; font-weight:600; color:#b8c5d4;' if count is None else
                                  'font-size:23pt; font-weight:600; color:#e8f5ff;')
         self.detail.setText(detail)
@@ -36,9 +36,11 @@ class MetricCard(QPushButton):
 
 class SubmissionChart(QWidget):
     """Integer-count bar chart; per-bucket native mouse tooltips including zeros."""
-    def __init__(self):
+    def __init__(self, *, unit="submission(s)", empty_message="No dated submissions"):
         super().__init__()
         self.series = None; self._plot = QRectF(); self.setMouseTracking(True)
+        self.unit = unit
+        self.empty_message = empty_message
         self.setMinimumHeight(155); self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.setAccessibleName('Actual application submissions over time')
 
@@ -53,7 +55,7 @@ class SubmissionChart(QWidget):
         plot = self._plot
         if not buckets:
             p.setPen(QColor('#b4c2d0')); p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                'No dated submissions' if self.series is not None else 'Awaiting data')
+                self.empty_message if self.series is not None else 'Awaiting data')
             p.end(); return
         max_count = max(b.count for b in buckets)
         step = max(1, ceil(max_count/4)); ceiling = max(step, ceil(max_count/step)*step)
@@ -77,7 +79,7 @@ class SubmissionChart(QWidget):
             x = plot.left()+(i+.5)*width
             p.drawText(QRectF(max(0,min(x-39,self.width()-78)),plot.bottom()+4,78,22),Qt.AlignmentFlag.AlignHCenter,label)
         if not max_count:
-            p.drawText(plot,Qt.AlignmentFlag.AlignCenter,'No submissions in this period')
+            p.drawText(plot,Qt.AlignmentFlag.AlignCenter,'No activity in this period')
         p.end()
 
     def mouseMoveEvent(self, event):
@@ -86,6 +88,6 @@ class SubmissionChart(QWidget):
             index = min(len(buckets)-1,int((event.position().x()-self._plot.left())/self._plot.width()*len(buckets)))
             b = buckets[index]
             period = b.start.isoformat() if b.start == b.end else f'{b.start.isoformat()} to {b.end.isoformat()}'
-            QToolTip.showText(event.globalPosition().toPoint(), f'{period}: {b.count} submission(s)', self)
+            QToolTip.showText(event.globalPosition().toPoint(), f'{period}: {b.count} {self.unit}', self)
         else:
             QToolTip.hideText()

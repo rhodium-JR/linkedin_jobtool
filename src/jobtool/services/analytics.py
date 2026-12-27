@@ -242,6 +242,11 @@ def _funnel(m, records):
     for name,pop in steps:
         cohort=cohort & pop
         observations.append(Metric("cohort_"+name,len(cohort)))
+        if name=="matched":
+            threshold_cohort={i for i in cohort if m.matching_states[i].effective_score is not None
+                              and m.matching_states[i].effective_score>=q.score_threshold}
+            observations.extend((Metric("cohort_matched_above_threshold",len(threshold_cohort)),
+                                 Metric("cohort_submitted_above_threshold",len(threshold_cohort & applied))))
     return Statistics(metrics=inventory+tuple(observations)+metrics(
         submitted_without_current_pass=len(applied-passed),submitted_without_current_ai_acceptance=len(applied-accepted),
         submitted_without_current_match=len(applied-matched),
@@ -400,6 +405,26 @@ class AnalyticsService:
         return self._read(query, build)
 
     def overview(self,query): return self.dashboard(query).summary
+
+    def workspace_report(self, query, view, *, context=None, assessment_origin=None, submission_score_range=None):
+        """One cancellable read snapshot for the selected Analytics workspace tab."""
+        from .analytics_workspace import build_report
+        from .contracts import TaskContext
+        import sqlite3
+        context = context or TaskContext()
+        context.raise_if_cancelled()
+        def build(model):
+            model.db.set_progress_handler(lambda: int(context.cancellation_requested), 1000)
+            try:
+                result = build_report(model, view, context, assessment_origin, submission_score_range)
+                context.raise_if_cancelled()
+                return result
+            except sqlite3.OperationalError:
+                context.raise_if_cancelled()
+                raise
+            finally:
+                model.db.set_progress_handler(None, 0)
+        return self._read(query, build)
 
     def snapshot(self,query):
         def build(m):

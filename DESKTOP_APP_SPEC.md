@@ -480,3 +480,47 @@ range are available. The period is not stored across launches.
   or new dependency. Detailed Analytics, Settings and packaging remain deferred.
 
 See ANALYTICS_METRICS.md for precise operational dates, conditions and coverage.
+
+## Alpha round 5B - detailed Analytics workspace (#10, part B)
+
+Analytics is the last primary workspace; Dashboard remains the initial view.
+Five lazy tabs separate Application activity, Recruitment outcomes, Matching
+effectiveness, Scraping and screening, and AI usage. Reports use the existing
+Phase 7A read-only canonical statistical projections (UTC calendar attribution)
+with additional documented aggregations, without a schema migration.
+
+- Shared reporting periods: Last 7/30/90 days, This month, This year, All time
+  (default), and inclusive custom dates; Automatic, Daily, Weekly and Monthly
+  aggregation. Current inventory is explicitly independent of period. Filters
+  apply only to relevant tabs: exact recorded company/location, current
+  recruitment outcome, minimum 30/60-day submission cohort age, score origin
+  and range at submission, and the discovery funnel threshold. AI usage uses
+  only dates/aggregation. Reset clears filters; preferences are session-only.
+- Application activity uses actual submitted attempts, dated weekly/monthly
+  averages, cumulative counts, previous comparable period and employer/location
+  distributions. Recruitment shows recorded milestones and current outcomes
+  separately, corrected explicit interview rounds and observed elapsed times.
+  Unknown dates, small samples, no response and unresolved outcomes are labelled.
+- Matching compares current usable native and protected imported vacancy
+  scores with retained scores at submission, separately. Score-band outcome
+  counts/rates use actual scored submissions only. No inferred score, predictive
+  probability or automatic threshold recommendation.
+- Scraping and screening distinguish unique first discoveries, repeat observations,
+  run/attempt counts, native screening decisions and rejection categories, and a
+  single discovery cohort funnel through current effective matching and actual
+  submissions. Current usable score threshold counts are separate.
+- AI usage reports durable logical operations, provider invocations, response
+  validation, retries, known tokens and reporting coverage by workflow, model,
+  stage and date. Reused stages do not double-count tokens. Missing usage is
+  unavailable, not zero. No monetary cost estimation.
+- Compact native Qt dark charts have hover counts, expandable definitions and
+  supporting read-only tables. Exact population cards and eligible table rows
+  can open the existing Job Database or Applications with a clearable Analytics
+  snapshot. Aggregate CSV exports require an explicit destination and include
+  filter/period/definition metadata. There is no individual-record bulk export.
+- One selected-tab report runs in a cancellable background read-only SQLite
+  snapshot. Changes coalesce, busy tasks defer refresh, stale/replaced results
+  cannot drill down or export; no background polling or paid requests. Settings,
+  Prompt Manager, packaging and coordinated backup remain deferred.
+
+See ANALYTICS_METRICS.md for exact populations, coverage and denominator rules.

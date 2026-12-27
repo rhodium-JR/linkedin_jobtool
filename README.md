@@ -90,7 +90,7 @@ Phases 6B–6E implement local application tracking, material preparation, durab
 - **Tracking** records actual submission and optional exact matching/document references, recruitment events, status corrections, notes and archive/restore. Generation and approval do not change submission. Use the actual date or explicitly mark a genuinely unknown historical date. Unsaved note drafts are retained per application within the session; save them before exit or restoring another database. Closing or replacing the database prompts for an explicit discard decision. Replacement clears temporary guidance, cached records and reviews rather than associating them with possibly reused numeric IDs.
 - All longer operations share the global desktop task gate. Cancel is cooperative and an in-flight provider request may finish. Private application files are outside SQLite; back up both the canonical database and every private application storage parent (the default is `Applications/`). A database-only restore does not restore documents or resolve ambiguous historical folders.
 
-The compact Applications summary uses canonical metadata; the separate full Dashboard/Analytics, Settings and Prompt Manager remain subsequent stages. Some wide tables require horizontal scrolling at the minimum window width; resize or collapse the review pane to give the selected table more space. Cancelling an optional evidence-file picker leaves the previous selection intact; use Clear to remove that role's selection. Run history shows the selected application's durable stage accounting, with uncertain or unavailable token totals labelled accordingly. If approval warnings change after review, inspect and confirm again.
+The compact Applications summary uses canonical metadata; Settings and Prompt Manager remain subsequent stages. Some wide tables require horizontal scrolling at the minimum window width; resize or collapse the review pane to give the selected table more space. Cancelling an optional evidence-file picker leaves the previous selection intact; use Clear to remove that role's selection. Run history shows the selected application's durable stage accounting, with uncertain or unavailable token totals labelled accordingly. If approval warnings change after review, inspect and confirm again.
 
 ## Preparing private application materials
 
@@ -163,8 +163,8 @@ The canonical database now supports read-only statistical reports through the
 Qt-independent Analytics service. See [the statistical metric catalogue](ANALYTICS_METRICS.md)
 for the API, denominators, archive/date conventions, imported-data limitations
 and token coverage. Schema remains version 5. Alpha round 5A adds the operational
-Dashboard and submission chart. The separate detailed Analytics desktop
-interface remains deferred. All reports use recorded facts, not predictions or
+Dashboard and submission chart. Round 5B adds the detailed Analytics workspace.
+All reports use recorded facts, not predictions or
 automatic changes to filters/matching, and never invoke paid AI or submit
 applications.
 
@@ -226,3 +226,27 @@ Git-ignored; it contains no API key or raw evidence.
   occurred. A changed configuration, missing credentials or a known blocking
   failure changes readiness; a different present credential across restart is
   not detectable without compromising the no-stored-fingerprint policy.
+
+## Using Analytics (Alpha round 5B)
+
+Select **Analytics** to inspect application activity, recruitment outcomes,
+matching effectiveness, scraping and screening, or AI usage. The selected tab
+loads in the background; wait for its current report before drilling down or
+exporting. The reporting period defaults to All time; choose a date range and
+aggregation, or use Reset to clear all filters. Relevant tabs also offer exact
+company/location, outcome, submission age, score origin/range, or funnel
+threshold filters. These settings are not saved across launches.
+
+Hover over charts for counts, open **Definitions and coverage** for methodology,
+and scroll to **Supporting tables** for exact values and denominators. Click
+linked cards or select a supported table row and open its population in the
+existing workspace; clear the Analytics selection there to return to normal.
+Export the selected aggregate table to CSV using the explicit file picker.
+
+Actual submissions, not created applications, count towards application activity.
+Current inventory is independent of reporting dates. Previous matching scores
+captured at submission are distinct from today's usable scores; imported scores
+are separately labelled. Recorded responses and interview/offer rates are
+observations, not predictions. Unknown dates and tokens remain unavailable;
+AI usage is known recorded accounting, not a billing statement or cost estimate.
+Analytics never launches scraping, AI, application generation or submission.
