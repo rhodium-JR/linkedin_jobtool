@@ -95,6 +95,14 @@ class ApplicationDocumentRecovery:
 
     def storage_inventory(self):
         """Shallow backup inventory; no adoption based on a cosmetic label."""
+        bound = self.documents.store.binding
+        if bound is not None:
+            try:
+                directory = self.documents.folder(bound.application_id)
+                code = 'owned_application_directory' if directory.is_dir() else 'associated_application_directory_missing'
+            except (ApplicationError, OSError):
+                code = 'unsafe_or_conflicting_directory'
+            return (PublicationFinding(None, code, bound.directory),)
         records = self.documents.applications.list_summaries(include_archived=True)
         known = {}
         for record in records:
@@ -114,6 +122,18 @@ class ApplicationDocumentRecovery:
                 app = known.get(path.name.split('_', 1)[0])
                 try:
                     _path_check(path, directory=True)
+                    if app is None and (path / 'identity.json').is_file():
+                        from .application_artifacts import _json, _read, MAX_METADATA_BYTES, ApplicationArtifactStore
+                        from .application_folders import ApplicationFolders
+                        marker = _json(_read(path / 'identity.json', MAX_METADATA_BYTES))
+                        app = known.get(marker.get('storage_key'))
+                        if app is not None:
+                            folders = ApplicationFolders(self.documents.applications, self.documents.generation.configuration.root, root)
+                            binding = folders.binding(app.id)
+                            if binding and binding.root == root and binding.directory == path.name:
+                                ApplicationArtifactStore(root, binding=binding).application_directory(app)
+                                results.append(PublicationFinding(None, 'owned_application_directory', path.name))
+                                continue
                     code = 'owned_application_directory' if app is not None and self.documents.store.application_directory(app) == path else 'orphaned_application_directory'
                 except (ApplicationError, OSError):
                     code = 'unsafe_or_conflicting_directory'

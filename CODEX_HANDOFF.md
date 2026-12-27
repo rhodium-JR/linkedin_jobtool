@@ -1008,3 +1008,76 @@ Construct the durable generation and document services for the active database/r
   the native diagnostic; normal interaction remained functional. The
   managed Git restriction prevented commit/push; local HEAD remains
   0941b3a9d7fbe791973f53211710553c65354603. No live service validation.
+
+
+### Alpha development round 4: application folders and recruitment tracking (#8, #9)
+
+- Starting approved main: `49e134759c9d05b679cb024944958e78cab46ae8`.
+  Additive behaviour only, canonical schema stays v5. The new Qt-independent
+  `ApplicationFolders` service reserves a Windows-safe readable directory in an
+  audited storage-assignment event tied to the stable storage key before
+  publishing its identity and immutable initial snapshot. New vacancy creation
+  from existing selectors does this automatically. UTF-8 Job_Description.txt
+  reproduces the saved description; the discovery date is captured at creation,
+  unavailable fields omitted. Existing or edited exports are not replaced.
+  Partial failure preserves the record and retries the same binding; lost managed
+  files require recovery rather than silent reassignment. Collision/length,
+  identity, alias/reparse, no-overwrite and private-path protections remain.
+- New parent selection is a private versioned user_data/application_storage.json
+  preference; existing parent choices outside the project or in its ignored
+  Applications tree. Existing identities and legacy directories stay in place.
+  The workspace binds generation, document management, external opening,
+  working copies and recovery to the selected canonical folder association.
+  Explicit folder preparation enables readable paths for older/manual records
+  without managed history; unassociated legacy generation still uses its default
+  storage behaviour. A backup predating the association cannot safely adopt a
+  readable orphan by name. Database-only backups exclude all private roots;
+  back up all parents used over time. No private files have been changed by
+  development. New working-copy names are CV.tex and Cover_Letter.tex inside
+  independent copy IDs; older names and immutable versions remain valid.
+- Applications UI has a prominent Open application folder control, original
+  description/URL actions, retry/export existing record, private folder parent
+  chooser and refined recruitment table/filter choices. The existing global
+  task gate and modal guards apply. Creation, generation and folder opening
+  never set submission. The bulk review control shares the existing summary
+  row to preserve the native minimum 820 x 600 logical layout.
+- Recruitment round metadata and correction events are additive and audited.
+  Scheduled/completed/rescheduled interviews accept the same explicit number;
+  old unknowns stay unknown. Inactivity candidates require actual known
+  submission, two calendar months from reliable activity (month-end clamp),
+  unresolved status and no archived, unknown-date, ongoing or future scheduled
+  exclusion. Review checkboxes precede the explicit inferred-outcome transaction;
+  the service rechecks each frozen candidate and ignores stale/ineligible ones.
+  Inference retains its policy, date and last activity; employer rejection date
+  remains unknown. Later response/interview reopens the case without discarding
+  history. Summary query batches relevant events, with no per-row SQL.
+- Readiness previous-session valid evidence remains green for unchanged local
+  setup with the genuine prior verification date. Changed configuration, missing
+  credentials and known failures retain their existing safeguards. In-process
+  credential change invalidates continuity; changed present credential across
+  restart cannot be identified without storing a fingerprint, deliberately
+  avoided. No unsolicited live test. No modifications to timer policy.
+- New synthetic regression suite tests snapshot fidelity, Windows-safe names,
+  collisions, preference/restart/legacy compatibility, retry and ownership,
+  generation and immutable working/registration paths, vanished managed folder
+  guard, calendar boundaries, round corrections, rescheduling, unknown/future/
+  ongoing exclusions, stale bulk candidate/reopening and Qt review/layout.
+  Existing test contracts and readiness regressions retained. No production
+  databases, candidate data, prompts, documents or live services touched.
+- Managed .git remains read-only; do not investigate or circumvent it. Preserve
+  local implementation and leave issues #8 and #9 open pending review.
+- Final verification after the last production-code change: complete repository
+  venv offscreen suite **1,080 passed, 3 skipped, 0 failed** (295.50 s, exit 0).
+  Existing skips: native compiler failure 3221226505, Windows symbolic-link
+  creation denied, and Windows junction creation denied. A targeted native
+  Windows Qt run **23 passed, 0 failed** (18.12 s); additional targeted run
+  **2 passed, 0 failed** (3.73 s), one repeated after strengthening the synthetic
+  folder/description opener assertion and one historical recruitment test.
+  Native window remains 820 x 600 with filters expanded and inactivity review
+  available. External opener target was checked with a mocked native launch,
+  not by opening actual personal files. The first focused runs exposed an
+  unnecessary summary transaction, a test assertion and an extra minimum
+  height; corrected before the successful full regression. No live scraping,
+  paid requests or actual production-data verification. No commit/push because
+  of the established managed Git permission restriction; local HEAD remains
+  the starting approved commit. Round 5 not started.

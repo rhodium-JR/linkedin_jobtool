@@ -175,9 +175,17 @@ class ApplicationRecoveryService:
                         findings.append(RecoveryFinding('orphaned_run_directory'))
                 # Restored v4 identity: existing private directories may not have a
                 # canonical row. Never adopt based on cosmetic names.
-                if self.store.root.is_dir():
-                    known_keys = {row.application.storage_key for row in self.applications.list_summaries(include_archived=True)}
-                    if any(p.is_dir() and p.name.split('_')[0] not in known_keys
+                if self.store.binding is None and self.store.root.is_dir():
+                    records = self.applications.list_summaries(include_archived=True)
+                    known_keys = {row.application.storage_key for row in records}
+                    from .application_folders import ApplicationFolders
+                    folders = ApplicationFolders(self.applications, self.store.root, self.store.root)
+                    known_names = set()
+                    for row in records:
+                        binding = folders.binding(row.application.id)
+                        if binding and binding.root == self.store.root:
+                            known_names.add(binding.directory)
+                    if any(p.is_dir() and p.name.split('_')[0] not in known_keys and p.name not in known_names
                            for p in self.store.root.iterdir()):
                         findings.append(RecoveryFinding('unassociated_application_directories'))
             except Exception:

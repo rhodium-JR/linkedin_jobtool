@@ -89,3 +89,29 @@ def plan_application_paths(output_root: Path, application: ApplicationRecord, ru
     _validate_path(root, directory / "runs" / ("0" * 36) / "P10_final_cover_letter.tex")
     _validate_path(root, run / "P10_final_cover_letter.tex")
     return ApplicationPathPlan(root, directory, run)
+
+
+def readable_application_directory(root, application, occupied):
+    """Choose a human label; reserve space for every later managed child."""
+    def clean(value, fallback):
+        return _INVALID.sub("_", unicodedata.normalize("NFC", value or "")).strip(" .") or fallback
+    company = clean(application.vacancy.company, "Unknown company")
+    title = clean(application.vacancy.title, "Untitled vacancy")
+    for number in range(1, 10001):
+        suffix = "" if number == 1 else f" ({number})"
+        left, right = company, title
+        def candidate():
+            return f"({left}) {right}{suffix}"
+        while _units(root / candidate() / "runs" / ("0" * 36) / "P10_final_cover_letter.tex") > MAX_WINDOWS_PATH_UNITS:
+            # Preserve both recognisable components and the collision suffix.
+            if len(left) > 1 and (_units(left) >= _units(right) or len(right) <= 1):
+                left = left[:-1].rstrip(" .")
+            elif len(right) > 1:
+                right = right[:-1].rstrip(" .")
+            else:
+                raise ApplicationPreparationError("Choose a shorter application parent directory")
+        name = candidate()
+        if name.casefold() not in occupied:
+            _validate_path(root, root / name / "runs" / ("0" * 36) / "P10_final_cover_letter.tex")
+            return name
+    raise ApplicationPreparationError("Too many application folder name collisions")

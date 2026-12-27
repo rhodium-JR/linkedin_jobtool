@@ -14,7 +14,8 @@ from .application_external import ApplicationExternalOpening, EditorSettings
 from .application_compilation import ApplicationCompilation, CompilerSettings
 from .application_document_import import ApplicationDocumentImport
 from .application_document_recovery import ApplicationDocumentRecovery
-from .application_artifacts import _read, MAX_ARTIFACT_BYTES, digest, StorageError
+from .application_artifacts import _read, _child, MAX_ARTIFACT_BYTES, digest, StorageError
+from .application_folders import ApplicationFolders, CreatedApplication
 from .application_checkpoints import recover_accounting
 from .application_generation import StageAccounting
 from .ai_usage import AIUsageTotals
@@ -36,6 +37,8 @@ class ApplicationDetail:
     runs: tuple
     events: tuple
     run_metrics: tuple = ()
+    recruitment: object = None
+    folder_status: str = "Not prepared"
 
 
 @dataclass(frozen=True)
@@ -59,14 +62,50 @@ class ApplicationWorkspace:
             from .ai_application_provider import OpenAIApplicationProvider
             provider_factory = lambda: OpenAIApplicationProvider(
                 self.verification.capture_resolver(self.config.resolve_api_key, self._credential_capture))
-        self.generation = DurableApplicationGeneration(self.apps, self.config, output_root, provider_factory=provider_factory)
+        self._provider_factory, self._popen = provider_factory, popen
+        self._default_root = Path(output_root).absolute() if output_root is not None else self.root.absolute() / "Applications"
+        self.folders = ApplicationFolders(self.apps, self.root, self._default_root)
+        self._binding = None
+        self._compose_storage(None)
+
+    def _compose_storage(self, binding):
+        root = binding.root if binding else self._default_root
+        self.generation = DurableApplicationGeneration(self.apps, self.config, root,
+                                                        provider_factory=self._provider_factory, binding=binding)
         self.documents = ApplicationDocuments(self.generation)
         self.working = ApplicationWorkingCopies(self.documents)
         self.external = ApplicationExternalOpening(self.documents, self.working)
-        self.compiler = ApplicationCompilation(self.documents, popen=popen)
+        self.compiler = ApplicationCompilation(self.documents, popen=self._popen)
         self.importer = ApplicationDocumentImport(self.documents)
         self.recovery = ApplicationDocumentRecovery(self.documents)
         self.repository = self.generation.repository
+        self._binding = binding
+
+    def bind_application(self, identity):
+        """Select the permanent root for this operation; never relocate prior records."""
+        binding = self.folders.binding(identity) if identity is not None else None
+        if binding != self._binding:
+            if binding and self._binding and (binding.application_id, binding.storage_key, binding.root, binding.directory) == (
+                    self._binding.application_id, self._binding.storage_key, self._binding.root, self._binding.directory):
+                self.generation.store.binding = binding
+                self._binding = binding
+            else:
+                self._compose_storage(binding)
+
+    def prepare_folder(self, identity):
+        outcome = self.folders.prepare(identity)
+        # Bind even after a partial failure so generation cannot use another folder.
+        self.bind_application(identity)
+        return outcome
+
+    def open_description(self, identity):
+        from .application_external import LaunchResult
+        self.bind_application(identity)
+        try:
+            return self.external._default(_child(self.documents.folder(identity), "Job_Description.txt"))
+        except (ApplicationError, OSError):
+            return LaunchResult(False, "job_description_unavailable")
+
 
     def begin_verification(self, plan):
         self._credential_capture.clear()
@@ -95,9 +134,10 @@ class ApplicationWorkspace:
                 token=self._credential_capture[-1] if self._credential_capture else None, trusted=True)
 
     def summaries(self):
-        return self.apps.list_summaries(include_archived=True, metadata_only=True)
+        return self.apps.list_summaries(include_archived=True, metadata_only=True, recruitment_details=True)
 
     def detail(self, identity):
+        self.bind_application(identity)
         runs = self.repository.run_history(identity)
         grouped = {}
         for stage in self.repository.application_stage_history(identity) if runs else ():
@@ -125,8 +165,16 @@ class ApplicationWorkspace:
             uncertain |= missing or totals.total_tokens.reported_requests < totals.request_attempts
             metrics.append(RunMetrics(run.id, completed, invocations if stages and not missing else None,
                                       totals.total_tokens.total, uncertain))
+        try:
+            folder = self.documents.folder(identity)
+            folder_status = ("Folder ready" if folder.is_dir() else "Folder not prepared")
+            if folder.is_dir() and not (folder / "Job_Description.txt").is_file():
+                folder_status += "; job description not exported"
+        except (ApplicationError, OSError):
+            folder_status = "Associated folder unavailable; retry or recover original"
         return ApplicationDetail(self.apps.get(identity), self.documents.list_versions(identity),
-                                 runs, self.apps.event_history(identity), tuple(metrics))
+                                 runs, self.apps.event_history(identity), tuple(metrics),
+                                 self.apps.recruitment_progress(identity), folder_status)
 
     def vacancy_review(self, identity, provenance=None):
         snapshot = self.apps.review_vacancy(identity)
@@ -135,9 +183,10 @@ class ApplicationWorkspace:
 
     def create_vacancy(self, review, *, use_assessment=False):
         selected = review.assessment.attempt if use_assessment else None
-        return self.apps.create_from_job(review.snapshot.original_job_id, version_id=review.snapshot.version_id,
+        record = self.apps.create_from_job(review.snapshot.original_job_id, version_id=review.snapshot.version_id,
             expected_snapshot=review.snapshot, assessment_id=selected.attempt_id if selected else None,
             current_matching_provenance=review.provenance)
+        return CreatedApplication(record, self.folders.prepare(record.id))
 
     def vacancy_choices(self):
         return tuple(v.job for v in self.apps.matching.list_job_views())
@@ -151,9 +200,11 @@ class ApplicationWorkspace:
         return attempt
 
     def preflight(self, identity, options):
+        self.bind_application(identity)
         return self.generation.preflight(identity, options, selected_matching_attempt=self.selected_advisory(identity, options))
 
     def resume_preflight(self, identity, run_id, *, options=None, force=False):
+        self.bind_application(identity)
         kwargs = {"selected_matching_attempt": self.selected_advisory(identity, options)} if options else {}
         return self.generation.resume_preflight(identity, run_id, current_options=options, force_fresh=force, **kwargs)
 

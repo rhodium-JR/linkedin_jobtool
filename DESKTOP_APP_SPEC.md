@@ -339,9 +339,11 @@ Application compatibility covers the active prompt catalogue and default
 Master CV/cover template; individual optional materials and generated content
 remain subject to each application's normal preparation checks. No credential,
 raw response, personal evidence or reusable credential hash is stored. A
-process-local credential continuity token is discarded on exit; previous
-verification is explicitly amber following restart until a new genuine
-operation succeeds. Missing/corrupt metadata is treated as unverified.
+process-local credential continuity token is discarded on exit. As of alpha
+round 4, unchanged, locally ready configuration retains its last-known green
+verification across restart, labelled with its verification date and previous-
+session provenance; it is not a new external test. Missing/corrupt metadata
+is treated as unverified.
 A deleted browser profile requires a fresh sign-in; creation is normally
 handled by the existing scraping workflow. Known configuration failures are
 shown as red until the configuration changes or real success replaces them.
@@ -367,3 +369,73 @@ allocation failure is environment-dependent and has not been repaired.
 
 No schema migration, private configuration changes, live service calls or
 other alpha issues are included.
+
+
+## Alpha round 4: application folders and recruitment tracking (#8, #9)
+
+Creating a new application from a canonical vacancy in Job Database, Matching
+or Applications immediately prepares its private folder and exports the stored
+original vacancy snapshot, without generating documents or recording submission.
+The folder has a readable `(Company) Job Title` label, Windows-safe Unicode
+naming, bounded path lengths and collision suffixes. Its identity marker and
+permanent audited SQLite storage association, not the human-readable name,
+identify the application. Existing managed folders are retained in place.
+The association is reserved before filesystem publication; partial failure
+leaves the application record intact and permits explicit retry for that
+record. A missing managed folder with existing run/document history requires
+recovery, not silent reassignment. Unrelated directories are not adopted.
+
+`Folder parent` selects an existing private parent for future folders, stored
+locally in `user_data/application_storage.json`; the established private
+`Applications/` root remains the default. Parents inside the repository are
+restricted to the ignored `Applications/` tree. Changing the preference does
+not move existing applications. Overview offers a prominent Open application
+folder button and actions to prepare/export missing files, open the original
+job description and open its stored vacancy URL. Historical/manual records
+can be prepared deliberately; unassociated legacy generation retains the
+original default storage behaviour (prepare explicitly first to choose the
+new readable location). The export is UTF-8 `Job_Description.txt` containing
+available snapshot metadata and the literal stored description; first discovery
+is captured when a new vacancy application is created, not looked up later.
+Unknown metadata is omitted, and a missing description is explicitly reported.
+Existing exports, including user edits, are never overwritten. Generation,
+registration, recovery, external editing and optional compilation continue to
+use the same associated private store and existing ownership/integrity checks.
+New independent working copies use `CV.tex` or `Cover_Letter.tex` within their
+unique working-copy directories; older names and immutable versions remain valid.
+Database-only backup/restore excludes private folders; back up every used parent.
+An older restored database may lack the association and must not automatically
+adopt a readable orphan by its name.
+
+The Applications table foregrounds title, company, actual application date,
+recruitment stage, interview round, outcome and matching score. Existing filters
+remain, with additional unresolved/presumed-unsuccessful and round filters.
+Interview scheduled/completed events accept an explicit round (1 through 999,
+so 4+ is supported); the same round is used for rescheduling or completion.
+Historical unknown rounds are not inferred from event counts. Corrections
+require an explicit original event and reason, preserving the original audit
+record. Recruiting activity and submission remain independent of document and
+generation readiness.
+
+Review inactive applications is shown when eligible records exist. Eligibility
+requires a known actual submission date and unresolved recruitment; two calendar
+months are counted from the later of submission and reliable recruitment activity,
+with month-end clamping. Unknown activity dates, archived or terminal cases,
+explicitly ongoing activity and unsuperseded future appointments are excluded.
+Notes, generation, document changes and administrative updates do not restart the
+clock. The review lists candidates and activity dates with explicit selectable
+confirmation; a transactional recheck protects against changes after review.
+Accepted candidates receive an audited No response — presumed unsuccessful
+outcome with inference date, policy and last activity, not a fabricated employer
+rejection date. No automatic changes occur on launch or refresh. A later actual
+response or interview can reopen the case; previous events remain preserved.
+
+Workspace readiness retains last-known green where local prerequisites and saved
+configuration identity still agree. The previous successful verification date
+and session provenance are explicit. Changed configuration, missing credentials
+and known failures still affect readiness. Credential changes detected in the
+current process invalidate continuity; replacement of one present credential
+by another across a restart cannot be detected without storing a credential
+fingerprint, which is deliberately not done. No live compatibility is implied.
+The Qt timer policy is unchanged. Schema stays v5; no new migration, analytics,
+packaging or unrelated alpha features are included.

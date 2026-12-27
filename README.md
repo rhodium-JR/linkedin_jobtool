@@ -74,13 +74,13 @@ Phases 6B–6E implement local application tracking, material preparation, durab
 
 ## Using the Applications workspace
 
-- Select one vacancy in Job Database or Matching and choose **Prepare application** (or **Prepare**). Review its stored vacancy and advisory match; either open an existing attempt or explicitly create a separate one. **New manual** permits tracking without a canonical vacancy, match, or description.
+- Select one vacancy in Job Database or Matching and choose **Create application**. Review its stored vacancy and advisory match; either open an existing attempt or explicitly create a separate one. **New manual** permits tracking without a canonical vacancy, match, or description.
 - Use **Preparation** for full or quick generation. Review the selected evidence, style references, model and settings using **Preflight**. A successful preflight is read-only. **Review and run** presents the exact frozen plan and new-request ceiling; Decline is the default. Changing inputs or selection invalidates the plan. Registration after execution is optional and separately indicated in confirmation.
 - **Run history** presents durable outcomes and request/token metadata; select a run to inspect its stages, verify retained artifacts, register available documents, review a linked resume or inspect/reconcile interrupted checkpoints. Reconciliation does not regenerate content. A resume is a new linked run; it can require zero new requests, or explicitly authorised new requests.
 - **Documents** lists immutable versions and their lineage. Select a version to inspect integrity, preview verified text, open its folder, create an editable working copy, compile a verified TeX source or approve exact bytes. In **Working copies**, open the separately captured copy in an editor, register an edited version, or for a cover letter register an annotated version and select its P10 finalisation action. Originals and prior versions are retained. Historical import is explicit; it does not imply actual submission.
 - PDF compilation is optional. Only a trusted local MiKTeX pdfLaTeX installation and reviewed permitted source are supported; acknowledgement is required. Compiler availability is not a successful compilation. The restrictions are not a complete OS filesystem sandbox. Editor/optional compiler settings may be remembered privately in `user_data/application_tools.json`.
 - **Tracking** records actual submission and optional exact matching/document references, recruitment events, status corrections, notes and archive/restore. Generation and approval do not change submission. Use the actual date or explicitly mark a genuinely unknown historical date. Unsaved note drafts are retained per application within the session; save them before exit or restoring another database. Closing or replacing the database prompts for an explicit discard decision. Replacement clears temporary guidance, cached records and reviews rather than associating them with possibly reused numeric IDs.
-- All longer operations share the global desktop task gate. Cancel is cooperative and an in-flight provider request may finish. Private application files are outside SQLite; back up both the canonical database and the entire `Applications/` root. A database-only restore does not restore documents or resolve ambiguous historical folders.
+- All longer operations share the global desktop task gate. Cancel is cooperative and an in-flight provider request may finish. Private application files are outside SQLite; back up both the canonical database and every private application storage parent (the default is `Applications/`). A database-only restore does not restore documents or resolve ambiguous historical folders.
 
 The compact Applications summary uses canonical metadata; the separate full Dashboard/Analytics, Settings and Prompt Manager remain subsequent stages. Some wide tables require horizontal scrolling at the minimum window width; resize or collapse the review pane to give the selected table more space. Cancelling an optional evidence-file picker leaves the previous selection intact; use Clear to remove that role's selection. Run history shows the selected application's durable stage accounting, with uncertain or unavailable token totals labelled accordingly. If approval warnings change after review, inspect and confirm again.
 
@@ -165,13 +165,13 @@ applications.
 The coloured status beside the application heading summarises local setup and
 external compatibility. Click it to see individual workflow status and refresh
 local checks. **Files ready** means the relevant files are locally valid but
-one or more external services have not yet been verified in this session;
-previous successful verification is explicitly distinguished from current
+one or more external services have not yet been verified for the active
+configuration. Previous successful verification remains green when the
+configuration still agrees and is explicitly distinguished from current
 verification. The programme records genuine successful workflow activity,
 not a paid connectivity test; it never contacts LinkedIn or OpenAI merely to
 check readiness. An actual blocking failure is distinguished from temporary
-failure or cancellation. A fresh launch conservatively treats previous
-credential/browser verification as historical.
+failure or cancellation. A fresh launch labels retained verification as historical, not a new live test.
 
 In Find jobs > Filtering, use **Filter terms** (opens the active rules folder),
 **Filter prompt** and **Search preferences**. In Matching > Evidence, use
@@ -182,3 +182,39 @@ using your existing tools and reload configuration. These shortcuts do not
 enable optional evidence, edit files automatically or move prompts. The
 workspace-readiness.json metadata beside your database is private and
 Git-ignored; it contains no API key or raw evidence.
+
+
+## Alpha round 4: using private application folders and tracking interviews
+
+- Select a vacancy and **Create application**. Creating a separate attempt
+  immediately reserves its own readable folder and exports `Job_Description.txt`;
+  this is local work, not document generation or submission. **Folder parent**
+  changes the existing private destination for future folders only. The default
+  remains `Applications/`. Existing applications and registered files stay put.
+- Use **Open application folder** in Overview. The adjacent action menu can
+  open the original exported description or vacancy URL, and **Prepare folder /
+  export description** retries a failed export for the same application. It also
+  explicitly prepares an older/manual record without existing managed storage;
+  do this before generation to use the chosen new parent. An existing edited
+  description is preserved. Never rename or relocate a managed directory by hand.
+- Each new folder contains `identity.json`, `Job_Description.txt`, and, as used,
+  `runs/<run-id>/`, `documents/`, `working/<copy-id>/` and `compilation/`.
+  Use the Documents workspace to register edited versions rather than altering an
+  immutable original; new working-copy TeX files have readable names `CV.tex`
+  and `Cover_Letter.tex`. Back up the canonical database and every private parent.
+- In **Tracking**, record actual submission separately. Record an interview as
+  scheduled or completed with its actual/appointment date and explicit round;
+  reschedule or complete with the same number. Select an original interview event
+  to correct its round and supply a reason. Mark recruitment explicitly ongoing
+  when appropriate. Historical unknown dates/rounds are not guessed.
+- When eligible, **Review inactive applications** shows unresolved cases with two
+  elapsed calendar months since submission or latest reliable recruitment activity.
+  Review/check the intended cases before confirming; unchecked and ineligible
+  cases are untouched. This records a presumed unsuccessful outcome, never a real
+  rejection date. A subsequent actual response can reopen the case. Nothing is
+  marked automatically or submitted externally.
+- Last-known successful workspace readiness can remain green across restarts,
+  with its previous verification date shown. It does not mean another live test
+  occurred. A changed configuration, missing credentials or a known blocking
+  failure changes readiness; a different present credential across restart is
+  not detectable without compromising the no-stored-fingerprint policy.

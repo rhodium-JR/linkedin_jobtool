@@ -61,7 +61,7 @@ class PublishedArtifactReference:
 
 class DurableApplicationGeneration:
     """Production-facing service; the original in-memory engine remains testable."""
-    def __init__(self, applications, configuration, output_root=None, *, provider_factory=None, sleeper=None, fault=None):
+    def __init__(self, applications, configuration, output_root=None, *, provider_factory=None, sleeper=None, fault=None, binding=None):
         self.applications = applications
         self.configuration = configuration
         project = Path(configuration.root).absolute()
@@ -69,7 +69,7 @@ class DurableApplicationGeneration:
         # Never retain snapshots in tracked directories within the project.
         if root.is_relative_to(project) and not root.is_relative_to(project / 'Applications'):
             raise StorageError('Managed snapshots must be under the ignored Applications folder or outside the project')
-        self.store = ApplicationArtifactStore(root)
+        self.store = ApplicationArtifactStore(root, binding=binding)
         self.repository = ApplicationGenerationService(applications.database_path)
         self.recovery = ApplicationRecoveryService(self.repository, applications, self.store)
         options = {'provider_factory': provider_factory, 'checkpoint_factory': lambda: DurableCheckpoints(

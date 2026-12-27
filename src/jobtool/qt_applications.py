@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QSpinBox, QFileDialog, QListWidget, QListWidgetItem,
     QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from .qt_application_views import (button, combo, label, table, fill, selected, date_cell, human,
@@ -32,35 +32,45 @@ class ApplicationsPanel(QWidget):
         self._stage_progress={}; self.generation_result=None
         self._pending_selection_id=None; self._review_source=None; self._render_pending=False
         self._operation_serial=0
+        self._folder_feedback=None
         layout=QVBoxLayout(self); layout.setContentsMargins(4,4,4,4); layout.setSpacing(3)
         self.metrics=label("Applications — not loaded"); self.metrics.setObjectName("section")
-        layout.addWidget(self.metrics)
+        metrics_row=QHBoxLayout(); metrics_row.addWidget(self.metrics,1)
+        self.inactive_button=button("Review inactive applications (0)",self.review_inactive,metrics_row)
+        self.inactive_button.hide(); layout.addLayout(metrics_row)
         row=QHBoxLayout()
         self.new=button("New manual",self.create_manual,row)
         self.from_job=button("From vacancy…",self.choose_vacancy,row)
         self.refresh_button=button("Refresh",self.refresh,row)
+        self.folder_parent=button("Folder parent…",self.choose_folder_parent,row)
         self.search=QLineEdit(); self.search.setPlaceholderText("Search company, position or location"); row.addWidget(self.search,1)
         self.filters_button=QPushButton("Filters"); self.filters_button.setCheckable(True); row.addWidget(self.filters_button)
         self.review_button=QPushButton("Review pane"); self.review_button.setCheckable(True); self.review_button.setChecked(True); row.addWidget(self.review_button)
         layout.addLayout(row)
         self.filters=QWidget(); row=QHBoxLayout(self.filters); row.setContentsMargins(0,0,0,0)
-        self.status_filter=combo(("All statuses",*(s.value for s in RecruitmentStatus)))
+        self.status_filter=combo(("All statuses",*(s.value for s in RecruitmentStatus),"Unresolved","Presumed unsuccessful"))
         self.archive_filter=combo(("Active","Archived","All applications"))
         self.submission_filter=combo(("Any submission","Submitted","Not submitted"))
         self.score=QSpinBox(); self.score.setRange(-1,100); self.score.setSpecialValueText("Any score"); self.score.setValue(-1)
         self.generation_filter=combo(("Any generation","No run","Succeeded","Partial","Failed","Cancelled","Interrupted","Running","Planned"))
         self.doc_filter=combo(("Any documents","Registered documents","Approved documents","No documents"))
+        self.interview_filter=combo(("Any interview","Round 1","Round 2","Round 3","Round 4+"))
         for w in (self.status_filter,self.archive_filter,self.submission_filter,self.score,self.generation_filter,self.doc_filter):row.addWidget(w)
         button("Reset",self.reset_filters,row)
+        filter_box=QWidget(); filter_layout=QVBoxLayout(filter_box); filter_layout.setContentsMargins(0,0,0,0); filter_layout.setSpacing(2)
+        filter_layout.addWidget(self.filters)
+        extra=QHBoxLayout(); extra.addWidget(self.interview_filter); extra.addStretch(1); filter_layout.addLayout(extra)
+        self.filters=filter_box
         layout.addWidget(self.filters); self.filters.hide(); self.filters_button.toggled.connect(self.filters.setVisible)
         self.split=QSplitter(Qt.Orientation.Vertical)
-        self.table=table(("Company","Position","Location","Match","Status","Documents","Generation","Submitted","Updated"))
-        for i,width in enumerate((118,156,78,100,100,105,95,95,108)):self.table.setColumnWidth(i,width)
+        self.table=table(("Job title","Company","Application date","Recruitment stage","Interview round","Outcome","Match","Location"))
+        for i,width in enumerate((165,115,102,110,94,150,60,90)):self.table.setColumnWidth(i,width)
         self.split.addWidget(self.table)
         self.tabs=QTabWidget(); self.tabs.setDocumentMode(True)
         overview=QWidget(); over=QVBoxLayout(overview); over.setContentsMargins(2,2,2,2)
         row=QHBoxLayout()
-        self.overview_action=combo(("Begin preparation","Open vacancy URL","Job Database","Matching","Open application folder","Select matching advisory","Inspect historical folder"))
+        self.open_folder_button=button("Open application folder",self.open_application_folder,row)
+        self.overview_action=combo(("Begin preparation","Open vacancy URL","Job Database","Matching","Open application folder","Prepare folder / export description","Open job description","Select matching advisory","Inspect historical folder"))
         row.addWidget(self.overview_action,1); button("Go",self.overview_dispatch,row)
         over.addLayout(row)
         self.overview=plain("No application selected. Create a manual application or prepare one from a vacancy.")
@@ -77,7 +87,7 @@ class ApplicationsPanel(QWidget):
         layout.addWidget(self.message_label)
         self.review_button.toggled.connect(self.tabs.setVisible)
         self.search.textChanged.connect(self.render)
-        for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter):
+        for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter,self.interview_filter):
             w.currentIndexChanged.connect(self.render)
         self.score.valueChanged.connect(self.render)
         self.table.itemSelectionChanged.connect(self.selection_changed)
@@ -96,7 +106,7 @@ class ApplicationsPanel(QWidget):
 
     def set_actions_enabled(self,enabled):
         self.enabled=enabled and self.phase=="idle"
-        for w in (self.new,self.from_job,self.refresh_button,self.search,self.filters,self.table):
+        for w in (self.new,self.from_job,self.refresh_button,self.folder_parent,self.search,self.filters,self.table,self.inactive_button):
             w.setEnabled(self.enabled)
         self.tabs.setEnabled(self.enabled and self.detail is not None and self.detail.record.id==self.current_id)
         self.preparation.preflight.setEnabled(self.enabled and self.detail is not None and not self.detail.record.archived_at)
@@ -137,6 +147,7 @@ class ApplicationsPanel(QWidget):
             self.preparation.guidance.blockSignals(False)
             self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
             self._stage_progress={}; self.generation_result=None; self._render_pending=False
+            self._folder_feedback=None
             self.runs.detail.setPlainText("Select a run to inspect its stages or recover retained output.")
             self.documents.status.setText("Select a document. Integrity is checked on demand.")
             self.metrics.setText("Applications - loading replacement database")
@@ -158,6 +169,7 @@ class ApplicationsPanel(QWidget):
         self.phase="working"
         def operation(context,progress=None):
             s=service or factory(db,root)
+            s.bind_application(current)
             value=work(s,context,progress) if detail_callback is not None else work(s,context)
             if isinstance(value,TaskOutcome):
                 return TaskOutcome(value.state,(s,value.value),value.error_type,value.error_message)
@@ -211,7 +223,7 @@ class ApplicationsPanel(QWidget):
 
     def reset_filters(self):
         self.search.clear();self.status_filter.setCurrentIndex(0);self.archive_filter.setCurrentIndex(0)
-        self.submission_filter.setCurrentIndex(0);self.score.setValue(-1);self.generation_filter.setCurrentIndex(0);self.doc_filter.setCurrentIndex(0)
+        self.submission_filter.setCurrentIndex(0);self.score.setValue(-1);self.generation_filter.setCurrentIndex(0);self.doc_filter.setCurrentIndex(0);self.interview_filter.setCurrentIndex(0)
 
     def render(self,*_,identity=None,load=True):
         if self.window.busy:
@@ -222,21 +234,36 @@ class ApplicationsPanel(QWidget):
         count=lambda status:sum(s.application.status is status for s in active)
         self.metrics.setText(f"Preparing {count(RecruitmentStatus.PREPARING)}  ·  Ready {count(RecruitmentStatus.READY)}  ·  Submitted {sum(s.application.submitted for s in active)}  ·  "
             f"Interviews / assessments {count(RecruitmentStatus.INTERVIEW)+count(RecruitmentStatus.ASSESSMENT)}  ·  Offers {count(RecruitmentStatus.OFFER)} | Unsettled latest runs {sum(s.latest_run_status in {'planned','running','interrupted'} for s in active)}")
+        inactive=[s.recruitment.inactive for s in active if s.recruitment and s.recruitment.inactive]
+        self.inactive_button.setText(f"Review inactive applications ({len(inactive)})")
+        self.inactive_button.setVisible(bool(inactive))
         filtered=[]; query=self.search.text().strip().casefold()
         for row in self.rows:
-            a=row.application; v=a.vacancy; match,score=match_label(a)
+            a=row.application; v=a.vacancy; match,score=match_label(a,submission=bool(a.submitted and a.submission_match_json))
             if self.archive_filter.currentIndex()==0 and a.archived_at or self.archive_filter.currentIndex()==1 and not a.archived_at:continue
-            if self.status_filter.currentIndex() and a.raw_status!=self.status_filter.currentText():continue
+            recruitment=row.recruitment
+            status_filter=self.status_filter.currentText()
+            if status_filter=="Unresolved":
+                if a.status not in {RecruitmentStatus.APPLIED,RecruitmentStatus.INTERVIEW,RecruitmentStatus.ASSESSMENT}:continue
+            elif status_filter=="Presumed unsuccessful":
+                if not recruitment or not recruitment.inferred_no_response:continue
+            elif self.status_filter.currentIndex() and a.raw_status!=status_filter:continue
+            round_filter=self.interview_filter.currentIndex()
+            number=recruitment.interview_round if recruitment else None
+            if round_filter and (number is None or (number!=round_filter if round_filter<4 else number<4)):continue
             if self.submission_filter.currentIndex()==1 and not a.submitted or self.submission_filter.currentIndex()==2 and a.submitted:continue
             if self.score.value()>=0 and (score is None or score<self.score.value()):continue
             if self.generation_filter.currentIndex() and (row.latest_run_status or "no run")!=self.generation_filter.currentText().casefold():continue
             if self.doc_filter.currentIndex()==1 and not row.published_documents or self.doc_filter.currentIndex()==2 and not row.approved_documents or self.doc_filter.currentIndex()==3 and row.document_count:continue
             if query not in " ".join(str(x or "") for x in (v.company,v.title,v.location,v.country)).casefold():continue
-            filtered.append((a.id,(v.company or "Unknown",v.title or "Unknown",v.location or "—",(str(score) if score is not None else "—",score if score is not None else -1),
-                (("Archived · " if a.archived_at else "")+a.raw_status,list(RecruitmentStatus).index(a.status) if a.status else -1),
-                f"{row.published_documents} reg / {row.approved_documents} approved",
-                human(row.latest_run_status) if row.latest_run_status else "No run",
-                date_cell(a.applied_at) if a.submitted else ("Not recorded",(0,0.0)),date_cell(row.latest_activity))))
+            outcome = ("No response — presumed unsuccessful" if recruitment and recruitment.inferred_no_response else a.raw_status
+                       if a.status in {RecruitmentStatus.OFFER,RecruitmentStatus.REJECTED,RecruitmentStatus.WITHDRAWN,RecruitmentStatus.NO_RESPONSE} else "Unresolved" if a.submitted else "Not submitted")
+            stage = a.raw_status if a.status not in {RecruitmentStatus.OFFER,RecruitmentStatus.REJECTED,RecruitmentStatus.WITHDRAWN,RecruitmentStatus.NO_RESPONSE} else "Recruitment ended"
+            filtered.append((a.id,(v.title or "Unknown",v.company or "Unknown",
+                date_cell(a.applied_at) if a.submitted else ("Not recorded",(0,0.0)),
+                ("Archived — " if a.archived_at else "")+stage,
+                (recruitment.interview_label if recruitment else "—", number or 0),outcome,
+                (str(score) if score is not None else "-",score if score is not None else -1),v.location or "-")))
         fill(self.table,filtered,identity=identity if identity is not None else self.current_id)
         if load:self.selection_changed()
 
@@ -283,7 +310,9 @@ class ApplicationsPanel(QWidget):
         docs=detail.documents
         recent=detail.events[-5:]
         text=f"{v.company or 'Unknown'} / {v.title or 'Unknown'}\n{v.location or 'Unknown location'} · {v.country or 'Unknown country'}\n"
-        text+=f"Status: {a.raw_status}{' · Archived' if a.archived_at else ''}\nURL: {v.url or 'Not recorded'}\nVacancy snapshot: {human(v.origin)} · version {v.version_id or 'unverified'}\n"
+        status="No response — presumed unsuccessful" if detail.recruitment and detail.recruitment.inferred_no_response else a.raw_status
+        text+=f"Status: {status}{' · Archived' if a.archived_at else ''}\nURL: {v.url or 'Not recorded'}\nVacancy snapshot: {human(v.origin)} · version {v.version_id or 'unverified'}\n"
+        text+=f"Interview round: {detail.recruitment.interview_label if detail.recruitment else '—'}\nApplication folder: {detail.folder_status}\n"
         text+=f"Preparation match (advisory): {match}\nSubmitted: {a.applied_at or 'Unknown date' if a.submitted else 'Not recorded'}\nSubmission assessment: {submission}\n"
         text+=f"Latest generation: {human(detail.runs[-1].status) if detail.runs else 'No run'}\n"
         for kind in ("cv","cover_letter"):
@@ -298,6 +327,9 @@ class ApplicationsPanel(QWidget):
         self.runs.set_rows(detail.runs,self._pending_run if pending else None,metrics=detail.run_metrics)
         self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
         self.tracking.set_detail(detail)
+        if self._folder_feedback and self._folder_feedback[0]==a.id:
+            self.message(self._folder_feedback[1])
+            self._folder_feedback=None
         self.window.update_actions()
         if self.documents.tabs.currentIndex()==1:
             epoch=self.window.database_generation
@@ -310,7 +342,7 @@ class ApplicationsPanel(QWidget):
         self.window._workspace_dirty=True; self.window._matching_dirty=True
         if identity is not None:
             self.search.blockSignals(True);self.search.clear();self.search.blockSignals(False)
-            for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter):
+            for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter,self.interview_filter):
                 w.blockSignals(True); w.setCurrentIndex(0 if w is not self.archive_filter else 2); w.blockSignals(False)
             self.score.blockSignals(True);self.score.setValue(-1);self.score.blockSignals(False)
         self.refresh(identity=identity)
@@ -356,7 +388,14 @@ class ApplicationsPanel(QWidget):
         if existing is not None:self.refresh_after("Opening existing application",identity=existing);return
         use=advisory.isChecked()
         self.perform("Creating application from reviewed vacancy",lambda s,c:s.create_vacancy(review,use_assessment=use),
-                     lambda a:self.refresh_after("Application created from vacancy",identity=a.id),guard=False)
+                     self._vacancy_created,guard=False)
+
+    def _vacancy_created(self,result):
+        message="Application record created. "+result.folder.detail
+        if result.folder.code=="partial":
+            message+=" Select Prepare folder / export description to retry; do not create another record."
+        self._folder_feedback=(result.record.id,message)
+        self.refresh_after(message,identity=result.record.id)
 
     def overview_dispatch(self):
         if not self.detail:return
@@ -372,8 +411,12 @@ class ApplicationsPanel(QWidget):
         elif action=="Matching":
             if a.job_id:self.window.open_matching_selection((a.job_id,))
             else:self.message("Manual application has no linked vacancy.")
-        elif action=="Open application folder":
-            self.perform("Opening managed application folder",lambda s,c:s.external.open_application_folder(identity),self.documents.launch_result)
+        elif action=="Open application folder":self.open_application_folder()
+        elif action=="Prepare folder / export description":
+            self.perform("Preparing existing application's folder",lambda s,c:s.prepare_folder(identity),
+                         lambda result:self.refresh_after(result.detail,identity=identity))
+        elif action=="Open job description":
+            self.perform("Opening original job description",lambda s,c:s.open_description(identity),self.documents.launch_result)
         elif action=="Inspect historical folder":self.documents.inspect_historical_folder()
         elif action=="Select matching advisory":
             if not a.job_id:self.message("No linked vacancy.");return
@@ -386,6 +429,40 @@ class ApplicationsPanel(QWidget):
                     self.perform("Recording preparation advisory",lambda s,c:s.apps.set_preparation_assessment(identity,aid),
                                  lambda _:self.refresh_after("Preparation advisory updated"))
             self.perform("Loading matching history",lambda s,c:s.apps.matching.get_history(a.job_id),history)
+
+    def open_application_folder(self):
+        if not self.detail:return
+        identity=self.detail.record.id
+        def opened(result):
+            if result.launched:self.documents.launch_result(result)
+            else:self.message("Application folder unavailable. Use Prepare folder / export description to retry from this record.")
+        self.perform("Opening managed application folder",lambda s,c:s.external.open_application_folder(identity),opened)
+
+    def choose_folder_parent(self):
+        def choose(current):
+            path=self.dialog(QFileDialog.getExistingDirectory,self,"Choose parent for new application folders",str(current),declined="")
+            if path:
+                self.perform("Saving private folder preference",lambda s,c:s.folders.save_parent(path),
+                             lambda _:self.message("Parent saved for new folders. Existing application locations are unchanged."),guard=False)
+        def get_parent(service,context):
+            try:return service.folders.preferred_parent()
+            except ApplicationError:return service.folders.default
+        self.perform("Reading application folder preference",get_parent,choose,guard=False)
+
+    def review_inactive(self):
+        candidates=tuple(row.recruitment.inactive for row in self.rows if row.recruitment and row.recruitment.inactive)
+        if not candidates:return
+        listing=QListWidget(); listing.setMinimumHeight(180); listing.setMaximumHeight(320)
+        for item in candidates:
+            line=QListWidgetItem(f"{item.company or 'Unknown'} / {item.title or 'Unknown'} — last activity {item.last_activity}")
+            line.setCheckState(Qt.CheckState.Checked); listing.addItem(line)
+        if not self.dialog(form_dialog,self,"Review inactive applications",[("Include",listing)],
+                hint="Uncheck any application to keep active. Selected applications will be marked No response — presumed unsuccessful, not employer rejection.",
+                accept="Apply selected inferred outcomes"):return
+        selected_items=tuple(item for i,item in enumerate(candidates) if listing.item(i).checkState()==Qt.CheckState.Checked)
+        if selected_items:
+            self.perform("Rechecking and recording inferred outcomes",lambda s,c:s.apps.apply_inactivity(selected_items),
+                         lambda result:self.refresh_after(f"Recorded {len(result[0])} presumed unsuccessful; skipped {len(result[1])} changed records."),guard=False)
 
     def options_changed(self):
         if self.current_id is not None:self._guidance[self.current_id]=self.preparation.guidance.toPlainText()

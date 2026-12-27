@@ -227,7 +227,7 @@ class MatchingPanel(QWidget):
         review_actions = QHBoxLayout()
         review_actions.addWidget(self.count_label, 1)
         self.job_button = QPushButton("Job Database")
-        self.application_button = QPushButton("Prepare")
+        self.application_button = QPushButton("Create application")
         self.application_button.setToolTip("Prepare or open an application; never automatically submits")
         self.history_button = QPushButton("Load history")
         self.filtering_button = QPushButton("Filtering")

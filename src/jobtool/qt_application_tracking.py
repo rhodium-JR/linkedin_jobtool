@@ -4,12 +4,13 @@ from __future__ import annotations
 from datetime import date
 import json
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QSpinBox,
     QVBoxLayout, QWidget)
 
 from .qt_application_views import (button, combo, label, table, fill, selected, doc_label, lineage_label,
     date_cell, human, confirm, form_dialog, text_dialog, plain, meta, match_label, ID)
 from .services.applications import RecruitmentStatus, RECRUITMENT_EVENTS
+from .services.recruitment_progress import INTERVIEWS, ACTIVITY, event_rounds
 from .services.application_generation import PublicationStatus
 
 
@@ -20,7 +21,7 @@ class TrackingPane(QWidget):
         layout=QVBoxLayout(self); layout.setContentsMargins(2,2,2,2)
         row=QHBoxLayout()
         self.submit=button("Record submission",self.submission,row)
-        self.action=combo(("Recruitment event","Change status","Correct status","Correct submission","Reverse false submission","Archive / restore"))
+        self.action=combo(("Recruitment event","Correct interview round","Change status","Correct status","Correct submission","Reverse false submission","Archive / restore"))
         row.addWidget(self.action,1); button("Go",self.dispatch,row)
         layout.addLayout(row)
         self.history=table(("Event","Occurred","Recorded","Status","Reference","Note"))
@@ -42,8 +43,11 @@ class TrackingPane(QWidget):
         self.notes.setPlainText(self.drafts.get(self.record.id,self.record.notes or "") if self.record else "")
         self.notes.blockSignals(False)
         self.notes_changed()
+        rounds=event_rounds([{"id":e.id,"event_type":e.event_type,"metadata_json":e.metadata_json} for e in self.events])
         fill(self.history,[(e.id,(human(e.event_type),date_cell(e.actual_occurred_at),date_cell(e.recorded_at),
-             f"{e.previous_status or '—'} → {e.new_status or '—'}",f"Doc #{e.document_id}" if e.document_id else (e.generation_run_id or "—"), e.note or "—")) for e in self.events])
+             f"{e.previous_status or '-'} → {e.new_status or '-'}",
+             (f"Round {rounds[e.id] or 'unknown'}" if e.id in rounds else
+              f"Doc #{e.document_id}" if e.document_id else (e.generation_run_id or "-")),e.note or "-")) for e in self.events])
         self.submit.setEnabled(bool(self.record and not self.record.submitted))
 
     def notes_changed(self):
@@ -125,9 +129,33 @@ class TrackingPane(QWidget):
             if not r.submitted:p.message("Record actual submission before recruitment events.");return
             events=tuple(RECRUITMENT_EVENTS); choices=combo(tuple(human(e) for e in events))
             day=QLineEdit(date.today().isoformat()); note=QLineEdit()
-            if self.panel.dialog(form_dialog,self,"Record recruitment event",[("Event",choices),("Actual date (blank = unknown)",day),("Note",note)],accept="Record"):
+            number=QSpinBox(); number.setRange(0,999); number.setSpecialValueText("Unknown round")
+            ongoing=QCheckBox("Recruitment explicitly ongoing")
+            def update():
+                event=events[choices.currentIndex()]
+                number.setEnabled(event.value in INTERVIEWS)
+                ongoing.setEnabled(event.value in ACTIVITY)
+            choices.currentIndexChanged.connect(update); update()
+            if self.panel.dialog(form_dialog,self,"Record recruitment event",[
+                    ("Event",choices),("Actual date (blank = unknown)",day),("Note",note),
+                    ("Interview round",number),("",ongoing)],
+                    hint="For a scheduled interview use its appointment date. Record the same round when rescheduling or completing it.",accept="Record"):
                 e=events[choices.currentIndex()]; actual=day.text().strip() or None; text=note.text().strip() or None
-                p.perform("Recording recruitment event",lambda s,c:s.apps.record_recruitment_event(identity,e,occurred_at=actual,note=text),lambda _:p.refresh_after("Recruitment event recorded"))
+                round_number=(number.value() or None) if e.value in INTERVIEWS else None
+                active=ongoing.isChecked() and e.value in ACTIVITY
+                p.perform("Recording recruitment event",lambda s,c:s.apps.record_recruitment_event(identity,e,occurred_at=actual,note=text,
+                    interview_round=round_number,ongoing=active),lambda _:p.refresh_after("Recruitment event recorded"))
+        elif action=="Correct interview round":
+            event=next((e for e in self.events if e.id==selected(self.history) and e.event_type in INTERVIEWS),None)
+            if event is None:p.message("Select an original scheduled or completed interview event to correct.");return
+            rounds=event_rounds([{"id":e.id,"event_type":e.event_type,"metadata_json":e.metadata_json} for e in self.events])
+            number=QSpinBox();number.setRange(0,999);number.setSpecialValueText("Unknown round");number.setValue(rounds.get(event.id) or 0)
+            reason=QLineEdit()
+            if p.dialog(form_dialog,self,"Correct interview round",[("Corrected round",number),("Required reason",reason)],
+                    hint="Original interview and earlier corrections remain in recruitment history.",accept="Record correction"):
+                value=number.value() or None; text=reason.text().strip()
+                p.perform("Recording round correction",lambda s,c:s.apps.correct_interview_round(identity,event.id,value,reason=text),
+                          lambda _:p.refresh_after("Interview round correction recorded"))
         elif action in {"Change status","Correct status"}:
             correction=action=="Correct status"
             statuses=tuple(RecruitmentStatus); choices=combo(tuple(x.value for x in statuses))

@@ -36,6 +36,8 @@ class RecruitmentStatus(str, Enum):
 
 class EventType(str, Enum):
     CREATED = "application_created"
+    STORAGE_ASSIGNED = "application_storage_assigned"
+    INTERVIEW_ROUND_CORRECTED = "interview_round_corrected"
     SUBMITTED = "submitted"
     SUBMISSION_CORRECTED = "submission_corrected"
     STATUS_CHANGED = "status_changed"
@@ -226,6 +228,7 @@ class ApplicationSummary:
     approved_documents: int
     latest_run_status: str | None
     latest_activity: str
+    recruitment: object = None
 
 
 PRE_SUBMISSION = {RecruitmentStatus.PREPARING, RecruitmentStatus.READY}
@@ -343,14 +346,19 @@ class ApplicationService:
             (job_id, str(uuid.uuid4()), snapshot.company, snapshot.title, snapshot.url, snapshot.location, snapshot.country,
              snapshot.description, snapshot.original_job_id, snapshot.version_id, snapshot.captured_at, snapshot.origin,
              optional_text(notes, "notes"), stamp, stamp, json_text(match) if match is not None else None))
-        append_event(db, cursor.lastrowid, EventType.CREATED, occurred_at=stamp, new=RecruitmentStatus.PREPARING.value)
+        # Capture first discovery at creation, rather than consulting a mutable vacancy later.
+        from .processing_scope import discovery_date
+        first_seen = db.execute("SELECT first_seen FROM jobs WHERE id=?", (job_id,)).fetchone() if job_id is not None else None
+        scraped = discovery_date(first_seen[0]) if first_seen else None
+        append_event(db, cursor.lastrowid, EventType.CREATED, occurred_at=stamp, new=RecruitmentStatus.PREPARING.value,
+                     metadata={"scraped_date": scraped.isoformat()} if scraped else None)
         return _record(require_application(db, cursor.lastrowid))
 
     def get(self, application_id):
         with connect(self.database_path, require_existing=True) as db:
             return _record(require_application(db, application_id))
 
-    def list_summaries(self, *, job_id=None, include_archived=False, metadata_only=False):
+    def list_summaries(self, *, job_id=None, include_archived=False, metadata_only=False, recruitment_details=False, today=None):
         where, params = [], []
         if not include_archived:
             where.append("a.archived_at IS NULL")
@@ -381,8 +389,64 @@ class ApplicationService:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY latest_activity DESC,a.id DESC"
         with connect(self.database_path, require_existing=True) as db:
-            return tuple(ApplicationSummary(_record(row), row["doc_count"], row["published_count"], row["approved_count"],
-                                            row["run_status"], row["latest_activity"]) for row in db.execute(sql, params))
+            if recruitment_details:
+                db.execute("BEGIN")
+            summaries = tuple(ApplicationSummary(_record(row), row["doc_count"], row["published_count"], row["approved_count"],
+                                                row["run_status"], row["latest_activity"]) for row in db.execute(sql, params))
+            if not recruitment_details:
+                return summaries
+            from .recruitment_progress import progression
+            history = self._recruitment_history(db)
+            return tuple(replace(item, recruitment=progression(item.application,
+                history.get(item.application.id, ()), today=today)) for item in summaries)
+
+    @staticmethod
+    def _recruitment_history(db, application_id=None):
+        from .recruitment_progress import RELEVANT
+        query = ("SELECT id,application_id,event_type,actual_occurred_at,date_precision,previous_status,new_status,metadata_json "
+                 "FROM application_events WHERE event_type IN (" + ",".join("?" for _ in RELEVANT) + ")")
+        params = list(sorted(RELEVANT))
+        if application_id is not None:
+            query += " AND application_id=?"
+            params.append(application_id)
+        result = {}
+        for event in db.execute(query + " ORDER BY id", params):
+            result.setdefault(event["application_id"], []).append(event)
+        return result
+
+    def recruitment_progress(self, application_id, *, today=None):
+        from .recruitment_progress import progression
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN")
+            record = _record(require_application(db, application_id))
+            return progression(record, self._recruitment_history(db, application_id).get(application_id, ()), today=today)
+
+    def apply_inactivity(self, reviewed, *, today=None):
+        """Apply only explicitly selected, still-identical review candidates."""
+        from .recruitment_progress import progression, InactivityCandidate
+        today = today or date.today()
+        reviewed = tuple(reviewed)
+        if any(not isinstance(item, InactivityCandidate) for item in reviewed) or len({i.application_id for i in reviewed}) != len(reviewed):
+            raise ApplicationError("Review individual inactivity candidates before applying outcomes")
+        applied, skipped = [], []
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN IMMEDIATE")
+            for item in reviewed:
+                try:
+                    row = require_application(db, item.application_id)
+                except ApplicationNotFound:
+                    skipped.append(item.application_id)
+                    continue
+                current = progression(_record(row), self._recruitment_history(db, item.application_id).get(item.application_id, ()), today=today).inactive
+                if current != item:
+                    skipped.append(item.application_id)
+                    continue
+                self._transition(db, row, RecruitmentStatus.NO_RESPONSE, EventType.NO_RESPONSE, None,
+                    "No recruitment progress for at least two calendar months", metadata={
+                        "inferred": True, "policy": "two_calendar_months_v1", "inference_date": today.isoformat(),
+                        "last_activity_date": item.last_activity.isoformat(), "eligible_on": item.eligible_on.isoformat()})
+                applied.append(item.application_id)
+        return tuple(applied), tuple(skipped)
 
     def find_for_job(self, job_id):
         return self.list_summaries(job_id=job_id, include_archived=True)
@@ -396,7 +460,7 @@ class ApplicationService:
                 r["generation_run_id"], r["note"], r["metadata_json"], r["occurred_at"])
                 for r in db.execute("SELECT * FROM application_events WHERE application_id=? ORDER BY id", (application_id,)))
 
-    def _transition(self, db, row, target, event, actual, note, *, correction=False):
+    def _transition(self, db, row, target, event, actual, note, *, correction=False, metadata=None):
         if not isinstance(target, RecruitmentStatus):
             raise ApplicationError("Unknown recruitment status")
         prior = _record(row).status
@@ -414,7 +478,7 @@ class ApplicationService:
             if not legal:
                 raise ApplicationError("Contradictory status transition; explicit correction required")
         db.execute("UPDATE applications SET status=?,updated_at=? WHERE id=?", (target.value, now(), row["id"]))
-        append_event(db, row["id"], event, occurred_at=actual, note=note, previous=row["status"], new=target.value)
+        append_event(db, row["id"], event, occurred_at=actual, note=note, previous=row["status"], new=target.value, metadata=metadata)
 
     def change_status(self, application_id, target: RecruitmentStatus, *, occurred_at=None, note=None, correction=False):
         if type(correction) is not bool:
@@ -428,23 +492,47 @@ class ApplicationService:
                              occurred_at or now(), optional_text(note, "note"), correction=correction)
             return _record(require_application(db, application_id))
 
-    def record_recruitment_event(self, application_id, event: EventType, *, occurred_at=None, note=None):
+    def record_recruitment_event(self, application_id, event: EventType, *, occurred_at=None, note=None, interview_round=None, ongoing=False):
         if not isinstance(event, EventType) or event not in RECRUITMENT_EVENTS:
             raise ApplicationError("Not a user recruitment event")
+        from .recruitment_progress import validate_round, INTERVIEWS, ACTIVITY
+        validate_round(interview_round)
+        if interview_round is not None and event.value not in INTERVIEWS:
+            raise ApplicationError("Interview rounds belong to interview events")
+        if type(ongoing) is not bool or ongoing and event.value not in ACTIVITY:
+            raise ApplicationError("Ongoing recruitment requires a recruitment activity event")
+        metadata = ({"interview_round": interview_round, "ongoing": ongoing} if event.value in INTERVIEWS
+                    else {"ongoing": True} if ongoing else None)
         with connect(self.database_path, require_existing=True) as db:
             db.execute("BEGIN IMMEDIATE")
             row = require_application(db, application_id)
             if not row["submission_recorded_at"]:
                 raise ApplicationError("Record submission before recruitment events")
             target = RECRUITMENT_EVENTS[event]
-            if event is EventType.RESPONSE and row["status"] == RecruitmentStatus.NO_RESPONSE.value:
+            if event in {EventType.RESPONSE, EventType.INTERVIEW_SCHEDULED, EventType.ASSESSMENT_SCHEDULED} and row["status"] == RecruitmentStatus.NO_RESPONSE.value:
                 target = RecruitmentStatus.APPLIED
             if target is not None:
-                self._transition(db, row, target, event, occurred_at, optional_text(note, "note"))
+                self._transition(db, row, target, event, occurred_at, optional_text(note, "note"), metadata=metadata)
             else:
-                append_event(db, application_id, event, occurred_at=occurred_at, note=optional_text(note, "note"))
+                append_event(db, application_id, event, occurred_at=occurred_at, note=optional_text(note, "note"), metadata=metadata)
                 db.execute("UPDATE applications SET updated_at=? WHERE id=?", (now(), application_id))
             return _record(require_application(db, application_id))
+
+    def correct_interview_round(self, application_id, event_id, interview_round, *, reason):
+        from .recruitment_progress import validate_round, event_rounds, INTERVIEWS
+        validate_round(interview_round)
+        required_text(reason, "correction reason")
+        with connect(self.database_path, require_existing=True) as db:
+            db.execute("BEGIN IMMEDIATE")
+            require_application(db, application_id)
+            event = require_owned(db, "application_events", positive_id(event_id), application_id)
+            if event["event_type"] not in INTERVIEWS:
+                raise ApplicationError("Select an original interview event to correct")
+            history = self._recruitment_history(db, application_id).get(application_id, ())
+            previous = event_rounds(history).get(event_id)
+            append_event(db, application_id, EventType.INTERVIEW_ROUND_CORRECTED, occurred_at=None, note=reason,
+                         metadata={"target_event_id": event_id, "previous_round": previous, "interview_round": interview_round})
+            db.execute("UPDATE applications SET updated_at=? WHERE id=?", (now(), application_id))
 
     def record_submission(self, application_id, submitted_at, *, historical_unknown=False, assessment_id=None,
                           current_matching_provenance=None, document_ids=(), note=None):

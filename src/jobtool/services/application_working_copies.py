@@ -73,7 +73,9 @@ class ApplicationWorkingCopies:
             meta = {'version': 1, 'application_id': application_id, 'storage_key': application.storage_key,
                     'root_hash': self.documents.store.root_hash, 'source_document_id': doc.id, 'source_hash': doc.content_hash,
                     'document_type': doc.document_type, 'working_id': identity, 'created_at': now()}
-            _exclusive_write(_child(folder, 'edit.tex'), data)
+            filename = 'CV.tex' if doc.document_type == 'cv' else 'Cover_Letter.tex'
+            meta['filename'] = filename
+            _exclusive_write(_child(folder, filename), data)
             _write_atomic(_child(folder, 'identity.json'), _json_bytes(meta))
             return self.inspect(application_id, identity)
 
@@ -89,7 +91,11 @@ class ApplicationWorkingCopies:
         if (source.content_hash != meta.get('source_hash') or source.document_type != meta.get('document_type')
                 or source.file_format != 'tex'):
             raise StorageError('Working-copy source provenance conflicts with canonical history')
-        path = _child(folder, 'edit.tex')
+        filename = meta.get('filename', 'edit.tex')
+        expected = 'CV.tex' if source.document_type == 'cv' else 'Cover_Letter.tex'
+        if filename not in {'edit.tex', expected}:
+            raise StorageError('Working-copy filename conflicts with source type')
+        path = _child(folder, filename)
         data = read_regular(path, 1024 * 1024)
         content_hash = digest(data)
         return WorkingCopy(application_id, source.id, source.content_hash, source.document_type, working_id,

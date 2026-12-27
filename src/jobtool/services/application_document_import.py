@@ -29,7 +29,10 @@ class ApplicationDocumentImport:
             raise ApplicationError('Explicit historical application association is required')
         path = Path(source).absolute()
         _path_check(path, directory=False)
-        if path.is_relative_to(self.documents.store.root):
+        bound = self.documents.store.binding
+        internal = path.is_relative_to(self.documents.store.root) if bound is None else any(
+            (parent / 'identity.json').exists() for parent in path.parents)
+        if internal:
             raise ApplicationError('Use managed document registration or recovery for internal files')
         fmt = path.suffix.lower().lstrip('.')
         if fmt not in {'tex', 'pdf', 'txt'}:

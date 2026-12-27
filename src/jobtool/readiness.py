@@ -87,6 +87,7 @@ class VerificationStore:
         self.path = Path(path)
         self._salt = secrets.token_bytes(32)
         self._session = {}
+        self._observed_credentials = {}
         self._records = None
 
     def credential_token(self, key):
@@ -100,6 +101,10 @@ class VerificationStore:
             return self.credential_token(OpenAIConfigurationSource(root).resolve_api_key())
         except (ValueError, OSError):
             return None
+
+    def observe_credentials(self, token):
+        for workflow in WORKFLOWS - {"scraping"}:
+            self._observed_credentials.setdefault(workflow, token)
 
     def capture_resolver(self, resolver, captured):
         def resolve():
@@ -137,6 +142,8 @@ class VerificationStore:
                 "at": datetime.now(timezone.utc).isoformat()}
         records[workflow] = item
         self._session[workflow] = (config_identity, outcome, token)
+        if token is not None:
+            self._observed_credentials[workflow] = token
         # A failed metadata write must never fail a completed job/application.
         temp = None
         try:
@@ -170,21 +177,34 @@ class VerificationStore:
 
     def check(self, workflow, name, config_identity, *, token=None):
         entry = self._load().get(workflow)
+        # Remember the first observed credential in this process, not on disk.
+        # Even a previously verified configuration detects a key change in-session.
+        changed = False
+        if workflow != "scraping" and token is not None:
+            initial = self._observed_credentials.setdefault(workflow, token)
+            changed = initial != token
         if not entry:
             return Check(name, "Amber", "Present but untested", config_identity=config_identity)
         if entry["identity"] != config_identity:
             return Check(name, "Amber", "Configuration changed; verification required", config_identity=config_identity)
+        if changed and entry["outcome"] != "configuration":
+            return Check(name, "Amber", "Credentials changed during this session; verification required", config_identity=config_identity)
         current = self._session.get(workflow)
         same_session = (current is not None and current[:2] == (config_identity, entry["outcome"])
                         and (workflow == "scraping" or token is not None and current[2] == token))
         date = entry["at"][:10]
         if entry["outcome"] != "verified":
-            if same_session or entry["outcome"] == "configuration":
-                return Check(name, "Red", f"Known failure: {entry['outcome']} ({date})", config_identity=config_identity)
-            return Check(name, "Amber", f"Previous {entry['outcome']} failure ({date}); current credentials/session unconfirmed", config_identity=config_identity)
+            return Check(name, "Red", f"Known failure: {entry['outcome']} ({date}); "
+                         + ("current session" if same_session else "last recorded outcome, not retested"),
+                         config_identity=config_identity)
+        if workflow != "scraping" and token is None:
+            return Check(name, "Red", "API credentials missing or invalid", config_identity=config_identity)
         if same_session:
-            return Check(name, "Green", f"Ready and verified ({date})", config_identity=config_identity)
-        return Check(name, "Amber", f"Previously verified ({date}); current credentials/session unconfirmed", config_identity=config_identity)
+            return Check(name, "Green", f"Ready and verified ({date}) — current session", config_identity=config_identity)
+        limitation = ("browser session not rechecked" if workflow == "scraping" else
+                      "credential changes across restarts cannot be detected safely")
+        return Check(name, "Green", f"Previously verified ({date}); last known working, not tested this session; {limitation}",
+                     config_identity=config_identity)
 
 
 def readiness(root, store, *, database_ready, matching_options=MatchingOptions()):
@@ -212,6 +232,7 @@ def readiness(root, store, *, database_ready, matching_options=MatchingOptions()
     except (ValueError, OSError):
         checks.append(Check("Basic filter terms", "Red", "Missing or invalid filter terms"))
     token = store.current_token(root)
+    store.observe_credentials(token)
     try:
         config = AIScreeningConfigService(root).load()
         if token is None:

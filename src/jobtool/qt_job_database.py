@@ -166,7 +166,7 @@ class JobDatabasePanel(QWidget):
         self.hide_submitted.setToolTip("Hide vacancies with any explicitly recorded submission, including archived application attempts.")
         self.filter_button = QPushButton("Filter selected")
         self.match_button = QPushButton("Matching")
-        self.application_button = QPushButton("Prepare application")
+        self.application_button = QPushButton("Create application")
         self.detail_button = QPushButton("Vacancy details")
         self.open_links_button = QPushButton("Open links")
         self.open_links_button.setToolTip("Open selected vacancy URLs in the default browser.")

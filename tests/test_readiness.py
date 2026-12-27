@@ -52,7 +52,9 @@ def test_verification_independent_and_private(tmp_path):
     assert set(item) == {"identity", "outcome", "at"}
     previous = VerificationStore(path)
     check = previous.check("screening", "Screening", scope, token=previous.credential_token(credential))
-    assert check.state == "Amber" and "Previously verified" in check.detail
+    assert check.state == "Green" and "Previously verified" in check.detail
+    assert "not tested this session" in check.detail
+    assert previous.check("screening", "Screening", scope, token=previous.credential_token("changed-key")).state == "Amber"
     store.record_ai("screening", scope, response_summary(issue="authentication"), token=token, trusted=True)
     assert store.check("screening", "Screening", scope, token=token).state == "Red"
     assert store.check("screening", "Screening", scope, token=store.credential_token("new-key")).state == "Amber"

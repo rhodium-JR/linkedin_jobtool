@@ -353,14 +353,18 @@ class RunFiles:
 
 
 class ApplicationArtifactStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, binding=None):
         self.root = Path(root).absolute()
-        _path_check(self.root, directory=True, missing=True)
+        self.binding = binding
+        if binding is None:
+            _path_check(self.root, directory=True, missing=True)
         self.root_hash = text_fingerprint(os.path.normcase(str(self.root)))
 
     def application_directory(self, application, *, create=False):
         if not _KEY.fullmatch(application.storage_key):
             raise StorageError('Invalid application storage identity')
+        if self.binding is not None:
+            return self._bound_directory(application, create=create)
         planned = plan_application_paths(self.root, application, '0'*36).application_directory
         if self.root.exists():
             _path_check(self.root, directory=True)
@@ -389,6 +393,43 @@ class ApplicationArtifactStore:
         except OSError:
             raise StorageError('Application storage folder could not be created exclusively') from None
 
+    def _bound_directory(self, application, *, create):
+        binding = self.binding
+        if (application.id, application.storage_key) != (binding.application_id, binding.storage_key):
+            raise StorageError('Application storage is bound to a different identity')
+        # A preferred parent is an existing directory, not a relocation target.
+        _path_check(self.root, directory=True)
+        directory = self.root / binding.directory
+        _path_check(directory, directory=True, missing=True)
+        marker = {'version': FORMAT_VERSION, 'application_id': application.id, 'storage_key': application.storage_key}
+        try:
+            names = {p.name.casefold(): p.name for p in self.root.iterdir()}
+            existing = names.get(binding.directory.casefold())
+            if existing is not None:
+                if existing != binding.directory or _json(_read(_child(directory, 'identity.json'), MAX_METADATA_BYTES)) != marker:
+                    raise StorageError('Unmanaged application folder or conflicting identity')
+                return directory
+            if binding.requires_existing:
+                raise StorageError('Original managed application folder is missing; recovery required')
+            if not create:
+                return directory
+            directory.mkdir(mode=0o700)
+        except OSError:
+            raise StorageError('Application folder cannot be created exclusively') from None
+        try:
+            _write_atomic(_child(directory, 'identity.json'), _json_bytes(marker))
+        except (OSError, StorageError):
+            # Only remove our own empty failed creation and verified staging bytes.
+            staging = directory / 'identity.json.tmp'
+            try:
+                if staging.is_file() and _read(staging, MAX_METADATA_BYTES) == _json_bytes(marker):
+                    staging.unlink()
+                directory.rmdir()
+            except (OSError, StorageError):
+                pass
+            raise StorageError('Application ownership marker could not be written; retry from the existing record') from None
+        return directory
+
     def run_files(self, application, run_id, *, create=False):
         if not _UUID.fullmatch(run_id):
             raise StorageError('Invalid durable run identity')
@@ -408,7 +449,7 @@ class ApplicationArtifactStore:
     @contextmanager
     def ownership(self, *, create=True) -> Iterator[bool]:
         """OS-released exclusive local lock. Inspection does not create lock files."""
-        _path_check(self.root, directory=True, missing=True)
+        _path_check(self.root, directory=True, missing=self.binding is None)
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
             _path_check(self.root, directory=True)
