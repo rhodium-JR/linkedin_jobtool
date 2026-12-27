@@ -91,6 +91,47 @@ class RecruitmentProgress:
         return f"{self.interview_round} ({self.interview_state})"
 
 
+def unsuperseded_schedules(activities, rounds):
+    """Keep appointments unless a later event supersedes the known round."""
+    for event, actual in activities:
+        if event["event_type"] not in SCHEDULED:
+            continue
+        later = [e for e, _ in activities if e["id"] > event["id"]]
+        if event["event_type"] == EventType.INTERVIEW_SCHEDULED.value:
+            number = rounds.get(event["id"])
+            superseded = number is not None and any(e["event_type"] in INTERVIEWS
+                and rounds.get(e["id"]) == number for e in later)
+        else:
+            superseded = any(e["event_type"] in {EventType.ASSESSMENT_SCHEDULED.value,
+                EventType.ASSESSMENT_COMPLETED.value} for e in later)
+        if not superseded:
+            yield event, actual
+
+
+def upcoming_interviews(application, events, *, today):
+    """Actual scheduled dates in the current submission epoch; no invented dates."""
+    if not application.submitted or application.archived_at or application.status not in UNRESOLVED:
+        return ()
+    submitted = calendar_day(application.applied_at, application.submission_date_precision)
+    if submitted is not None and submitted > today:
+        return ()
+    current = []
+    for event in events:
+        if event["event_type"] == EventType.SUBMISSION_CORRECTED.value and event_metadata(event).get("reversed"):
+            current.clear()
+        elif (event["event_type"] == EventType.STATUS_CORRECTED.value and
+              event["previous_status"] == RecruitmentStatus.INTERVIEW.value and
+              event["new_status"] != RecruitmentStatus.INTERVIEW.value):
+            current = [e for e in current if e["event_type"] not in INTERVIEWS]
+        else:
+            current.append(event)
+    rounds = event_rounds(current)
+    activities = [(e, calendar_day(e["actual_occurred_at"], e["date_precision"]))
+                  for e in current if e["event_type"] in INTERVIEWS]
+    return tuple((e["id"], day, rounds.get(e["id"])) for e, day in unsuperseded_schedules(activities, rounds)
+                 if day is not None and day >= today and (submitted is None or day >= submitted))
+
+
 def progression(application, events, *, today=None):
     today = today or date.today()
     rounds = event_rounds(events)
@@ -126,20 +167,8 @@ def progression(application, events, *, today=None):
         if actual >= submitted:
             activities.append((event, actual))
             latest = max(latest, actual)
-    # A scheduled future appointment remains active unless explicitly superseded
-    # by another schedule/completion for that same known round (or assessment).
-    for event, actual in activities:
-        if event["event_type"] not in SCHEDULED or actual <= today:
-            continue
-        later = [e for e, _ in activities if e["id"] > event["id"]]
-        if event["event_type"] == EventType.INTERVIEW_SCHEDULED.value:
-            number_scheduled = rounds.get(event["id"])
-            superseded = number_scheduled is not None and any(e["event_type"] in INTERVIEWS
-                and rounds.get(e["id"]) == number_scheduled for e in later)
-        else:
-            superseded = any(e["event_type"] in {EventType.ASSESSMENT_SCHEDULED.value, EventType.ASSESSMENT_COMPLETED.value} for e in later)
-        if not superseded:
-            return result
+    if any(actual > today for _, actual in unsuperseded_schedules(activities, rounds)):
+        return result
     # Ignore superseded future dates when computing the actual latest activity.
     latest = max([submitted, *(d for _, d in activities if d <= today)])
     if activities and event_metadata(activities[-1][0]).get("ongoing") is True:

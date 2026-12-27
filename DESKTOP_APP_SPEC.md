@@ -21,7 +21,7 @@ Suggested structure (adapt during implementation, avoid needless layers): `src/j
 
 ## 3. Main user areas
 
-1. **Dashboard:** counts and recent activity for collected, screened, matched, and applied jobs; active task progress; configuration warnings; items needing attention. Every metric states its time window and denominator.
+1. **Dashboard:** initial workspace with reporting-period discovery, usable matches and actual submissions; current active applications, independent processing queues, recruitment attention and latest recorded activity. Clickable drill-downs never initiate work. The common task controls remain available; see Alpha round 5A for metric definitions.
 2. **Find jobs:** separate Scraping, Filtering and Matching secondary tabs; run selected searches, local basic filtering, AI screening or the combined filtering sequence. Display screening readiness, active-vacancy counts, execution modes, selection scope, advisory AI preflight, progress, issues, and latest run summaries. Respect rate limits and provide a stop action when the underlying operation can stop safely.
 3. **Job Database:** searchable/sortable/filterable canonical vacancy table showing effective screening status, latest screening outcome, matching eligibility, matching score/level/status/freshness and archived vacancies. Filter by minimum numeric matching score and matching status. Multi-select canonical vacancy IDs for Filtering or Matching. Detail and history views distinguish effective decisions, imported and historical scores, preserved assessments, failures and superseded responses. Preserve original source URL and collected data. Notes and application history expand in their respective stages.
 4. **Matching (within Find jobs):** compact overview metrics, searchable and sortable vacancy table with explicit score, level, assessment status, origin, freshness and readiness filters; default descending numeric score with missing scores distinct from zero. Review original strengths, skill gaps, rationale, date, provenance and on-demand assessment history. The resizable review pane can be hidden for table-focused review. Navigate between Matching, Job Database and Filtering while preserving the explicit vacancy selection. Evidence, preflight, confirmation, progress, issues and retained run summaries are available in the workspace.
@@ -439,3 +439,44 @@ by another across a restart cannot be detected without storing a credential
 fingerprint, which is deliberately not done. No live compatibility is implied.
 The Qt timer policy is unchanged. Schema stays v5; no new migration, analytics,
 packaging or unrelated alpha features are included.
+
+## Alpha round 5A - operational Dashboard (#10, part A)
+
+Dashboard is the first and initially selected main workspace. Find jobs (and
+its three tabs), Job Database, Applications, Database menu and global task
+controls remain unchanged. The reporting period defaults to Last 7 days;
+Last 30 days, This month, This year, All time and an inclusive custom calendar
+range are available. The period is not stored across launches.
+
+- New vacancies are distinct first discoveries, including archived records
+  in the historical period; unknown discovery dates are excluded. Good matches
+  are active vacancies discovered within the period with usable scores >=70,
+  including separately labelled, protected imported scores and current eligible
+  native matches. Outdated, rejected and superseded assessments are excluded.
+- Applications submitted counts actual recorded submissions, not preparation,
+  including historical/archived attempts. Active applications is a current,
+  unarchived unresolved submission inventory. Unknown actual submission dates
+  are included in the all-time total only, not plotted or used in dated totals.
+  The native submission chart uses actual dates and zero-filled daily, weekly
+  or monthly buckets; hovering displays each bucket's count.
+- Independent current processing counts follow normal unassessed Round 2
+  eligibility, not a historical funnel; review-only assessments and protected
+  imports are distinct. Unavailable counts are labelled rather than guessed.
+- Current recruitment attention shows actual upcoming unsuperseded interview
+  appointments, unsubmitted preparing/ready records, and eligible inactivity
+  review cases using Round 4's existing audited progression. No automatic
+  recruitment status changes. Recent activity shows the latest eight recorded
+  events, distinguishes occurrence from recording date and links to relevant
+  entities when available.
+- Card and queue drill-downs capture exact canonical IDs; Job Database and
+  Applications display an explicit clearable Dashboard population, and queue
+  navigation selects those jobs in the normal unassessed scope. Inactivity
+  review rechecks the selected cases and retains explicit confirmation.
+- Read-only SQLite snapshot and local configuration inspection run as a single
+  cancellable background task. Refresh on entry/dirty state, period change or
+  explicit Refresh; coalesce changes and defer while other work is active.
+  Database-generation and revision guards prevent stale results on replacement
+  or period/configuration change. No polling, provider request, schema change
+  or new dependency. Detailed Analytics, Settings and packaging remain deferred.
+
+See ANALYTICS_METRICS.md for precise operational dates, conditions and coverage.

@@ -296,7 +296,7 @@ def test_practical_job_database_filters(desktop):
 def test_round_one_navigation_and_filter_reset(desktop, monkeypatch):
     window, provider, _ = desktop
     assert [window.workspace_tabs.tabText(i) for i in range(window.workspace_tabs.count())] == [
-        "Find jobs", "Job Database", "Applications"]
+        "Dashboard", "Find jobs", "Job Database", "Applications"]
     assert [window.find_tabs.tabText(i) for i in range(window.find_tabs.count())] == [
         "Scraping", "Filtering", "Matching"]
     first, second = ready_job(window, "First"), ready_job(window, "Second")

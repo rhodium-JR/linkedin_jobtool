@@ -15,6 +15,7 @@ Construct `AnalyticsService(database_path)`; pass the immutable
 |---|---|
 | overview(query) | Statistics (Dashboard summary) |
 | dashboard(query) | Dashboard: query, summary, recent usage and activity |
+| operational_dashboard(query, context=..., ai_ready=..., matching_ready=...) | OperationalDashboard (Alpha round 5A; definitions below) |
 | discovery(query), screening(query), matching(query) | Statistics |
 | applications(query), generation(query), funnel(query) | Statistics |
 | conversions(query) | tuple of Rate |
@@ -23,7 +24,8 @@ Construct `AnalyticsService(database_path)`; pass the immutable
 | recent_activity(query) | tuple of Activity |
 | snapshot(query) | AnalyticsSnapshot, all detailed reports |
 
-Use Dashboard for the operational overview; use the individual reports for
+Use `operational_dashboard` for the Alpha desktop's operational overview; the
+original `dashboard` and `overview` statistical reports remain unchanged. Use the individual reports for
 on-demand tabs, or the complete snapshot for a consistent multi-section refresh.
 Each operation opens a SQLite URI mode=ro connection, enables query_only,
 starts a read transaction and closes it. No schema update, recovery, write or
@@ -407,3 +409,47 @@ snapshot in the shared helper; analytics retains only readiness flags and
 exposes no vacancy body. No application file or frozen generation input opened.
 No new dependencies, predictive modelling, graphical/plotting UI, threshold
 changes, monetary cost estimates, new workflow features or packaging.
+
+## Alpha round 5A operational Dashboard (separate from Phase 7A reports)
+
+The `OperationalDashboard` is an immutable current read projection with named
+populations of canonical job or application IDs, counts/coverage notes, a
+submission TimeSeries and a small activity feed. It is constructed within the
+same read-only Analytics transaction. The older `dashboard`, `overview`,
+matching-at-submission, conversion and other Phase 7A reports retain their
+existing definitions and UTC attribution. Dashboard uses local calendar days,
+consistent with the Job Database Scraped date and Round 4 Tracking semantics.
+Dates are inclusive; Last 7/30 include today; month/year are month/year to date.
+Custom ranges cannot end in the future or have inverted endpoints.
+
+| Population | Definition |
+|---|---|
+| `new` | Unique canonical first discoveries during the period, including historical archived vacancies; unknown dates excluded even in all-time. |
+| `good` | Active vacancy, first-discovery date in scope (unknown allowed only in all-time), usable score >=70; native effective successful assessment, canonical matching readiness and all three current evidence/instructions/configuration fingerprints, or still-protected successful import without supersession, material job change or effective screening rejection. Imported count separately labelled as unverified provenance. This is not the older >=80 native strong-match statistic. If native scores cannot be verified due to unavailable configuration/state, show unavailable, not zero. |
+| `submitted` | Actual recorded submission per application attempt (including archived); occurrence date, not record/creation date. Unknown dates excluded from restricted periods, included in all-time total only. |
+| `active` | Current unarchived actually submitted applications with unresolved Applied/Assessment/Interview status; No response, rejection, withdrawal and terminal outcomes excluded. Independent of reporting period. |
+| `basic` | Current active vacancy requiring basic filtering under current rules, with no prior basic assessment history; previous assessments requiring review shown separately. |
+| `ai` | Current deterministic screening eligibility, AI data available, no successful AI decision or prior successful AI history; superseded/history/configuration changes requiring review are separate. Failed attempts without successful assessments remain retryable. |
+| `matching` | Canonical pending matching eligibility, no successful native/imported assessment. Previously assessed review cases and protected imported-only assessments separately labelled; no reassessment authorised by Dashboard. |
+| `interviews` | Actual unsuperseded dated scheduled appointments today or later in current unresolved submitted applications; use explicit interview rounds and existing corrections, reschedules and completions. Count appointments; linked application IDs are distinct. |
+| `preparing`, `ready` | Current unarchived, unsubmitted attempts of the corresponding recruitment status. |
+| `inactivity` | Current Round 4 audited inactivity eligibility; the existing explicit review rechecks the selected cases. |
+
+Independent queues and recruitment attention are period-independent. Missing
+rules, provenance or invalid persisted assessment states may make a total or
+review count unavailable; local AI setup unavailability is labelled separately
+from the known eligible population. Unknown is never an inferred zero.
+
+Submissions chart uses zero-filled inclusive daily buckets for <=31 days,
+weekly for <=180 days, monthly for longer ranges (yearly safety guard for ranges
+exceeding 80 years). All-time derives its dated range from earliest actual
+known submission to today. An unknown date is never assigned to the recording
+day; chart notes disclose unplotted submissions. Bucket endpoints may extend to
+calendar week/month boundaries; counts remain restricted to the selected range.
+No probabilistic inference is made.
+
+Latest eight activity events are ordered by recording time independently of the
+period. Occurrence is displayed separately when it differs or is unknown.
+Relevant scraping, screening, matching, creation, submission, generation and
+recruitment events are included, not fictional reconstructed imported activity
+or private response bodies. Some run events have no single target to open.

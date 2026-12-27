@@ -27,6 +27,14 @@ canonical database. Check imported scores and decisions before running any paid
 work. Matching Pending/Outdated preserve protected imported-only assessments;
 Force deliberately permits reassessment.
 
+The app opens on **Dashboard**. Select a reporting period to review new
+vacancies, usable matches scoring 70 or above, actual submissions and the
+submission chart. Active applications, processing queues, recruitment attention
+and recent activity always describe current or latest recorded information, not
+the selected reporting period. Click a count to inspect its population; this
+never starts processing or paid work. Reset filters in Job Database or clear the
+Dashboard selection in Applications to return to the normal view.
+
 Use **Find jobs** for Scraping, Filtering and Matching. **Database > Open
 database location** opens the directory of the currently active database.
 Use **Job Database** to search title, company or location, restrict the
@@ -154,9 +162,9 @@ Respect LinkedIn's terms, rate limits and applicable laws. This project is not a
 The canonical database now supports read-only statistical reports through the
 Qt-independent Analytics service. See [the statistical metric catalogue](ANALYTICS_METRICS.md)
 for the API, denominators, archive/date conventions, imported-data limitations
-and token coverage. Schema remains version 5. The Dashboard and Analytics
-desktop interface are the next implementation stage; no new window or chart has
-been introduced yet. All reports use recorded facts, not predictions or
+and token coverage. Schema remains version 5. Alpha round 5A adds the operational
+Dashboard and submission chart. The separate detailed Analytics desktop
+interface remains deferred. All reports use recorded facts, not predictions or
 automatic changes to filters/matching, and never invoke paid AI or submit
 applications.
 

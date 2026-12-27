@@ -1081,3 +1081,71 @@ Construct the durable generation and document services for the active database/r
   paid requests or actual production-data verification. No commit/push because
   of the established managed Git permission restriction; local HEAD remains
   the starting approved commit. Round 5 not started.
+
+### Alpha development round 5A: operational Dashboard (#10, part A)
+
+- Started from clean main `f4ab0953cb2a38d0c619f3ec1d41872459ac6eaa`;
+  GitHub connector confirmed the same latest remote commit. Issue #10 remains
+  open, as required. Existing managed `.git` restriction remains in force.
+- Dashboard is now the initial primary workspace alongside Find jobs, Job
+  Database and Applications. A compact reporting-period selector (default
+  last seven local calendar days), four metric cards, native submission chart,
+  independent processing queues, recruitment attention and latest recorded
+  activity use the existing dark Qt layout. Lower content scrolls vertically at
+  the logical minimum. Period preference is session-only; no new settings or
+  preferences mechanism.
+- `services/analytics_dashboard.py` and `AnalyticsService.operational_dashboard`
+  reuse the Phase 7A read model and read-only transaction. The original
+  statistical APIs/definitions remain unchanged. Operational definitions in
+  ANALYTICS_METRICS.md deliberately use the local-calendar first discovery and
+  submission semantics of Rounds 1-4, with explicit archived/unknown coverage.
+  Good >=70 includes eligible fresh native and separately labelled protected
+  imported scores, not stale/rejected scores. Actual submissions count attempts,
+  not preparations; active inventory excludes archived and resolved outcomes.
+  Current queues follow normal unassessed eligibility; review and protected
+  imports are separate. Existing Round 4 audited progression and scheduled
+  event supersession are reused for upcoming interviews and inactivity.
+- `qt_dashboard.py` owns refresh revision, database-generation validation,
+  pending/dirty state and one cancellable global-coordinator worker. The
+  dashboard only queries when visible and needed, defers while another task
+  owns the gate, coalesces repeated requests, and uses no polling. The lightweight
+  `qt_dashboard_components.py` implements reusable metric cards and a custom
+  Qt-painted zero-filled integer submission chart with native hover tooltips.
+  The recent activity list shows latest recording order but labels occurrence
+  separately. No new dependency. Readiness checks are local only.
+- `ui.py`, `qt_job_database.py` and `qt_applications.py` route drill-downs to
+  exact frozen canonical IDs, with labelled, clearable Dashboard snapshot filters.
+  Queue drill-downs select explicit IDs in the unassessed mode; they never
+  initiate processing or preflight. Inactivity review rechecks eligibility and
+  still requires explicit user confirmation. Application or job detail activity
+  navigation uses existing routes. Database replacement clears the snapshot
+  selections. No production database, private files, prompts or application
+  records changed. Schema remains v5; no live provider or scraping requests.
+- Added `tests/test_dashboard.py` synthetic domain, native layout/navigation,
+  refresh safety, shutdown and realistic-size performance tests. The existing
+  navigation expectation in `tests/test_ui_matching.py` is updated for Dashboard.
+- Full Analytics workspace, settings/prompt management, coordinated backups,
+  storage relocation and packaging remain deferred. Do not start Round 5B
+  without review and explicit instruction.
+- Final production-code native Windows run (Windows Qt platform, 300% scaling):
+  **6 passed, 0 failed** in 14.66 s, concurrent with complete suite. Verified
+  820 x 600, 1040 x 700 and 1248 x 704 logical sizes, custom range controls at
+  minimum, drill-downs, cancellation, replacement and shutdown. Screenshots
+  captured from synthetic records at all three sizes (2460 x 1800, 3120 x 2100,
+  3744 x 2112 physical pixels). No horizontal Dashboard scroll; vertical scroll
+  is intentional. Small fixture initial display 0.304 s, ready 0.444 s, chart
+  rendering 0.0023-0.0165 s. Large fixture (5,001 vacancies, 5,002 screening
+  attempts, 3,751 matching attempts, 120 applications): initial display 0.291 s,
+  data ready 1.413 s, worker retrieval 1.038 s; period refresh 0.996 s (worker
+  0.964 s); chart render 0.0104 s. 21 GUI timer heartbeats during retrieval,
+  largest observed interval 0.097 s. This is one synthetic benchmark, not a
+  production-data SLA. Earlier native run without concurrent regression load
+  observed 0.873 s initial worker and 0.896 s period worker. No new warning or
+  environmental investigation was needed.
+- Complete regression after the final production-code change: **1,086 passed,
+  3 skipped, 0 failed** (416.20 s). Skips are the pre-existing native compiler
+  failure 3221226505, symbolic-link creation denied and junction creation denied
+  by the Windows sandbox. No new skips or failures. Earlier focused existing
+  Analytics, recruitment and Qt regression run: 35 passed. Final native Dashboard
+  run: six passed, as above. Local worktree retains all changes for user review;
+  no commit or push attempted under the established managed Git restriction.

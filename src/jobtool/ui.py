@@ -24,6 +24,7 @@ from .qt_screening import FilteringPanel, ScreeningPhase
 from .qt_job_database import JobDatabasePanel
 from .qt_matching import MatchingPanel, MatchingPhase
 from .qt_applications import ApplicationsPanel
+from .qt_dashboard import DashboardPanel
 from .services.application_workspace import ApplicationWorkspace
 from .services.applications import ApplicationService
 from .services.ai_screening_provider import OpenAIScreeningProvider
@@ -85,6 +86,7 @@ class MainWindow(QMainWindow):
         self.database_generation = 0
         self._pending_matching_selection = None
         self._pending_detail = None
+        self._pending_inactivity = None
         self._detail_dirty = False
         self._db_available = startup_error is None and not startup_existing
         root = QWidget()
@@ -138,6 +140,8 @@ class MainWindow(QMainWindow):
         self.cancel_task_button.setEnabled(False)
         self.cancel_task_button.clicked.connect(self.request_scrape_cancellation)
         self.workspace_tabs = QTabWidget()
+        self.dashboard_panel = DashboardPanel(self)
+        self.workspace_tabs.addTab(self.dashboard_panel, "Dashboard")
         self.find_tabs = QTabWidget()
         self.find_tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 4px 12px; }")
         self.workspace_tabs.addTab(self.find_tabs, "Find jobs")
@@ -292,6 +296,8 @@ class MainWindow(QMainWindow):
                                            and not (self.task_coordinator.current and self.task_coordinator.current.state is TaskState.CANCELLATION_REQUESTED))
         self.cancel_background_button.setVisible(self.background_cancellable or self._background_cancelled)
         self.cancel_background_button.setEnabled(self.background_cancellable)
+        if hasattr(self, "dashboard_panel"):
+            self.dashboard_panel.update_actions()
         if hasattr(self, "filtering_panel"):
             self.filtering_panel.set_actions_enabled(enabled and self._db_available)
         if hasattr(self, "jobs_panel"):
@@ -311,7 +317,9 @@ class MainWindow(QMainWindow):
             self._threads[-1].request_cancel()
             text = "Cancelling after the current safe checkpoint; an in-flight AI request may still need to finish."
             self.task_status.setText(text)
-            if self.applications_panel.phase != "idle":
+            if self.dashboard_panel.loading:
+                self.dashboard_panel.status.setText("Cancelling dashboard refresh...")
+            elif self.applications_panel.phase != "idle":
                 self.applications_panel.message(text)
             elif self.matching_panel.phase is not MatchingPhase.IDLE:
                 self.matching_panel.operation_label.setText(text)
@@ -637,6 +645,7 @@ class MainWindow(QMainWindow):
         self._readiness_dirty = True
 
     def request_readiness(self):
+        self.dashboard_panel.invalidate()
         self.mark_readiness_dirty()
         self._readiness_requested = True
         self.maybe_refresh_workspace()
@@ -672,6 +681,7 @@ class MainWindow(QMainWindow):
 
     def invalidate_matching_workspace(self):
         self._matching_dirty = True
+        self.dashboard_panel.invalidate()
         self.matching_panel.invalidate_preflight("Canonical data or matching configuration changed")
         self.matching_panel.clear_history()
 
@@ -688,9 +698,19 @@ class MainWindow(QMainWindow):
             self._refresh_readiness()
             return
         force, self._force_workspace_refresh = self._force_workspace_refresh, False
+        if self.workspace_tabs.currentWidget() is not self.applications_panel:
+            self._pending_inactivity = None
+        if self.workspace_tabs.currentWidget() is self.dashboard_panel and self.isVisible():
+            self.dashboard_panel.refresh()
+            return
         if self.workspace_tabs.currentWidget() is self.applications_panel:
             if self.applications_panel.dirty and self._db_available:
                 self.applications_panel.refresh()
+            elif self._pending_inactivity is not None:
+                ids, epoch = self._pending_inactivity
+                self._pending_inactivity = None
+                if epoch == self.database_generation and self._db_available:
+                    self.applications_panel.review_inactive(ids=ids)
             return
         find_visible = self.workspace_tabs.currentWidget() is self.find_tabs
         matching_visible = (self.workspace_tabs.currentWidget() is self.jobs_panel
@@ -760,6 +780,29 @@ class MainWindow(QMainWindow):
                 self.open_job_detail(job_id)
             elif job_id is not None:
                 self.jobs_panel.clear_detail("Vacancy is no longer available.")
+
+    def dashboard_drill(self, key, ids):
+        """Read-only navigation to explicit snapshot populations; no work starts."""
+        if self.busy or self.closing_after_task or not self._db_available:return
+        labels = {"new":"New vacancies", "good":"Good matches (70+)", "submitted":"Submissions",
+                  "active":"Active applications", "interviews":"Upcoming interviews", "preparing":"In preparation",
+                  "ready":"Ready for submission", "inactivity":"Inactivity review", "activity_application":"Recent activity"}
+        if key in ("basic","ai"):
+            self.filtering_panel.advanced_button.setChecked(False)
+            self.filtering_panel.basic_mode.setCurrentIndex(0); self.filtering_panel.ai_mode.setCurrentIndex(0)
+            self.open_filter_selection(tuple(ids))
+        elif key == "matching":
+            self.matching_panel.advanced_button.setChecked(False); self.matching_panel.mode_combo.setCurrentIndex(0)
+            self.open_matching_selection(tuple(ids))
+        elif key in ("new","good"):
+            self._workspace_dirty=True; self._matching_dirty=True
+            self.jobs_panel.show_dashboard_population(ids, labels[key], good=key=="good")
+            self.workspace_tabs.setCurrentWidget(self.jobs_panel)
+        else:
+            self.applications_panel.show_dashboard_population(ids, labels[key], focus=ids[0] if key=="activity_application" and ids else None)
+            if key == "inactivity":self._pending_inactivity=(tuple(ids),self.database_generation)
+            self.workspace_tabs.setCurrentWidget(self.applications_panel)
+        self.maybe_refresh_workspace()
 
     def open_filter_selection(self, ids):
         if self.busy:
@@ -955,6 +998,9 @@ class MainWindow(QMainWindow):
     def _database_replaced(self):
         # Numeric IDs and the database path alone cannot identify replacement records.
         self.database_generation += 1
+        self._pending_inactivity = None
+        self.dashboard_panel.invalidate(replacement=True)
+        if self.jobs_panel.dashboard_ids is not None:self.jobs_panel.reset_filters(render=False)
         self._db_available = True
         self._pending_matching_selection = None
         self._pending_detail = None

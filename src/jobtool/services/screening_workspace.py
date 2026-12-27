@@ -11,7 +11,6 @@ from .ai_screening_config import AIScreeningConfig, AIScreeningConfigError, AISc
 from .ai_screening_provider import OpenAIScreeningProvider
 from .contracts import TaskContext
 from .filter_config import FilterConfigError, FilterConfigService, FilterRuleSet
-from .filter_rules import normalise_filter_text
 from .filtering import FilteringOptions, FilteringSummary, FilteringWorkflow
 from .jobs import SQLiteJobRepository
 from .processing_scope import ProcessingScope, ScopeKind, resolve_scope, execution_scope_label
@@ -128,8 +127,7 @@ def build_workspace(readiness: ScreeningReadiness, jobs: tuple[ScreeningJobView,
             awaits_ai = (state.deterministic_current(rule_hash) and not state.archived and not state.has_ai_decision and not state.has_ai_history
                          and state.latest_current_deterministic.state is ScreeningState.BASIC_PASSED
                          and state.state is not ScreeningState.BASIC_REJECTED
-                         and all(isinstance(value, str) and normalise_filter_text(value)
-                                 for value in (job.snapshot.title, job.snapshot.description)))
+                         and job.snapshot.ai_data_available)
         outdated = None
         if ai_config is not None:
             effective = state.effective_attempt

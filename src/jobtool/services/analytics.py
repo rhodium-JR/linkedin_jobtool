@@ -286,8 +286,8 @@ def _generation(m):
         warnings=("document_metadata_only_not_filesystem_verification","run_modes_and_resume_lineage_overlap"))
 
 
-def _activity(m):
-    q=m.query
+def _activity(m, *, query=None, operational=False):
+    q=query or m.query
     activities=[]
     def add(identity,kind,stamp,occurred=None,job=None,app=None,outcome=None,origin="native"):
         if calendar_date(stamp) is not None and q.includes(calendar_date(stamp)):
@@ -311,9 +311,14 @@ def _activity(m):
         for e in events:
             if e["event_type"] not in {x.value for x in EventType} or e["event_type"] in ("notes_updated","preparation_match_changed"):
                 continue
+            if operational and e["event_type"] in ("application_storage_assigned", "document_reserved", "generation_created"):
+                continue
+            outcome=e["new_status"] if e["new_status"] in {x.value for x in RecruitmentStatus} else None
+            if operational and e["event_type"] == "generation_finished" and e["generation_status"] in ("succeeded","partial","failed","cancelled","interrupted"):
+                outcome=e["generation_status"]
             add(f"event:{e['id']}",e["event_type"],e["recorded_at"],e["actual_occurred_at"]
                 if e["date_precision"]!="unknown" else None,app=app_id,
-                job=m.applications[app_id]["job_id"],outcome=e["new_status"] if e["new_status"] in {x.value for x in RecruitmentStatus} else None)
+                job=m.applications[app_id]["job_id"],outcome=outcome)
     # Stable UTC chronological ordering for offset timestamps, stable tie by identity.
     from datetime import datetime, timezone
     def key(a):
@@ -375,6 +380,24 @@ class AnalyticsService:
                 "backlogs_require_reviewed_configuration","current_inventory_not_historical_as_of")),
                 usage_statistics(usage_records(m,selected_query=recent),recent,total_only=True),_activity(m))
         return self._read(query,build)
+
+    def operational_dashboard(self, query, *, context=None, ai_ready=None, matching_ready=None):
+        """Round 5A operational view; existing Phase 7A reports remain unchanged."""
+        from .analytics_dashboard import build_dashboard
+        from .contracts import TaskContext
+        import sqlite3
+        context = context or TaskContext()
+        context.raise_if_cancelled()
+        def build(model):
+            model.db.set_progress_handler(lambda: int(context.cancellation_requested), 1000)
+            try:
+                return build_dashboard(model, context, ai_ready=ai_ready, matching_ready=matching_ready)
+            except sqlite3.OperationalError:
+                context.raise_if_cancelled()
+                raise
+            finally:
+                model.db.set_progress_handler(None, 0)
+        return self._read(query, build)
 
     def overview(self,query): return self.dashboard(query).summary
 

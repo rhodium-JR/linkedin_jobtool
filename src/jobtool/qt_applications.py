@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import ExitStack
 import json
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, QSignalBlocker
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QSpinBox, QFileDialog, QListWidget, QListWidgetItem,
     QSplitter, QTabWidget, QVBoxLayout, QWidget)
@@ -33,11 +34,14 @@ class ApplicationsPanel(QWidget):
         self._pending_selection_id=None; self._review_source=None; self._render_pending=False
         self._operation_serial=0
         self._folder_feedback=None
+        self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_focus=None
         layout=QVBoxLayout(self); layout.setContentsMargins(4,4,4,4); layout.setSpacing(3)
         self.metrics=label("Applications — not loaded"); self.metrics.setObjectName("section")
         metrics_row=QHBoxLayout(); metrics_row.addWidget(self.metrics,1)
         self.inactive_button=button("Review inactive applications (0)",self.review_inactive,metrics_row)
-        self.inactive_button.hide(); layout.addLayout(metrics_row)
+        self.inactive_button.hide()
+        self.dashboard_clear=button("Clear Dashboard selection",self.reset_filters,metrics_row)
+        self.dashboard_clear.hide(); layout.addLayout(metrics_row)
         row=QHBoxLayout()
         self.new=button("New manual",self.create_manual,row)
         self.from_job=button("From vacancy…",self.choose_vacancy,row)
@@ -106,7 +110,7 @@ class ApplicationsPanel(QWidget):
 
     def set_actions_enabled(self,enabled):
         self.enabled=enabled and self.phase=="idle"
-        for w in (self.new,self.from_job,self.refresh_button,self.folder_parent,self.search,self.filters,self.table,self.inactive_button):
+        for w in (self.new,self.from_job,self.refresh_button,self.folder_parent,self.search,self.filters,self.table,self.inactive_button,self.dashboard_clear):
             w.setEnabled(self.enabled)
         self.tabs.setEnabled(self.enabled and self.detail is not None and self.detail.record.id==self.current_id)
         self.preparation.preflight.setEnabled(self.enabled and self.detail is not None and not self.detail.record.archived_at)
@@ -140,6 +144,7 @@ class ApplicationsPanel(QWidget):
     def invalidate(self,*,database_replaced=False):
         self.dirty=True; self.invalidate_review("Review again after data refresh.")
         if database_replaced:
+            self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_focus=None; self.dashboard_clear.hide()
             self.service=None; self.service_db=None; self.rows=(); self.current_id=None; self.detail=None
             self._guidance.clear(); self.tracking.drafts.clear(); self.clear_detail()
             self.preparation.guidance.blockSignals(True)
@@ -205,7 +210,8 @@ class ApplicationsPanel(QWidget):
     def refresh(self,*_,identity=None):
         if self.window.busy:return
         self.dirty=False
-        target=identity if identity is not None else self.current_id
+        target=identity if identity is not None else self.dashboard_focus if self.dashboard_focus is not None else self.current_id
+        self.dashboard_focus=None
         self.invalidate_review("Application data refreshed; review again before execution.")
         def loaded(rows):
             self.rows=rows
@@ -221,9 +227,22 @@ class ApplicationsPanel(QWidget):
         if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False,failure=failed):
             self.dirty=True
 
-    def reset_filters(self):
-        self.search.clear();self.status_filter.setCurrentIndex(0);self.archive_filter.setCurrentIndex(0)
-        self.submission_filter.setCurrentIndex(0);self.score.setValue(-1);self.generation_filter.setCurrentIndex(0);self.doc_filter.setCurrentIndex(0);self.interview_filter.setCurrentIndex(0)
+    def reset_filters(self, *, render=True, include_archived=False):
+        self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_focus=None; self.dashboard_clear.hide()
+        controls=(self.search,self.status_filter,self.archive_filter,self.submission_filter,self.score,
+                  self.generation_filter,self.doc_filter,self.interview_filter)
+        with ExitStack() as stack:
+            for control in controls: stack.enter_context(QSignalBlocker(control))
+            self.search.clear(); self.status_filter.setCurrentIndex(0); self.archive_filter.setCurrentIndex(2 if include_archived else 0)
+            self.submission_filter.setCurrentIndex(0); self.score.setValue(-1); self.generation_filter.setCurrentIndex(0)
+            self.doc_filter.setCurrentIndex(0); self.interview_filter.setCurrentIndex(0)
+        if render:self.render()
+
+    def show_dashboard_population(self, ids, label, *, focus=None):
+        self.reset_filters(render=False,include_archived=True)
+        self.dashboard_ids=frozenset(ids); self.dashboard_label=label; self.dashboard_focus=focus
+        self.dashboard_clear.show(); self.dirty=True
+        self.render(load=False)
 
     def render(self,*_,identity=None,load=True):
         if self.window.busy:
@@ -238,8 +257,12 @@ class ApplicationsPanel(QWidget):
         self.inactive_button.setText(f"Review inactive applications ({len(inactive)})")
         self.inactive_button.setVisible(bool(inactive))
         filtered=[]; query=self.search.text().strip().casefold()
+        if self.dashboard_ids is not None:
+            self.metrics.setText(f"Dashboard: {self.dashboard_label} | {len(self.dashboard_ids)} snapshot applications")
         for row in self.rows:
-            a=row.application; v=a.vacancy; match,score=match_label(a,submission=bool(a.submitted and a.submission_match_json))
+            a=row.application
+            if self.dashboard_ids is not None and a.id not in self.dashboard_ids:continue
+            v=a.vacancy; match,score=match_label(a,submission=bool(a.submitted and a.submission_match_json))
             if self.archive_filter.currentIndex()==0 and a.archived_at or self.archive_filter.currentIndex()==1 and not a.archived_at:continue
             recruitment=row.recruitment
             status_filter=self.status_filter.currentText()
@@ -340,7 +363,9 @@ class ApplicationsPanel(QWidget):
         self.message(message); self._pending_document=document; self._pending_run=run
         self._pending_selection_id=identity if identity is not None else self.current_id
         self.window._workspace_dirty=True; self.window._matching_dirty=True
+        self.window.dashboard_panel.invalidate()
         if identity is not None:
+            self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_clear.hide()
             self.search.blockSignals(True);self.search.clear();self.search.blockSignals(False)
             for w in (self.status_filter,self.archive_filter,self.submission_filter,self.generation_filter,self.doc_filter,self.interview_filter):
                 w.blockSignals(True); w.setCurrentIndex(0 if w is not self.archive_filter else 2); w.blockSignals(False)
@@ -449,8 +474,10 @@ class ApplicationsPanel(QWidget):
             except ApplicationError:return service.folders.default
         self.perform("Reading application folder preference",get_parent,choose,guard=False)
 
-    def review_inactive(self):
-        candidates=tuple(row.recruitment.inactive for row in self.rows if row.recruitment and row.recruitment.inactive)
+    def review_inactive(self, *, ids=None):
+        selected_ids=None if ids is None else frozenset(ids)
+        candidates=tuple(row.recruitment.inactive for row in self.rows if row.recruitment and row.recruitment.inactive
+                         and (selected_ids is None or row.application.id in selected_ids))
         if not candidates:return
         listing=QListWidget(); listing.setMinimumHeight(180); listing.setMaximumHeight(320)
         for item in candidates:

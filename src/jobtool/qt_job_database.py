@@ -133,6 +133,8 @@ class JobDatabasePanel(QWidget):
         self.matching_rows = {}
         self.application_rows = {}
         self.stages = {}
+        self.dashboard_ids = None
+        self.dashboard_label = ""
         self._actions_enabled = False
         self.detail_job_id: int | None = None
         self._detail_state = None
@@ -324,7 +326,9 @@ class JobDatabasePanel(QWidget):
         self._apply_columns(DEFAULT_ORDER, DEFAULT_VISIBLE, DEFAULT_WIDTHS)
         self._save_columns()
 
-    def reset_filters(self, *, include_archived=False):
+    def reset_filters(self, *, include_archived=False, render=True):
+        self.dashboard_ids = None
+        self.dashboard_label = ""
         controls = (self.search, self.filter_combo, self.stage_filter, self.minimum_score,
                     self.discovery_filter, self.match_status_filter, self.hide_submitted)
         with ExitStack() as stack:
@@ -337,6 +341,16 @@ class JobDatabasePanel(QWidget):
             self.discovery_filter.setCurrentIndex(0)
             self.match_status_filter.setCurrentIndex(0)
             self.hide_submitted.setChecked(False)
+        if render:
+            self.render()
+
+    def show_dashboard_population(self, ids, label, *, good=False):
+        self.reset_filters(include_archived=True, render=False)
+        self.dashboard_ids = frozenset(ids)
+        self.dashboard_label = label
+        if good:
+            with QSignalBlocker(self.minimum_score):
+                self.minimum_score.setValue(70)
         self.render()
 
     def open_selected_links(self):
@@ -416,6 +430,8 @@ class JobDatabasePanel(QWidget):
     def _matches(self, row, mode, text, today):
         job = row.job
         state = job.state
+        if self.dashboard_ids is not None and row.job_id not in self.dashboard_ids:
+            return False
         if mode == "Archived" and not state.archived:
             return False
         if state.archived and mode not in {"Archived", "All including archived"}:
@@ -520,6 +536,8 @@ class JobDatabasePanel(QWidget):
         blocker.unblock()
         self.set_actions_enabled(self._actions_enabled)
         self.count_label.setText(f"{len(visible)} of {len(self.rows)} vacancies · Select rows for filtering, matching or details")
+        if self.dashboard_ids is not None:
+            self.count_label.setText(f"Dashboard: {self.dashboard_label} | {len(visible)} of {len(self.dashboard_ids)} snapshot vacancies | Reset filters to clear")
         if mode == "Awaiting AI screening" and any(row.awaits_ai is None for row in self.rows):
             self.count_label.setText("Awaiting AI requires validated deterministic rules. Reload configuration.")
 

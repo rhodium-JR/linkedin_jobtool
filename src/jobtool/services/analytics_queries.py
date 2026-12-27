@@ -151,7 +151,7 @@ class ReadModel:
 
     @cached_property
     def jobs(self):
-        return {r["id"]: r for r in self.db.execute("""SELECT j.id,j.company,j.country,j.location,
+        return {r["id"]: r for r in self.db.execute("""SELECT j.id,j.title,j.company,j.country,j.location,
             j.archived_at,j.first_seen, (m.job_id IS NOT NULL) imported
             FROM jobs j LEFT JOIN (SELECT DISTINCT job_id FROM migration_ledger) m ON m.job_id=j.id""")}
 
@@ -232,7 +232,7 @@ class ReadModel:
         q = self.query
         result = {}
         # Historical vacancy attributes come exclusively from the application snapshot.
-        for r in self.db.execute("""SELECT id,job_id,snapshot_job_id,snapshot_origin,company_snapshot,
+        for r in self.db.execute("""SELECT id,storage_key,job_id,snapshot_job_id,snapshot_origin,company_snapshot,title_snapshot,
                 country_snapshot,location_snapshot,snapshot_version_id,status,archived_at,created_at,
                 applied_at,submission_date_precision,submission_recorded_at,
                 CASE WHEN json_valid(submission_match_json) THEN CASE WHEN json_type(submission_match_json,'$.score')='integer'
@@ -262,7 +262,9 @@ class ReadModel:
         for r in self.db.execute("""SELECT id,application_id,document_id,event_type,actual_occurred_at,
                 recorded_at,date_precision,previous_status,new_status,
                 CASE WHEN event_type='submission_corrected' AND json_valid(metadata_json)
-                     THEN json_extract(metadata_json,'$.reversed') END reversed
+                     THEN json_extract(metadata_json,'$.reversed') END reversed,
+                CASE WHEN event_type='generation_finished' AND json_valid(metadata_json)
+                     THEN json_extract(metadata_json,'$.status') END generation_status
                 FROM application_events ORDER BY application_id,id"""):
             if r["application_id"] in self.applications:
                 result[r["application_id"]].append(r)
