@@ -574,3 +574,52 @@ identity rechecks; unrelated recorded verification is preserved. No automatic
 scraping, screening, matching, generation, compilation or submission.
 Database schema remains v5. Database relocation, coordinated backup/storage
 management, packaging and other deferred work are outside Round 6A.
+
+## Alpha round 6B — coordinated backup, recovery and storage (#10)
+
+Settings adds **Backup & storage**, also reachable from the Database menu. The
+existing SQLite-only backup/restore and legacy import remain supported. A distinct
+standard unencrypted `.jobtool.zip` v1 archive supports database, configuration,
+and complete workspace coverage. See [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md)
+for the exact format, privacy, bounds and practical recovery instructions.
+Canonical schema stays v5. Backups are made through the global task gate and
+SQLite backup API, not copying a live WAL database. Managed roots come from
+canonical application associations and validated legacy identity folders, not
+the current preferred parent alone. File inventories, hashes, second reads,
+database data-version checks, and canonical document/run verification detect
+missing or changed data. Incomplete coverage is distinct from corrupt or
+unsupported archives; incomplete complete-workspace archives cannot be activated
+as complete restores. Optional previous letters require explicit inclusion.
+Only supported private configuration and allowlisted non-secret settings are
+included. Raw dotenv, credentials, browser authentication, old backups and
+readiness metadata are excluded; new Settings dotenv backups retain only
+supported non-secret values.
+
+Restoration prepares validated copies into new unused paths and stages supported
+configuration replacement with conflict hashes and protective versions. The
+existing database remains intact. Stable application keys, folder labels and
+original logical root fingerprints are retained in staged canonical associations
+(`logical_root_hash` optional metadata, no schema change), keeping immutable
+document and generation provenance valid after a physical move. No in-place
+rewriting of artefacts or old DB, no merging, no silent folder adoption. Selective
+configuration groups are supported; interdependent managed document/database
+contents are restored together. External tool executable paths require reselection;
+environment-controlled settings and credentials remain local. A private
+`user_data/active_database.json` routes the new database after validation; every
+workspace uses the same replacement-generation guard and invalidates stale plans.
+Existing folders may be relocated as a verified coherent set; changing the
+preferred parent for future applications remains independent.
+
+Activation is an individually atomic, journalled roll-forward sequence, not a
+multi-file transaction. The private pending record blocks normal workflows on
+startup or after failure; explicitly recover a previously authorised plan only
+when the staged files and current targets match their expected hashes. External
+conflicts require review rather than arbitrary overwrite or deletion. Cancellation
+is cooperative during copy/verification, unavailable during activation; workers
+report files/bytes and completion. Originals and unadopted staging copies remain
+for inspection. Backups/relocations assume one application instance and closed
+external writers; cryptographic authenticity/encryption and arbitrary external
+folders are not supported. Automatic backup defaults disabled, optionally daily,
+weekly or monthly in idle intervals, with a separate conservative auto-only
+retention group and failed-attempt throttling. No continuous scheduler, cloud
+sync, live provider requests, schema migration or packaging in this round.

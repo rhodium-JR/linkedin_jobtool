@@ -38,6 +38,7 @@ from .services.screening_workspace import read_workspace
 from .services.contracts import ProgressEvent, TaskContext
 from .services.search_config import SearchConfigError, SearchConfigService
 from .services.tasks import TaskCoordinator, TaskResult, TaskState
+from .services import workspace_maintenance, backup_schedule
 from profile_config import resolve_linkedin_profile_dir
 
 
@@ -51,21 +52,28 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("LinkedIn Job Tool")
         self.resize(1040, 700)
+        self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+        self.application_output_root = Path(application_output_root) if application_output_root is not None else self.project_root / 'Applications'
+        self.maintenance_blocked = workspace_maintenance.pending(self.project_root).exists()
         self.db_path = Path(database_path) if database_path is not None else default_data_dir() / "jobtool.sqlite3"
         startup_error = None
         startup_existing = False
         startup_upgrade = False
         try:
-            version = database_schema_version(self.db_path)
-            startup_existing = version is not None
-            startup_upgrade = version is not None and version < SCHEMA_VERSION
-            if not startup_existing:
-                initialize(self.db_path)
+            if self.maintenance_blocked:
+                startup_error='Interrupted maintenance: open Settings > Backup & storage to recover.'
+            else:
+                if database_path is None:self.db_path=workspace_maintenance.active_database(self.project_root,self.db_path)
+                version = database_schema_version(self.db_path)
+                startup_existing = version is not None
+                startup_upgrade = version is not None and version < SCHEMA_VERSION
+                if not startup_existing:
+                    initialize(self.db_path)
         except (sqlite3.Error, OSError, ValueError) as exc:
             startup_error = f"Canonical database unavailable ({type(exc).__name__})"
+            if workspace_maintenance.pointer(self.project_root).exists():self.maintenance_blocked=True
         self.task_coordinator = TaskCoordinator()
-        self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
-        self.verification = VerificationStore(self.db_path.parent / METADATA_NAME)
+        self.verification = VerificationStore(self.db_path.with_name(self.db_path.name+'.readiness.json') if workspace_maintenance.pointer(self.project_root).exists() else self.db_path.parent / METADATA_NAME)
         self._readiness_dirty = True
         self._readiness_requested = False
         self._force_workspace_refresh = False
@@ -149,6 +157,7 @@ class MainWindow(QMainWindow):
         self.database_menu.addAction("Import legacy databases", self.import_databases)
         self.database_menu.addAction("Create backup", self.backup)
         self.database_menu.addAction("Restore backup", self.restore)
+        self.database_menu.addAction("Backup & storage", lambda:self.open_settings('Backup & storage'))
         self.database_button.setMenu(self.database_menu)
         heading_row.insertWidget(1, self.database_button)
         self.cancel_task_button = QPushButton("Cancel scrape")
@@ -245,8 +254,10 @@ class MainWindow(QMainWindow):
             QScrollBar::add-page, QScrollBar::sub-page { background:#202530; }
             QHeaderView::section { background:#252c38; padding:6px; border:0; }
         """)
-        self.load_searches()
+        if not self.maintenance_blocked:self.load_searches()
         self.update_actions()
+        self.backup_timer=QTimer(self);self.backup_timer.setInterval(60_000);self.backup_timer.timeout.connect(self.check_automatic_backup);self.backup_timer.start()
+        QTimer.singleShot(2000,self.check_automatic_backup)
         if startup_existing:
             self.run_background("Backing up and upgrading canonical database…" if startup_upgrade else "Validating canonical database…",
                                 lambda _context: initialize(self.db_path), None,
@@ -307,13 +318,14 @@ class MainWindow(QMainWindow):
 
     def update_actions(self):
         enabled = not self.busy and not self.closing_after_task
-        self.database_button.setEnabled(enabled)
+        self.database_button.setEnabled(enabled and not self.maintenance_blocked)
+        self.readiness_button.setEnabled(not self.maintenance_blocked)
         self.settings_button.setEnabled(enabled)
         self.readiness_settings.setEnabled(enabled)
         self.search_settings_button.setEnabled(enabled)
         if self.settings_dialog is not None and self.settings_dialog.isVisible():self.settings_dialog.update_actions()
         for action in self.database_menu.actions():
-            action.setEnabled(enabled)
+            action.setEnabled(enabled and not self.maintenance_blocked)
         scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
         for button in (self.select_all_button, self.start_selected_button, self.start_all_button):
             button.setEnabled(scrape_enabled)
@@ -334,7 +346,8 @@ class MainWindow(QMainWindow):
             self.matching_panel.set_actions_enabled(enabled and self._db_available)
         if hasattr(self, "applications_panel"):
             self.applications_panel.set_actions_enabled(enabled and self._db_available)
-            self.workspace_tabs.tabBar().setEnabled(self.applications_panel.phase == "idle")
+            self.workspace_tabs.setEnabled(not self.maintenance_blocked)
+            self.workspace_tabs.tabBar().setEnabled(self.applications_panel.phase == "idle" and not self.maintenance_blocked)
 
     def _set_actions_enabled(self, _enabled):
         self.update_actions()
@@ -429,7 +442,8 @@ class MainWindow(QMainWindow):
             if self.applications_panel.dialog(self.applications_panel.tracking.close_check,
                                               require_visible=False,declined=False):
                 self.applications_panel.tracking.drafts.clear()
-                try:self.interface_preferences.save()
+                try:
+                    if not self.maintenance_blocked:self.interface_preferences.save()
                 except (ValueError,OSError):self.task_status.setText("Interface preferences could not be saved")
                 event.accept()
             else:
@@ -738,6 +752,41 @@ class MainWindow(QMainWindow):
             self.settings_dialog=None;dialog.deleteLater();self.update_actions();self.maybe_refresh_workspace()
         dialog.finished.connect(finished);dialog.show();dialog.open_category(category,key)
 
+    def block_maintenance(self):
+        self.maintenance_blocked=True;self._db_available=False
+        self.task_status.setText('Maintenance recovery required. Normal workspace operations disabled.')
+        self.update_actions()
+
+    def maintenance_completed(self,path):
+        """Switch every workspace through the existing replacement generation guard."""
+        from PySide6.QtCore import QSettings
+        if path is not None:self.db_path=Path(path)
+        elif self.maintenance_blocked:self.db_path=workspace_maintenance.active_database(self.project_root,self.db_path)
+        self.maintenance_blocked=False
+        if path is not None:
+            self.verification=VerificationStore(self.db_path.with_name(self.db_path.name+'.readiness.json'))
+        self.jobs_panel._column_settings=QSettings(str(self.db_path)+'.columns.ini',QSettings.Format.IniFormat,self.jobs_panel)
+        self.jobs_panel._load_columns()
+        self._database_replaced()
+        self.interface_preferences=InterfacePreferences(self);self.interface_preferences.restore()
+        self.load_searches()
+        from .services.settings_config import MATERIAL_KEYS, REQUEST_FIELDS
+        self.applications_panel.preparation.reload_defaults(tuple(MATERIAL_KEYS.values())+tuple('APPLICATION_'+f for f in ('MODEL',*REQUEST_FIELDS)))
+        self.mark_readiness_dirty();self.task_status.setText('Maintenance completed; workspace ready for local inspection.')
+
+    def check_automatic_backup(self):
+        if (not self.isVisible() or self.busy or self.closing_after_task or self.maintenance_blocked
+                or not self._db_available or self.settings_dialog is not None):return
+        try:
+            config=backup_schedule.load(self.project_root)
+            if not backup_schedule.due(config):return
+        except (ValueError,OSError,TypeError):
+            self.task_status.setText('Automatic backup settings unavailable; review Backup & storage.')
+            return
+        def done(result):
+            self.task_status.setText('Automatic backup verified' if result.state is TaskState.SUCCEEDED else 'Automatic backup incomplete or failed; inspect Backup & storage.')
+        self.run_background('Automatic workspace backup',lambda ctx:backup_schedule.run_automatic(self.project_root,self.db_path,self.application_output_root,ctx),None,cancellable=True,result_callback=done)
+
     def configuration_saved(self,key,fields=()):
         """Invalidate affected plans; readiness identities preserve unrelated verification."""
         self.mark_readiness_dirty();self.dashboard_panel.invalidate();self.analytics_panel.invalidate()
@@ -755,6 +804,7 @@ class MainWindow(QMainWindow):
 
     def maybe_refresh_workspace(self, *_, force=False):
         self._force_workspace_refresh |= force
+        if self.maintenance_blocked:return
         if self.settings_dialog is not None and self.settings_dialog.isVisible():return
         if self.busy or self.closing_after_task:
             return

@@ -1278,3 +1278,64 @@ closing. No paid request, live scraping or automatic processing.
   changes are preserved locally without attempting a workaround. Issue #10
   remains open for review. No live calls, production/private data edits or
   new schema migrations. Round 6B has not started.
+
+## Alpha round 6B - Coordinated backups and storage management (#10)
+
+Implemented against main baseline 3a7d309424b74fdbc4702408691574034ef6b196.
+Canonical schema remains version 5. The original raw SQLite backup and restore
+workflow remains available; no production/private data or live AI/scraping calls
+were used in verification.
+
+- New `services/workspace_backup.py`: versioned standard ZIP archives, online
+  SQLite snapshot, selectable database/configuration/complete coverage, explicit
+  private-file inventory, optional previous letters, managed application trees,
+  portable logical root mapping, file checksums, bounded safe verification and
+  cooperative cancellation/progress. Incomplete archives are clearly identified;
+  corrupt, unsupported and unsafe archives cannot be activated. Known credentials
+  are excluded, but the archives are not encrypted or authenticated.
+- `services/workspace_maintenance.py`: stage verified restoration to unused
+  paths before default-Cancel explicit activation; preserve original database and
+  application directories. Map managed roots to new unique subdirectories without
+  rewriting immutable document/generation snapshots. Selective configuration
+  restore uses current installation locations; non-secret dotenv settings merge,
+  process environment wins, external executable paths require deliberate review.
+  Durable activation journal and active DB pointer protect against partial
+  activation; unresolved recovery blocks normal tasks, permits explicit checked
+  roll-forward; no automatic deletion or destructive rollback. Database and
+  managed application folder relocation preserve source copies and require
+  protective backup and source rechecks before activation.
+- `services/backup_schedule.py`: opt-in in-app idle scheduling, complete-success
+  timestamps, retry throttle, bounded history/verification, auto-only verified
+  retention. No OS scheduler or backup when the application is closed. Automatic
+  archives omit historical letters; unsupported arbitrary Python and unmanaged
+  external assets are reported rather than recursively swept into archives.
+- `qt_backup.py`, `qt_settings.py`, `ui.py`: Backup & storage Settings category and
+  Database menu shortcut; worker-backed create, inspect, verify, stage, recovery,
+  relocation, and scheduling with global task gates and database generation
+  guards. Existing Settings dotenv backups now contain allowlisted non-secret
+  settings only; existing older private backups are not modified.
+- `.gitignore` protects archive/partial and readiness paths. See the new
+  BACKUP_AND_RECOVERY.md for inventory, restore/relocation and recovery procedures
+  and limitations. README.md and DESKTOP_APP_SPEC.md updated.
+- `tests/test_workspace_backup.py` covers portable round trips, corrupt/unsafe
+  archives, cancellation, configuration-only and legacy restoration, schedule
+  retention, durable journal recovery, original-copy preservation, native UI
+  and representative workload. Updated existing Settings and UI tests.
+- Native Windows Qt verification: two tests passed at effective 300% scale;
+  screenshots at 820 x 600, 1040 x 700 and 1248 x 704 logical pixels, including
+  scheduling and default-Cancel activation dialogue. Additional min-size test
+  at 375% scale: one passed, 17 deselected. Representative synthetic workload:
+  10,000 vacancies and versions, eight managed applications and 2 MiB editable
+  document, archive 2,013,853 bytes; create 3.333 s, verify 0.655 s, restore staging
+  4.868 s, activation 0.785 s; maximum GUI heartbeat gap 0.075 s. Timings are
+  illustrative, not guarantees for production storage.
+- Final complete regression: 1,119 passed, 3 skipped, zero failures in
+  457.66 seconds. Skips are unchanged: native MiKTeX unavailable (exit
+  3221226505), Windows symbolic-link creation denied, Windows junction creation
+  denied. Final offscreen benchmark: create 2.350 s, verify 0.416 s, restore
+  stage 4.047 s, activate 0.660 s, maximum GUI heartbeat gap 0.065 s.
+- Git diff whitespace check clean (line-ending notices only). HEAD and
+  origin/main remain at 3a7d309424b74fdbc4702408691574034ef6b196, independently
+  verified against GitHub main. Managed read-only `.git` prevents commit/push;
+  implemented changes remain in the working tree. Issue #10 stays open for
+  review. Round 7 has not started.

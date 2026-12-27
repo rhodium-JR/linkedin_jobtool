@@ -60,6 +60,7 @@ def test_database_dropdown_actions_and_global_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(MainWindow, "import_databases", lambda self: calls.append("import"))
     monkeypatch.setattr(MainWindow, "backup", lambda self: calls.append("backup"))
     monkeypatch.setattr(MainWindow, "restore", lambda self: calls.append("restore"))
+    monkeypatch.setattr(MainWindow, "open_settings", lambda self, category='General', key=None: calls.append(category))
     app, window = make_window(tmp_path, monkeypatch)
     try:
         button = window.database_button
@@ -67,12 +68,12 @@ def test_database_dropdown_actions_and_global_gate(tmp_path, monkeypatch):
         menu = button.menu()
         assert menu is window.database_menu
         assert [action.text() if not action.isSeparator() else None for action in menu.actions()] == [
-            "Refresh database", "Open database location", None, "Import legacy databases", "Create backup", "Restore backup"]
+            "Refresh database", "Open database location", None, "Import legacy databases", "Create backup", "Restore backup", "Backup & storage"]
         actions = [action for action in menu.actions() if not action.isSeparator()]
         assert all(action.isEnabled() for action in actions)
         for action in actions:
             action.trigger()
-        assert calls == [("refresh", True), "location", "import", "backup", "restore"]
+        assert calls == [("refresh", True), "location", "import", "backup", "restore", "Backup & storage"]
         calls.clear()
         task = window.task_coordinator.reserve_external("Synthetic scrape")
         try:

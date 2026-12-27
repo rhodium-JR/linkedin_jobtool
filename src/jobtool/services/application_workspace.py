@@ -85,8 +85,8 @@ class ApplicationWorkspace:
         """Select the permanent root for this operation; never relocate prior records."""
         binding = self.folders.binding(identity) if identity is not None else None
         if binding != self._binding:
-            if binding and self._binding and (binding.application_id, binding.storage_key, binding.root, binding.directory) == (
-                    self._binding.application_id, self._binding.storage_key, self._binding.root, self._binding.directory):
+            if binding and self._binding and (binding.application_id, binding.storage_key, binding.root, binding.directory, binding.logical_root_hash) == (
+                    self._binding.application_id, self._binding.storage_key, self._binding.root, self._binding.directory, self._binding.logical_root_hash):
                 self.generation.store.binding = binding
                 self._binding = binding
             else:

@@ -51,3 +51,8 @@ maintenance/testing.py
 # Private readiness verification (also when an alternative database is configured)
 workspace-readiness.json
 workspace-readiness-*.tmp
+
+# Private coordinated backups and maintenance staging
+*.jobtool.zip
+*.jobtool-partial
+*.readiness.json

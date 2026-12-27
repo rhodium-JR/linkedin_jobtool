@@ -63,7 +63,7 @@ ITEMS = (
     *(ConfigItem(stage,'Applications',f'{stage} – {contract.filename.removesuffix(".txt")}',f'prompts/application_pipeline/{contract.filename}',f'examples/application_pipeline/{contract.filename}', description='Application pipeline instruction; input-role markers are validated.') for stage,contract in PROMPT_CONTRACTS.items()),
 )
 BY_KEY = {i.key:i for i in ITEMS}
-CATEGORIES = ('General','Scraping','Filtering','Matching','Applications','AI configuration','Prompt Manager','Appearance and preferences')
+CATEGORIES = ('General','Scraping','Filtering','Matching','Applications','AI configuration','Prompt Manager','Appearance and preferences','Backup & storage')
 
 
 def _safe_path(path, *, missing=True):
@@ -161,6 +161,19 @@ def _backup(root, target, raw):
     _safe_path(directory); directory.mkdir(parents=True,exist_ok=True)
     relative=target.relative_to(Path(root).absolute()).as_posix()
     ident=next((i.key for i in ITEMS if i.local==relative),{'.env':'dotenv','user_data/application_tools.json':'tools','user_data/interface_preferences.json':'interface'}.get(relative,'config'))
+    if relative=='.env':
+        # Preserve only explicitly supported non-secret settings, not another
+        # plaintext copy of the credential-bearing dotenv file.
+        import json
+        from dotenv.parser import parse_stream
+        parsed=list(parse_stream(StringIO(decode(raw))))
+        if any(b.error for b in parsed):raise SettingsError('Malformed .env; edit externally')
+        values={b.key:b.value for b in parsed if b.key}
+        allowed={p+'_'+f for p in AI_PREFIXES for f in ('MODEL',*REQUEST_FIELDS)}|set(MATERIAL_KEYS.values())|{'LINKEDIN_PROFILE_DIR'}
+        keys={os.environ.get('OPENAI_API_KEY'),values.get('OPENAI_API_KEY')}-{None,''}
+        safe={k:v for k,v in values.items() if k in allowed and isinstance(v,str) and '${' not in v
+              and not any(key==v or len(key)>=8 and key in v for key in keys)}
+        raw=json.dumps({'version':1,'settings':safe},ensure_ascii=False).encode('utf-8')
     timestamp=datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
     path=directory/f'{ident}_{timestamp}_{uuid4().hex[:6]}.bak'
     _atomic(path,raw)
@@ -187,7 +200,7 @@ def safe_save(root, snapshot, text, *, validator=lambda _:None, create_override=
     raw=encode(text,current if current is not None else snapshot.raw)
     if len(raw)>MAX_TEXT_BYTES:raise SettingsError('Configuration is too large')
     if current is not None and raw==current:return None
-    # Back up the exact previous bytes before the replace, including external edits.
+    # Preserve previous bytes, except dotenv which retains only non-secret settings.
     backup=_backup(root,target,current) if current is not None else None
     if read_bytes(target)!=current or read_bytes(snapshot.path)!=source_current:
         raise EditConflict('The configuration changed while saving; reload or retry.')

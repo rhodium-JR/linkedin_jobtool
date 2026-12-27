@@ -108,7 +108,7 @@ The managed application folder contains immutable generation runs, registered do
 
 The optional compiler service initially supports directly configured MiKTeX `pdflatex` only. No compiler or editor is required for tracking or generation. Compiler presence is not evidence that compilation works; verify with a harmless synthetic document before relying on it. The local compiler and packages must already be installed and trusted. Compilation uses a restricted self-contained LaTeX subset, disables shell escape and package installation, uses bounded passes/time and isolates the working directory. It is **not an operating-system filesystem sandbox**; explicit safety acknowledgement is required. External assets, arbitrary command strings, XeLaTeX, LuaLaTeX and latexmk are not supported in this phase. Compiler diagnostics and temporary files remain private. The installed MiKTeX could not be successfully invoked in the managed development sandbox, so native successful compilation remains to be verified.
 
-Back up both the SQLite database and the entire configured private application storage root. A database-only backup does not contain generated documents, working copies, PDFs, logs or frozen inputs. Restoring an older database can leave unmatched private folders; do not rename, delete or automatically adopt them by employer/title label. Recovery verifies canonical storage identities and fingerprints and only settles explicitly authorised recoverable publication. The full coordinated backup and restore interface is deferred.
+Back up both the SQLite database and the associated managed application folders. A database-only backup does not contain generated documents, working copies, PDFs, logs or frozen inputs. Restoring an older database can leave unmatched private folders; do not rename, delete or automatically adopt them by employer/title label. Recovery verifies canonical storage identities and fingerprints and only settles explicitly authorised recoverable publication. For coordinated backups and relocation use **Settings > Backup & storage** (Round 6B).
 
 ## Historical application-generation pipeline (reference only)
 
@@ -260,7 +260,7 @@ resolvers; it never copies every shipped example or changes canonical records.
 
 - **General** shows the database/schema, configuration root, readiness and
   parent for new application folders. Changing the parent affects future folders
-  only. Open the directories directly; database relocation remains deferred.
+  only. Open the directories directly; validated database relocation is in Backup & storage.
 - **Scraping** manages the existing search triples (name, country, full LinkedIn
   search URL) and browser-profile path. Duplicate/edit/reorder/remove searches;
   the URL retains its supported query parameters. Profile settings use
@@ -295,8 +295,30 @@ resolvers; it never copies every shipped example or changes canonical records.
 Save explicitly. Editors check external changes before overwrite, retain failed
 unsaved drafts, and create timestamped backups in ignored `user_data/cfg_backups/`.
 For text/literal files, use **Backup history** to load a previous draft and save
-it deliberately. Dotenv backups preserve existing private values, potentially
-including the API key; protect this directory along with `.env`. Closing or
+it deliberately. Older Round 6A dotenv backups may contain the API key; new
+Round 6B backups retain supported non-secret settings only. Protect the old
+backups directory along with `.env`. Closing or
 switching a dirty editor asks before discarding. Saving changes readiness and
 expires affected reviews without running or reassessing anything. Full
 configuration precedence and supported keys are in DESKTOP_APP_SPEC.md.
+
+## Alpha round 6B: coordinated backup and storage
+
+Open **Settings > Backup & storage** or **Database > Backup & storage** to create
+database-only, configuration-only or complete workspace `.jobtool.zip` archives,
+verify them, and inspect backup history. Complete backups include recognised
+managed folders across their stored application roots; missing required files
+are explicitly reported. Archives are unencrypted and contain private material;
+protect the destination. API credentials, raw `.env`, browser sessions and
+unrelated files are excluded. Automatic backup is opt-in, runs only while idle,
+and retains only the configured number of successful automatic backups within
+its own destination/type group.
+
+Restore to unused database and storage destinations, review configuration
+conflicts and explicitly accept the validated copy. Original database and
+application folders remain in place. Database and managed-folder relocation
+also use copy/verify/activate rather than moving or deleting originals. A durable
+maintenance journal blocks normal processing after interrupted activation; use
+the recovery action in Backup & storage. See [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md)
+for the complete privacy, transfer, recovery and format guide. No Windows installer
+is introduced in this round.

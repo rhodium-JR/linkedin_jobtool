@@ -19,6 +19,7 @@ class StorageBinding:
     root: Path = field(repr=False)
     directory: str = field(repr=False)
     requires_existing: bool = False
+    logical_root_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -39,13 +40,16 @@ def _binding(row, application):
         value = json.loads(row)
         root = Path(value["root"])
         name = value["directory"]
+        logical = value.get("logical_root_hash")
+        if logical is not None and (not isinstance(logical, str) or len(logical) != 64 or any(c not in '0123456789abcdef' for c in logical)):
+            raise ValueError
         if (value["version"] != 1 or value["storage_key"] != application.storage_key
                 or not root.is_absolute() or ".." in root.parts or not isinstance(name, str)
                 or not name or name != name.strip(" .") or _INVALID.search(name)
                 or _RESERVED.match(name) or name in {".", ".."}
                 or _units(root / name / "runs" / ("0"*36) / "P10_final_cover_letter.tex") > MAX_WINDOWS_PATH_UNITS):
             raise ValueError
-        return StorageBinding(application.id, application.storage_key, root, name)
+        return StorageBinding(application.id, application.storage_key, root, name, logical_root_hash=logical)
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise StorageError("Invalid stored application folder association") from None
 

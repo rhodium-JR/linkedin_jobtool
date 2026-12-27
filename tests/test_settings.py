@@ -94,7 +94,8 @@ def test_prompt_validation_unicode_backup_conflict(root,monkeypatch):
 def test_independent_ai_settings_and_precedence(root,monkeypatch):
     snap=env_snapshot(root);original=snap.raw
     new=replace_env(snap.text,{'FILTER_MODEL':'synthetic-filter','MATCHING_MODEL':'synthetic-matching','APPLICATION_MODEL':'synthetic-generation','FILTER_MAX_ATTEMPTS':'2','MATCHING_MAX_ATTEMPTS':'4','APPLICATION_TIMEOUT_SECONDS':'300'})
-    backup=safe_save(root,snap,new);assert backup.read_bytes()==original
+    backup=safe_save(root,snap,new);assert b'synthetic-credential-1234' not in backup.read_bytes()
+    assert json.loads(backup.read_bytes())=={'version':1,'settings':{}}
     values,credential=env_values(root);assert credential and 'synthetic-credential-1234' not in repr(values)
     assert values['FILTER_MODEL']==('synthetic-filter','Private .env')
     config=AIScreeningConfigService(root).load();assert config.model=='synthetic-filter' and config.settings.max_attempts==2

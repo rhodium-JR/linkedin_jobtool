@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QFileDialog,QFormLayout,QHBoxLayout,QInputDialog,
-    QLineEdit,QListWidget,QMessageBox,QPlainTextEdit,QScrollArea,QVBoxLayout,QWidget)
+    QLineEdit,QListWidget,QMessageBox,QPlainTextEdit,QScrollArea,QVBoxLayout,QWidget,QProgressBar)
 from .qt_settings_editors import LiteralEditor,label,button,yes,open_path
 from .services.settings_config import (AI_PREFIXES,MATERIAL_KEYS,ITEMS,BY_KEY,CATEGORIES,SettingsError,FileSnapshot,
     load_item,safe_save,backup_versions,read_bytes,decode,validate_item,parse_rules,parse_searches,edit_rules,edit_searches,
@@ -18,6 +18,7 @@ from .services.application_compilation import CompilerSettings
 from .services.tasks import TaskState
 from .data import database_schema_version
 from .qt_preferences import FLAGS
+from .qt_backup import BackupPanel
 
 
 class SettingsDialog(QDialog):
@@ -27,21 +28,25 @@ class SettingsDialog(QDialog):
         self.loading=False;self.snapshot=None;self.item=None;self.editor=None;self._baseline=None;self.category='';self._choice='';self.fields={}
         outer=QVBoxLayout(self);outer.setContentsMargins(9,9,9,9);outer.setSpacing(5)
         heading=label('Settings');heading.setObjectName('heading');outer.addWidget(heading)
-        main=QHBoxLayout();outer.addLayout(main,1);self.sidebar=QListWidget();self.sidebar.setFixedWidth(164);self.sidebar.addItems((*CATEGORIES[:-1],"Appearance & prefs"));self.sidebar.item(len(CATEGORIES)-1).setToolTip(CATEGORIES[-1]);self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);main.addWidget(self.sidebar)
+        main=QHBoxLayout();outer.addLayout(main,1);self.sidebar=QListWidget();self.sidebar.setFixedWidth(164);self.sidebar.addItems(tuple("Appearance & prefs" if c=='Appearance and preferences' else c for c in CATEGORIES));self.sidebar.item(CATEGORIES.index('Appearance and preferences')).setToolTip('Appearance and preferences');self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);main.addWidget(self.sidebar)
         right=QVBoxLayout();main.addLayout(right,1);self.section=label();self.section.setObjectName('section');right.addWidget(self.section)
         self.choice=QComboBox();right.addWidget(self.choice);self.choice.currentIndexChanged.connect(self.switch_choice)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QScrollArea.Shape.NoFrame);right.addWidget(self.scroll,1)
         self.status=label();outer.addWidget(self.status)
+        self.maintenance_progress=QProgressBar();self.maintenance_progress.setRange(0,0);self.maintenance_progress.hide();outer.addWidget(self.maintenance_progress)
         footer=QHBoxLayout();outer.addLayout(footer);self.revert_button=button('Revert draft',self.revert,footer);footer.addStretch()
+        self.cancel_maintenance=button('Cancel operation',window.request_background_cancellation,footer);self.cancel_maintenance.hide()
         self.save_button=button('Save',lambda:self.save(),footer);self.close_button=button('Close',self.reject,footer);self.sidebar.currentRowChanged.connect(self.switch_category)
 
     def open_category(self,category='General',key=None):
+        if self.window.maintenance_blocked:category='Backup & storage'
         if category not in CATEGORIES:category='General'
         with QSignalBlocker(self.sidebar):self.sidebar.setCurrentRow(CATEGORIES.index(category))
         self.load_category(category,key)
 
     def switch_category(self,index):
         if index<0 or self.loading:return
+        if self.window.maintenance_blocked:return
         if not self.discard():
             with QSignalBlocker(self.sidebar):self.sidebar.setCurrentRow(CATEGORIES.index(self.category))
             return
@@ -102,6 +107,8 @@ class SettingsDialog(QDialog):
         elif key=='evidence':self.evidence_loaded()
         elif key=='application_prompts':
             layout=self.body();layout.addWidget(label('Application generation prompts P01–P10 are managed in Prompt Manager.'));button('Open Prompt Manager',lambda:self.open_category('Prompt Manager','P01'),layout);layout.addStretch();self.status.clear();self.update_actions()
+        elif key=='Backup & storage':
+            layout=self.body();layout.addWidget(BackupPanel(self));self.update_actions()
         else:self.appearance_loaded()
 
     def run(self,description,work,loaded,*,failure=None):
@@ -182,7 +189,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(label(f'Schema version: {version if version is not None else "Unavailable"} | Desktop alpha (Round 6A)'))
         layout.addWidget(label('Workspace readiness: '+self.window.readiness_button.text()))
         button('Change parent for new applications',lambda:self.choose_parent(parent),layout)
-        layout.addWidget(label('Existing application folders and document registrations remain unchanged. Database relocation is deferred.'))
+        layout.addWidget(label('Changing this parent affects new application folders only. Use Backup & storage to relocate existing folders or the database.'))
         layout.addStretch();self.status.setText('Read-only workspace information.');self.update_actions()
 
     def choose_parent(self,current):
@@ -268,7 +275,9 @@ class SettingsDialog(QDialog):
         self.update_actions()
     def update_actions(self):
         active=not self.loading and not self.window.busy
-        self.sidebar.setEnabled(active);self.choice.setEnabled(active);self.scroll.setEnabled(active);self.close_button.setEnabled(active)
+        self.sidebar.setEnabled(active and not self.window.maintenance_blocked);self.choice.setEnabled(active);self.scroll.setEnabled(active);self.close_button.setEnabled(active)
+        self.cancel_maintenance.setVisible(self.category=='Backup & storage' and (self.window.background_cancellable or self.window.cancellation_requested));self.cancel_maintenance.setEnabled(self.window.background_cancellable)
+        self.maintenance_progress.setVisible(self.category=='Backup & storage' and self.loading)
         example=bool(self.snapshot and self.snapshot.origin is SourceOrigin.EXAMPLE and self.editor is not None)
         self.save_button.setEnabled(active and self._baseline is not None and (self.dirty() or example or self._choice=='Appearance and preferences' and self.window.interface_preferences.problem))
         self.revert_button.setEnabled(active and self.dirty())

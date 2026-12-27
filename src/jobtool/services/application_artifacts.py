@@ -358,7 +358,8 @@ class ApplicationArtifactStore:
         self.binding = binding
         if binding is None:
             _path_check(self.root, directory=True, missing=True)
-        self.root_hash = text_fingerprint(os.path.normcase(str(self.root)))
+        # Verified relocation preserves the logical origin of immutable records.
+        self.root_hash = (binding.logical_root_hash if binding else None) or text_fingerprint(os.path.normcase(str(self.root)))
 
     def application_directory(self, application, *, create=False):
         if not _KEY.fullmatch(application.storage_key):
