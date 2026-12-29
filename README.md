@@ -1,8 +1,10 @@
-# LinkedIn Job Scraping and Application Tool
+# LinkedIn Job Tool
 
-A local Python workflow for collecting job listings, filtering them, assessing suitability and preparing application documents.
+A local Windows desktop application for collecting job listings, filtering them, assessing suitability and preparing application documents.
 
-## First-time setup
+**Packaged beta (end users):** extract the complete portable Windows x64 release and launch `LinkedInJobTool.exe`. No Python installation is required. See [PORTABLE_WINDOWS.md](PORTABLE_WINDOWS.md) for private workspace selection, existing installation compatibility, prerequisites, build and safe upgrade instructions.
+
+## Development from source — first-time setup
 
 1. Install Python 3.10+ and Chrome. Create the project-only virtual environment from an installed Python launcher/runtime: `py -3.12 -m venv .venv` (or replace `3.12` with an installed compatible version). This is the only setup command that uses the system Python; all subsequent Python and pip commands must use `.venv\Scripts\python.exe`.
 2. Install project dependencies with `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
@@ -322,3 +324,9 @@ maintenance journal blocks normal processing after interrupted activation; use
 the recovery action in Backup & storage. See [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md)
 for the complete privacy, transfer, recovery and format guide. No Windows installer
 is introduced in this round.
+
+## Portable Windows beta (end users)
+
+Extract the complete Windows x64 portable release folder and launch `LinkedInJobTool.exe`. Python and administrator rights are not required. Choose your existing source repository as the private workspace to reuse all configuration, active database pointers, recovery journals and application associations without copying; for a genuinely new installation, select the new private workspace. Programme resources are read-only and separate from user data. Existing source launch commands remain supported for development.
+
+See [PORTABLE_WINDOWS.md](PORTABLE_WINDOWS.md) for precise installation, optional Chrome/LaTeX prerequisites, migration and upgrade instructions, private diagnostics, and the reproducible PyInstaller build/release process. This beta is unsigned, and public redistribution requires third-party licensing review. No live external service verification or public publication is implied.

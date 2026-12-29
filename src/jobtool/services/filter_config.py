@@ -1,6 +1,7 @@
 """Validated snapshots of the existing personal/example deterministic rules."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass
 import hashlib
 import json
@@ -57,7 +58,7 @@ class FilterConfigService:
 
     def load(self) -> FilterRuleSet:
         local = self.project_root / "filters" / "Basic_filters.py"
-        example = self.project_root / "examples" / "filters" / "Basic_filters.py"
+        example = resource_path(self.project_root, "examples/filters/Basic_filters.py")
         try:
             local.lstat()
         except FileNotFoundError:

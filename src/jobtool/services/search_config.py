@@ -1,6 +1,7 @@
 """Load the existing Python search list without importing project-wide config."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 import importlib.util
 from pathlib import Path
 from types import ModuleType
@@ -18,7 +19,7 @@ class SearchConfigService:
 
     def load(self) -> tuple[SearchDefinition, ...]:
         local = self.project_root / "searches" / "Search_list.py"
-        example = self.project_root / "examples" / "searches" / "Search_list.py"
+        example = resource_path(self.project_root, "examples/searches/Search_list.py")
         selected = local if local.is_file() else example if example.is_file() else None
         if selected is None:
             raise SearchConfigError("No search configuration found (searched searches/Search_list.py and examples/searches/Search_list.py)")

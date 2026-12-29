@@ -1,6 +1,7 @@
 """Prepare matching inputs locally; provider execution belongs to the workflow."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass, field, replace
 from enum import Enum
 import json
@@ -431,7 +432,7 @@ class MatchingConfigService:
             path, origin = configured_path(self.project_root, options.prompt_path, "prompts/02_Matching_prompt.txt",
                                            "examples/prompts/02_Matching_prompt.txt")
             prompt = read_matching_text(path, "matching prompt", ".txt")
-            if path.resolve().is_relative_to((self.project_root / "examples").resolve()):
+            if path.resolve().is_relative_to(resource_path(self.project_root, "examples").resolve()):
                 origin = SourceOrigin.EXAMPLE
         except CandidateEvidenceError as exc:
             return None, origin, path, (

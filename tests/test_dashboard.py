@@ -84,7 +84,9 @@ def test_discovery_good_matches_and_processing_queues(db):
     assert unknown not in summary(db,query(PERIODS[4])).population('new').ids
 
 
-def test_submissions_inventory_interviews_and_inactivity(db):
+def test_submissions_inventory_interviews_and_inactivity(db, monkeypatch):
+    # Recorded activity must be on or before the fixed report reference date.
+    monkeypatch.setattr("jobtool.services.applications.now", lambda: "2026-12-27T12:00:00+00:00")
     a=ApplicationService(db)
     def create(title,when=None,unknown=False):
         x=a.create_manual(company='Example',title=title)

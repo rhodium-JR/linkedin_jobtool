@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
     QListWidget, QListWidgetItem, QGroupBox, QTabWidget, QMenu)
 
+from .runtime_paths import (APP_NAME, VERSION, build_identifier, default_workspace, programme_root, scrape_command)
 from .data import (SCHEMA_VERSION, activate_staging, backup_database, compare_import, database_schema_version,
                    default_data_dir, initialize, inspect_sources,
                    restore_database, stage_import)
@@ -46,13 +47,24 @@ _REAL_SCRAPE_PROCESS = ScrapeProcess
 
 
 class MainWindow(QMainWindow):
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("About " + APP_NAME)
+        box.setText(f"{APP_NAME} v{VERSION}\nBuild: {build_identifier()}\nMIT licence")
+        box.setInformativeText("Independent local tool; not affiliated with LinkedIn or OpenAI. Uses Python, Qt/PySide6, SQLite, Selenium and OpenAI's client. See the distributed licence notices.\nRepository: https://github.com/rhodium-JR/linkedin_jobtool")
+        repository = box.addButton("Open repository", QMessageBox.ButtonRole.ActionRole)
+        repository.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/rhodium-JR/linkedin_jobtool")))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.exec()
+
     def __init__(self, *, project_root=None, database_path=None, ai_provider_factory=OpenAIScreeningProvider,
                  matching_provider_factory=OpenAIMatchingProvider, application_workspace_factory=None,
                  application_provider_factory=None, application_output_root=None):
         super().__init__()
-        self.setWindowTitle("LinkedIn Job Tool")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(str(programme_root() / "resources/jobtool.ico")))
         self.resize(1040, 700)
-        self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+        self.project_root = Path(project_root) if project_root is not None else default_workspace()
         self.application_output_root = Path(application_output_root) if application_output_root is not None else self.project_root / 'Applications'
         self.maintenance_blocked = workspace_maintenance.pending(self.project_root).exists()
         self.db_path = Path(database_path) if database_path is not None else default_data_dir() / "jobtool.sqlite3"
@@ -103,7 +115,7 @@ class MainWindow(QMainWindow):
         root = QWidget()
         layout = QVBoxLayout(root)
         self.setCentralWidget(root)
-        heading = QLabel("Job Search Workspace")
+        heading = QLabel(APP_NAME)
         heading.setObjectName("heading")
         heading_row = QHBoxLayout()
         heading_row.addWidget(heading, 1)
@@ -113,6 +125,9 @@ class MainWindow(QMainWindow):
         self.settings_button.setAccessibleName("Settings")
         self.settings_button.clicked.connect(lambda: self.open_settings())
         heading_row.addWidget(self.settings_button)
+        self.about_button = QPushButton("About")
+        self.about_button.clicked.connect(self.show_about)
+        heading_row.addWidget(self.about_button)
         self.readiness_button = QPushButton("Checking setup")
         self.readiness_button.setToolTip("Open detailed workspace readiness")
         self.readiness_button.clicked.connect(self.show_readiness)
@@ -534,7 +549,7 @@ class MainWindow(QMainWindow):
         profile = resolve_linkedin_profile_dir(self.project_root)
         worker = ScrapeProcess(self.db_path, self.project_root, profile)
         self._scrape_verification = (scraping_identity(profile, self.search_definitions)
-            if type(worker) is _REAL_SCRAPE_PROCESS and worker.command == (sys.executable, ["-m", "jobtool.scrape_child"]) else None)
+            if type(worker) is _REAL_SCRAPE_PROCESS and worker.command == scrape_command() else None)
         self.scrape_process = worker
         worker.message.connect(self._scrape_message)
         worker.diagnostic.connect(self._scrape_diagnostic)
@@ -1165,8 +1180,5 @@ class MainWindow(QMainWindow):
 
 
 def run() -> int:
-    app = QApplication([])
-    app.setApplicationName("LinkedIn Job Tool")
-    window = MainWindow()
-    window.show()
-    return app.exec()
+    from .startup import run as start
+    return start()

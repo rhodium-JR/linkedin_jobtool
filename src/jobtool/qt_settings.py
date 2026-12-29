@@ -1,5 +1,6 @@
 """Idle-only native Settings, sharing the global background task gate."""
 from __future__ import annotations
+from .runtime_paths import resource_path, VERSION
 import json
 from pathlib import Path
 from PySide6.QtCore import Qt, QSignalBlocker
@@ -160,7 +161,7 @@ class SettingsDialog(QDialog):
 
     def restore_default(self):
         if self.editor and yes(self,'Restore shipped default','Replace the unsaved draft with the shipped example? Save separately to make it your private override.'):
-            self.run('Reading shipped default',lambda:decode(read_bytes(self.root/self.item.example)),self.replace_draft)
+            self.run('Reading shipped default',lambda:decode(read_bytes(resource_path(self.root,self.item.example))),self.replace_draft)
 
     def restore_backup(self):
         if not self.editor:return
@@ -186,8 +187,10 @@ class SettingsDialog(QDialog):
         parent,version=result;layout=self.body()
         for title,path in (('Active database',self.window.db_path),('Configuration root',self.root),('New application parent',parent)):
             layout.addWidget(label(title));row=QHBoxLayout();row.addWidget(label(str(path)),1);button('Open folder',lambda _=False,p=path if title!='Active database' else path.parent:open_path(self,p),row);layout.addLayout(row)
-        layout.addWidget(label(f'Schema version: {version if version is not None else "Unavailable"} | Desktop alpha (Round 6A)'))
+        layout.addWidget(label(f'Schema version: {version if version is not None else "Unavailable"} | LinkedIn Job Tool {VERSION}'))
         layout.addWidget(label('Workspace readiness: '+self.window.readiness_button.text()))
+        from .startup import logs_directory
+        button('Open logs location',lambda:open_path(self,logs_directory()),layout)
         button('Change parent for new applications',lambda:self.choose_parent(parent),layout)
         layout.addWidget(label('Changing this parent affects new application folders only. Use Backup & storage to relocate existing folders or the database.'))
         layout.addStretch();self.status.setText('Read-only workspace information.');self.update_actions()

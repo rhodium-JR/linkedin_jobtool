@@ -56,3 +56,7 @@ workspace-readiness-*.tmp
 *.jobtool.zip
 *.jobtool-partial
 *.readiness.json
+# Local-only build outputs; never commit binaries or archives.
+/build/
+/dist/
+/release/

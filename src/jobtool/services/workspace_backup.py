@@ -5,6 +5,7 @@ external editors while backing up. Hashes detect corruption, not authenticity.
 """
 from __future__ import annotations
 
+from ..runtime_paths import VERSION as APP_VERSION
 from contextlib import closing, ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -445,7 +446,7 @@ def create_archive(root, database, default_root, destination, kind, context=Task
         raise BackupError('Choose an external backup directory or private user_data directory')
     ident=uuid4().hex; stamp=datetime.now(timezone.utc); filename=f'{stamp:%Y%m%d-%H%M%S}-{ident[:10]}{EXTENSION}'
     final=destination/filename; partial=destination/(ident[:12]+'.jobtool-partial')
-    manifest={'version':VERSION,'id':ident,'created_at':stamp.isoformat(),'type':kind,'build':'alpha-6B',
+    manifest={'version':VERSION,'id':ident,'created_at':stamp.isoformat(),'type':kind,'build':APP_VERSION,
               'schema':SCHEMA_VERSION if kind!='configuration' else None,'automatic_group':automatic_group,
               'applications':[],'missing':[],'excluded':list(EXCLUSIONS),'files':{},'configuration_categories':[]}
     captured={}; trees=[]

@@ -1,0 +1,4 @@
+# Optional native UI acceptance harness only; never bundled.
+pywinauto==0.6.9
+comtypes==1.5.1
+pywin32==312

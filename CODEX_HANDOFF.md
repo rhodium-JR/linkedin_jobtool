@@ -1339,3 +1339,88 @@ were used in verification.
   verified against GitHub main. Managed read-only `.git` prevents commit/push;
   implemented changes remain in the working tree. Issue #10 stays open for
   review. Round 7 has not started.
+
+## Alpha round 7 — Windows packaging and final acceptance (#10)
+
+Implemented against main baseline 5f4afe3304c1aca681a925cc4fb957bb5604e6b9.
+Application version 0.1.0-beta.1 is defined in `runtime_paths.py`; canonical
+schema 5 and backup format 1 retained. The source launcher now uses the same
+startup entry as the frozen GUI. No production DB, personal material, real
+browser session or paid service used in tests.
+
+- `runtime_paths.py`, `startup.py`, `workspace_lock.py` distinguish bundled
+  read-only programme resources from selected writable workspace. Packaged
+  first launch explicitly chooses an existing source workspace or new per-user
+  private directory. Selection persists under LOCALAPPDATA; `--workspace`
+  selects an existing root for the current launch. Original `.env`, relative
+  paths, browser profiles, materials, preferences, database pointer, maintenance
+  journal and application storage remain in place. No copying or replacement.
+  The default DB remains unchanged; missing relocated DB remains blocked.
+  Bounded private startup logs contain exception types only. About and icon,
+  Windows version metadata and Settings logs shortcut added.
+- Both supported source and packaged GUI launches hold a conservative global
+  Windows mutex across all configured workspaces; child holds a separate mutex
+  plus a reference to the parent GUI mutex where present, and observes pipe EOF
+  for cooperative cleanup. A surviving worker blocks restart; kernel handle
+  cleanup removes stale locks. No cross-machine/external-editor guarantee.
+- `packaging/jobtool.spec` builds a windowed one-folder GUI and a separate
+  console-subsystem JSONL worker, sharing private-free bundled runtime. Qt
+  QProcess uses the sibling executable when frozen, source Python module mode
+  otherwise. Installed Chrome/compatible driver still required; Selenium Manager
+  bundled, may download a driver. No browser credentials or accounts included.
+- `requirements-build.txt`, tested constraints, `build_windows.ps1`,
+  `packaging/release_tools.py`, original icon and `PORTABLE_WINDOWS.md` provide
+  a repeatable Windows x64 build and local ZIP/checksum procedure. Actual build
+  resources and embedded archives audited against explicit inventory; no tests,
+  personal configuration or production data. Optional UI acceptance harness
+  (`requirements-acceptance.txt`, `packaging/verify_portable.py`) stays outside
+  distribution. Qt Charts is GPLv3 or commercial; the original MIT project
+  licence is unchanged, and public redistribution must await licence/source
+  obligation review. Unsigned local beta only; no installer/public release.
+- Existing Dashboard fixed-date activity test now freezes recorded timestamps
+  to its historical report reference date; no production analytics change.
+  Five new runtime-path/configuration/pointer/lock/version tests passed.
+- Final full regression: 1,124 passed, 3 skipped, zero failures in 337.59 s.
+  Skips: native MiKTeX exit 3221226505, Windows symbolic-link creation denied,
+  Windows junction creation denied. Offscreen workload: 10,000 vacancies,
+  eight managed applications and 2 MiB editable sources; backup 1.540 s,
+  verify 0.286 s, restore stage 2.363 s, activation 0.351 s, maximum GUI
+  heartbeat gap 0.056 s. No production data was used.
+- Built on native Windows 11 x64 using Python 3.12.1, PyInstaller 6.22.3
+  and Qt 6.12.1. Final build metadata: 5f4afe3304c1-dirty. Release output:
+  `dist/LinkedInJobTool/LinkedInJobTool.exe`, sibling worker and `_internal`,
+  182,498,600 bytes; `release/LinkedInJobTool-v0.1.0-beta.1-windows-x64.zip`,
+  82,677,523 bytes, plus `.zip.sha256` sidecar. Actual ZIP CRC, inventory and
+  embedded Python archive checked; SHA-256:
+  `081b616c510627a9fae9363bac6b451d03e25091892ad5c539dd7a5fdd82dbe8`.
+  No installer, signing, public redistribution or GitHub Release. Build,
+  distribution and release outputs are ignored by Git.
+- Actual frozen executable acceptance was partial: fresh isolated workspace
+  creation, existing synthetic workspace with relocated DB, restart, duplicate
+  GUI refusal, idle graceful exit on isolated startup/restart, database reset,
+  Dashboard and navigation to five Analytics tabs, General Settings display,
+  and worker JSONL dispatch/error handling were verified. On a synthetic recorded
+  vacancy, basic filtering, AI screening and matching completed: persisted
+  BASIC_PASSED, AI_ACCEPTED and SUCCEEDED, matching score 82. Two loopback
+  mock requests in total; declining screening confirmation sent none.
+  No real API key, external provider request or LinkedIn session used.
+- Native Dashboard screenshots at 820 x 600, 1040 x 700 and 1248 x 704 logical
+  pixels at 300% scale, plus Job Database, General Settings and Analytics,
+  saved to the project Library. Cold initial launch approximately 2.59 s;
+  seeded 1,001-vacancy launch approximately 1.12–1.28 s and Windows working
+  set approximately 161 MiB. Running outside the repository with PATH limited
+  to System32 demonstrated bundled runtime use, not a clean-machine test.
+- The native UI automation environment denied cursor positioning and did not
+  reliably activate Qt list/combobox or nested application/backup dialogues.
+  Full Settings editing, native successful/cancelled scraping worker operation,
+  application creation/generation/working-copy/submission, cancellation during
+  a task, complete backup/restore/relocation/recovery, Analytics values/exports
+  and the full frozen end-to-end sequence remain unverified in the actual bundle.
+  Existing source regression coverage passed; do not treat it as frozen
+  acceptance. The optional native harness records NOT VERIFIED as a nonzero
+  result; the last harness adjustments were syntax-checked only.
+- HEAD and origin/main remain at 5f4afe3304c1aca681a925cc4fb957bb5604e6b9,
+  independently verified against GitHub main. Managed read-only `.git` blocks
+  commit and push. The local changes and ignored release artefacts are preserved;
+  issue #10 remains open. This is a local beta candidate, not final release
+  approval. No further development phase begun.

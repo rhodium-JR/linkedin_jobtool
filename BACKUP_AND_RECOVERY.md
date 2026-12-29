@@ -222,3 +222,7 @@ are not signed. An interrupted `.jobtool-partial` is never a successful archive.
 Packaging, encrypted archive generation, cloud synchronisation, arbitrary
 external folder restoration, automatic cleanup of old relocation copies and
 live service compatibility verification are outside Round 6B.
+
+## Packaged beta compatibility
+
+The archive format remains version 1 and schema 5. New manifests' `build` field records the application version rather than `alpha-6B`; existing archives retain their original metadata and remain supported. The packaged programme uses the selected private configuration root, not the PyInstaller resource directory. Select the original source workspace to discover existing pointers and recovery journals unchanged. Close all old versions and external editors before maintenance; the source and packaged beta GUIs share a Windows machine-wide instance lock, with a separate surviving-worker guard. See PORTABLE_WINDOWS.md.

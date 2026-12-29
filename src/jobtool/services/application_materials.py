@@ -1,6 +1,7 @@
 """Bounded local application materials; role separation is explicit and immutable."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass, field, replace
 from enum import Enum
 import hashlib
@@ -161,7 +162,7 @@ def reject_fictional(root: Path, source: MaterialSource) -> None:
     if path is not None:
         try:
             resolved = path.resolve()
-            if any(resolved.is_relative_to((root / directory).resolve())
+            if any(resolved.is_relative_to(resource_path(root, directory).resolve())
                    for directory in ("examples", "defaults/example_profile")):
                 raise MaterialError(ReadinessStatus.INVALID, "Bundled fictional/example material is not eligible")
         except (OSError, RuntimeError):

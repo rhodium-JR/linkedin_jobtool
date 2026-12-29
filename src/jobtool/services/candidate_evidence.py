@@ -1,6 +1,7 @@
 """Local, immutable matching evidence and privacy-safe provenance."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
@@ -117,7 +118,7 @@ def configured_path(root: Path, explicit: Path | None, local: str,
         try:
             local_path.lstat()
         except FileNotFoundError:
-            example_path = root / example
+            example_path = resource_path(root, example)
             try:
                 example_path.lstat()
             except FileNotFoundError:
@@ -350,11 +351,11 @@ class CandidateEvidenceService:
                                         "Evidence source cannot be inspected", path), None
 
     def _example_status(self, source: _SourceDefinition, path: Path, origin: SourceOrigin, text: str):
-        example = self.project_root / source.example
+        example = resource_path(self.project_root, source.example)
         resolved = path.resolve()
         if (origin is SourceOrigin.EXAMPLE or resolved == example.resolve()
-                or resolved.is_relative_to((self.project_root / "examples").resolve())
-                or resolved.is_relative_to((self.project_root / "defaults/example_profile").resolve())):
+                or resolved.is_relative_to(resource_path(self.project_root, "examples").resolve())
+                or resolved.is_relative_to(resource_path(self.project_root, "defaults/example_profile").resolve())):
             return EvidenceStatus.BUNDLED_EXAMPLE
         digest = text_fingerprint(text.strip())
         if digest in {definition.bundled_digest for definition in (_PROFILE, _CV, _SKILLS)}:

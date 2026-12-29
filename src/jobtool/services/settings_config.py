@@ -1,6 +1,7 @@
 """Private file configuration inventory and safe, explicit edits (no Qt or providers)."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 import ast
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -44,7 +45,7 @@ class ConfigItem:
     def resolve(self, root):
         # SearchConfigService uses is_file, unlike the other local-first resolvers.
         if self.key == 'searches':
-            local, example = root / self.local, root / self.example
+            local, example = root / self.local, resource_path(root, self.example)
             return (local, SourceOrigin.LOCAL) if local.is_file() or not example.is_file() else (example, SourceOrigin.EXAMPLE)
         return configured_path(root, None, self.local, self.example)
 

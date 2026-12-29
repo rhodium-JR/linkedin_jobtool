@@ -151,8 +151,8 @@ REQUIRED_COLUMNS = {**V4_REQUIRED_COLUMNS, **NEW_REQUIRED_COLUMNS,
 
 
 def default_data_dir() -> Path:
-    import os
-    return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / APP_NAME
+    from .runtime_paths import data_directory
+    return data_directory()
 
 
 @contextmanager

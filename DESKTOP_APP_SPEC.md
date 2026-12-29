@@ -623,3 +623,9 @@ folders are not supported. Automatic backup defaults disabled, optionally daily,
 weekly or monthly in idle intervals, with a separate conservative auto-only
 retention group and failed-attempt throttling. No continuous scheduler, cloud
 sync, live provider requests, schema migration or packaging in this round.
+
+## Alpha round 7 — Windows portable beta
+
+The application version is independent of schema 5 and defined once in `jobtool.runtime_paths`. Programme resources resolve from the frozen bundle (source tree in development), private configuration from the selected existing or new private workspace, and the canonical default remains `%LOCALAPPDATA%/LinkedInJobTool/jobtool.sqlite3`. Active database and pending maintenance preferences stay with the original workspace, and application-folder associations are not automatically relocated. First launch selection is explicit; a missing saved workspace or relocated database must not create a replacement. Packaged examples remain read-only defaults; factual example protections still apply.
+
+Windows one-folder distribution has a windowed GUI executable and a separate console-subsystem worker invoked through QProcess redirected JSONL pipes; source mode still uses `-m jobtool.scrape_child`. One machine-wide GUI lock conservatively serialises workspace writers, including different configured databases and shared application roots; a surviving worker blocks restart. Kernel handle cleanup releases stale locks. Original external-process/single-writer maintenance limitations still apply. Startup logging is bounded and content-free. See PORTABLE_WINDOWS.md for build, upgrade, private data and licensing policies.

@@ -1,6 +1,7 @@
 """Immutable AI screening instructions and local-first settings; no client creation."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass, field
 import hashlib
 from io import StringIO
@@ -211,7 +212,7 @@ class OpenAIConfigurationSource:
 class AIScreeningConfigService(OpenAIConfigurationSource):
     def _read_prompt(self, filename: str) -> str:
         local = self.project_root / "prompts" / filename
-        example = self.project_root / "examples" / "prompts" / filename
+        example = resource_path(self.project_root, Path("examples/prompts") / filename)
         try:
             local.lstat()
             path = local

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
+from .runtime_paths import frozen, programme_root, scrape_command
 from .services.job_domain import ScrapeRunStatus, SQLiteJobDomainService
 from .services.jsonl_protocol import ProtocolError, validate_jsonl_message
 from .services.scraping import BrowserCleanupOutcome, ScrapingSummary, SearchDefinition
@@ -26,7 +27,7 @@ class ScrapeProcess(QObject):
         self.project_root = Path(project_root)
         self.profile_dir = Path(profile_dir)
         self.grace_ms = grace_ms
-        self.command = command or (sys.executable, ["-m", "jobtool.scrape_child"])
+        self.command = command or scrape_command()
         self.process: QProcess | None = None
         self.domain: SQLiteJobDomainService | None = None
         self.run_id: str | None = None
@@ -60,9 +61,11 @@ class ScrapeProcess(QObject):
         self.process = child
         child.setWorkingDirectory(str(self.project_root))
         env = QProcessEnvironment.systemEnvironment()
-        existing = env.value("PYTHONPATH", "")
-        src_path = str(self.project_root / "src")
-        env.insert("PYTHONPATH", src_path + (os.pathsep + existing if existing else ""))
+        if not frozen():
+            existing = env.value("PYTHONPATH", "")
+            src_path = str(programme_root() / "src")
+            env.insert("PYTHONPATH", src_path + (os.pathsep + existing if existing else ""))
+        env.insert("PYTHONIOENCODING", "utf-8")
         child.setProcessEnvironment(env)
         child.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         child.started.connect(self._send_start_request)

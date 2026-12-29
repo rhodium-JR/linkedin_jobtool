@@ -1,6 +1,7 @@
 """Explicit contracts for the existing labelled-input P01-P10 prompts."""
 from __future__ import annotations
 
+from ..runtime_paths import resource_path
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -164,7 +165,7 @@ def inspect_prompts(root: Path, stages: tuple[str, ...]):
     for stage in stages:
         contract = PROMPT_CONTRACTS[stage]
         local = root / "prompts/application_pipeline" / contract.filename
-        bundled = root / "examples/application_pipeline" / contract.filename
+        bundled = resource_path(root, Path("examples/application_pipeline") / contract.filename)
         path, origin = local, "local"
         try:
             try:

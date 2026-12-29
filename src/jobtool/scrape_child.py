@@ -22,6 +22,7 @@ def _wire(value):
 
 
 def run_child(source_in=None, source_out=None) -> int:
+    parent_pipe = source_in is None
     source_in = source_in or sys.stdin
     source_out = source_out or sys.stdout
     summary = ScrapingSummary()
@@ -55,6 +56,9 @@ def run_child(source_in=None, source_out=None) -> int:
                         cancellation.set()
                 except Exception as exc:
                     print(f"Ignoring invalid stdin protocol message: {exc}", file=sys.stderr, flush=True)
+
+            if parent_pipe:
+                cancellation.set()  # Parent exited; stop and attempt cleanup.
 
         reader = threading.Thread(target=listen_for_cancel, name="scrape-cancel-reader", daemon=True)
         reader.start()
@@ -117,5 +121,19 @@ class _redirect_stdout_to_stderr:
         sys.stdout = self.original
 
 
+def main():
+    from .workspace_lock import WorkspaceLock, WorkspaceBusy
+    # Frozen console worker retains real redirected standard streams.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
+    try:
+        with WorkspaceLock(worker=True):
+            return run_child()
+    except WorkspaceBusy:
+        print('Scraping worker already running or unavailable.', file=sys.stderr, flush=True)
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(run_child())
+    raise SystemExit(main())
