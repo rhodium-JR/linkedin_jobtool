@@ -50,13 +50,15 @@ def prepare():
         build = 'source-unverified'
     (meta / 'BUILD_ID.txt').write_text(build,encoding='ascii')
     # Windows numeric file version, while ProductVersion preserves the beta label.
-    numeric = tuple(map(int, VERSION.split('-')[0].split('.'))) + (1,)
+    numeric = tuple(map(int, VERSION.split('-')[0].split('.'))) + (int(VERSION.rsplit('.',1)[1]),)
     (meta/'version-info.txt').write_text(f'''VSVersionInfo(ffi=FixedFileInfo(filevers={numeric},prodvers={numeric},mask=0x3f,flags=0x2,OS=0x40004,fileType=0x1,subtype=0,date=(0,0)),kids=[StringFileInfo([StringTable('040904b0',[StringStruct('CompanyName','Independent project'),StringStruct('FileDescription','LinkedIn Job Tool'),StringStruct('FileVersion','{VERSION}'),StringStruct('ProductName','LinkedIn Job Tool'),StringStruct('ProductVersion','{VERSION}'),StringStruct('LegalCopyright','Copyright (c) 2026 JR')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])''',encoding='utf-8')
     notices=meta/'third-party';notices.mkdir(exist_ok=True)
-    rows=['Third-party inventory (installed distribution metadata; see individual notices).',
-          'Qt Charts is GPLv3 or commercial, not LGPL: https://doc.qt.io/qt-6.12/qtcharts-index.html',
+    rows=['Third-party build-environment inventory (installed distribution metadata; see individual notices).',
+          'Qt Charts and Qt Virtual Keyboard are excluded from this build; the final binary inventory is checked separately.',
           'Qt/PySide/Shiboken source: https://code.qt.io/cgit/ and https://download.qt.io/official_releases/qt/',
-          'Local beta evaluation only. Public redistribution requires reviewing Qt Charts and all applicable licence/source obligations; project MIT licence unchanged.', '']
+          'Local beta evaluation only. Public redistribution requires reviewing all applicable licence/source obligations; project MIT licence unchanged.', '']
+    for licence in (ROOT/'packaging/licenses').glob('*.txt'):
+        shutil.copyfile(licence, notices/licence.name)
     names=[line.split('==')[0] for line in (ROOT/'packaging/build-constraints.txt').read_text(encoding='utf-8-sig').splitlines() if '==' in line]
     for name in names:
         dist=distribution(name)
@@ -90,11 +92,15 @@ def release():
     internal=dist/'_internal'
     for name,expected in manifest.items():
         if digest(internal/name)!=expected:raise SystemExit(f'Resource mismatch: {name}')
+    # Include the public guides in the same privacy audit as programme files.
+    for file in ('PORTABLE_WINDOWS.md','LICENSE','BETA_TESTING.md','DEPENDENCY_LICENSING.md',f'RELEASE_NOTES_{VERSION.split("-",1)[1]}.md'):
+        shutil.copyfile(ROOT/file, dist/file)
     bad=[]
     # Inspect the actual embedded bytecode archive, not just the visible tree.
     from PyInstaller.archive.readers import CArchiveReader
     import types
-    forbidden=('tests.', 'pytest', '_pytest', 'pywinauto', 'comtypes', 'test_', 'setup_local', 'config.local')
+    forbidden=('tests.', 'pytest', '_pytest', 'pywinauto', 'comtypes', 'test_', 'setup_local', 'config.local', 'frozen_acceptance', 'PySide6.QtCharts', 'PySide6.QtPdf', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtWebEngine')
+    embedded_inventory={}
     def inspect_code(code):
         if not isinstance(code,types.CodeType):return
         if str(ROOT).casefold() in code.co_filename.casefold():bad.append('absolute project code filename')
@@ -103,20 +109,29 @@ def release():
             elif isinstance(value,str) and str(ROOT).casefold() in value.casefold():bad.append('absolute project path literal')
     for exe in (dist/'LinkedInJobTool.exe',dist/'LinkedInJobToolWorker.exe'):
         embedded=CArchiveReader(exe).open_embedded_archive('PYZ.pyz')
+        embedded_inventory[exe.name]=sorted(embedded.toc)
         for name in embedded.toc:
             if name.startswith(forbidden):bad.append('embedded '+name)
             if name.startswith('jobtool.') or name in ('custom_linkedin_scraper','profile_config'):
                 inspect_code(embedded.extract(name))
+        if exe.name == 'LinkedInJobToolWorker.exe':
+            for name in ('selenium.webdriver.chrome.webdriver','selenium.webdriver.chrome.service'):
+                if name not in embedded.toc:bad.append('missing worker import '+name)
     for file in dist.rglob('*'):
         if not file.is_file(): continue
         rel=file.relative_to(dist).as_posix().lower()
+        if file.name.lower().startswith(('qt6charts','qtcharts.','qt6virtualkeyboard','qtvirtualkeyboard','qt6qml','qt6quick','qt6pdf','qpdf.dll','qt6webengine')) and file.suffix.lower() in ('.dll','.pyd'):
+            bad.append(rel+' (unused Qt component)')
         if any(part in ('my_profile','user_data','applications','application_materials','linkedin_profile','output','debugging','.git','.venv','tests') for part in Path(rel).parts) or file.name.lower()=='.env' or file.suffix.lower() in ('.sqlite3','.db','.sqlite','.log') or rel.endswith('.jobtool.zip'):
             bad.append(rel)
         if file.suffix.lower() in ('.txt','.tex','.md','.json','.ini','.py') and file.stat().st_size<2_000_000:
             if re.search(rb'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}',file.read_bytes()):bad.append(rel+' (credential-like text)')
     if bad:raise SystemExit('Unexpected content: '+', '.join(bad))
-    for file in ('PORTABLE_WINDOWS.md','LICENSE'):
-        shutil.copyfile(ROOT/file, dist/file)
+    # Actual executable module and binary inventory, distinct from installed
+    # wheel metadata. No file paths from the private workspace are collected.
+    inventory={'version':VERSION,'embedded_modules':embedded_inventory,
+               'binaries':sorted(p.relative_to(dist).as_posix() for p in dist.rglob('*') if p.is_file() and p.suffix.lower() in ('.exe','.dll','.pyd'))}
+    (internal/'third-party'/'bundled-inventory.json').write_text(json.dumps(inventory,indent=2),encoding='utf-8')
     archive=out/f'LinkedInJobTool-v{VERSION}-windows-x64.zip'
     if archive.exists(): raise SystemExit('Release archive already exists; preserve or remove it deliberately before rebuilding.')
     partial=archive.with_suffix('.partial')

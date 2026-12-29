@@ -248,8 +248,8 @@ def main():
             gui=Native(base,env,root);wait(lambda:'Updated' in labels(gui.main()));assert maintenance.active_database(root,base/'unused.sqlite3')==db;assert not (base/'unused.sqlite3').exists();assert gui.close()==0;gui=None
         report('Restart with same preferences and relocated DB',restart)
         def worker():
-            r=subprocess.run([str(WORKER)],input='{}\n',text=True,capture_output=True,env=env,cwd=base,timeout=20);assert r.returncode==1;assert json.loads(r.stdout)['type']=='failed';return 'Structured JSONL protocol failure without Python or browser'
-        report('Actual frozen scraping worker dispatch',worker)
+            r=subprocess.run([str(WORKER)],input='{}\n',text=True,capture_output=True,env=env,cwd=base,timeout=20);assert r.returncode==2;assert json.loads(r.stdout)['error']['type']=='WorkspaceBusy';return 'Unauthorised standalone worker refuses execution with structured JSONL error'
+        report('Actual frozen standalone worker rejection',worker)
     finally:
         if gui:gui.close()
         server.shutdown();server.server_close()

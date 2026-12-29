@@ -130,8 +130,11 @@ def main():
     try:
         with WorkspaceLock(worker=True):
             return run_child()
-    except WorkspaceBusy:
-        print('Scraping worker already running or unavailable.', file=sys.stderr, flush=True)
+    except WorkspaceBusy as exc:
+        # The supervisor still receives a terminal protocol message when the
+        # process cannot acquire or authenticate the cooperative workspace lock.
+        print(json.dumps({'type': 'failed', 'error': {'type': 'WorkspaceBusy', 'message': str(exc)},
+                          'summary': asdict(ScrapingSummary())}, default=_wire), flush=True)
         return 2
 
 

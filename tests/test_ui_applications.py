@@ -153,6 +153,30 @@ def test_vacancy_navigation_distinct_attempts_and_tracking(desktop_app, monkeypa
     assert apps.get(identity).archived_at
 
 
+def test_real_vacancy_review_form_retains_inputs_after_acceptance(desktop_app):
+    """Use the real nested Qt dialogue, not a monkeypatched True result."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+    from test_ui_filtering import add_job
+    from test_ui_matching import imported
+    window, _, apps, _ = desktop_app
+    job_id=add_job(window);imported(window,job_id,82)
+    panel=window.applications_panel
+    timer=QTimer();clicked=[]
+    def accept_review():
+        dialog=QApplication.activeModalWidget()
+        if dialog and dialog.windowTitle()=='Review vacancy before application':
+            button=next(b for b in dialog.findChildren(QPushButton) if b.text()=='Continue')
+            clicked.append(True);button.click()
+    timer.timeout.connect(accept_review);timer.start(20)
+    try:
+        window.open_application_for_job(job_id);wait_idle(window)
+    finally:timer.stop()
+    assert clicked and len(apps.find_for_job(job_id))==1
+    assert panel.detail and panel.detail.record.job_id==job_id
+    assert panel.detail.record.preparation_match_json and not panel.detail.record.submitted
+
+
 def test_annotated_letter_finalisation_and_resume(desktop_app, monkeypatch):
     from test_ai_application import letter
     window, provider, apps, record = desktop_app

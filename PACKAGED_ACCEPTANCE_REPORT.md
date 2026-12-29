@@ -1,0 +1,36 @@
+# Round 7.1 - packaged beta.2 acceptance report
+
+29 December 2026. **Private beta candidate with outstanding acceptance limitations; not final public release approval.** Baseline main `433c2744b7c769af9064dff9cde9f21dfc3a914a`, with local uncommitted changes. Schema remains 5. No production data, private configuration, real browser profile, real LinkedIn scrape, paid or external AI request was used.
+
+## Build and deliverables
+
+Windows x64 host NT 10.0.26300 (UBR 10251); Python 3.12.1, PyInstaller 6.22.3. Actual GUI and worker both show 0.1.0-beta.2 in Windows version information; embedded build identity `433c2744b7c7-dirty`. Unsigned, one-folder distribution, 152,901,013 bytes (145.8 MiB). Local archive `release/LinkedInJobTool-v0.1.0-beta.2-windows-x64.zip`, 71,142,245 bytes (67.8 MiB), SHA-256 `49e0e1b5f410568845ecc28e7f81527a77d138d3cbcb4fc21a6dec23be6bbe7e`, sidecar `.zip.sha256`. Previous beta.1 archive remains unchanged (82,677,523 bytes, independently rehashed `081b616c510627a9fae9363bac6b451d03e25091892ad5c539dd7a5fdd82dbe8`). Both archives are ignored by Git. Public resource manifest, archive bytecode/binary and credential-pattern checks, and ZIP CRC integrity passed. Actual bundled inventory and available licensing notices are included; not a guarantee of absolute secrecy or public redistribution clearance.
+
+## Source tests
+
+Complete suite on the final production code: **1,125 passed, 0 failed, 3 skipped** in 343.98 seconds. Skips: native LaTeX compiler failure 3221226505; native symbolic-link and junction creation denied by managed host. Added regression specifically uses the real vacancy review dialog, confirming input lifetime, application creation and no submission. Packaged resource and capability tests passed. No schema migration.
+
+## Actual release executable and worker
+
+`packaging/verify_release_startup.py`: **8/8 passed** on the exact beta.2 executables, copy of full distribution with Python excluded from PATH; fresh synthetic LOCALAPPDATA, temporary databases and loopback provider only.
+
+- Source ancestor workspace accepted from the programme's own directory, including non-ASCII and spaces; last warm-to-Dashboard measured 1.59 seconds (not a clean machine or performance benchmark).
+- Second packaged GUI and competing source process refused.
+- Local deterministic filtering persisted canonical assessment.
+- AI screening declined with zero calls, then explicitly authorised one loopback response and persisted acceptance.
+- Matching authorised one loopback response and persisted success.
+- Source application record visible after actual packaged restart from unrelated working directory; same database, no silent replacement.
+- Surviving exact release worker prevented lock reacquisition after abrupt termination of a controlled owner fixture; malformed JSONL returned a structured failure, and subsequent lock acquisition succeeded.
+- Pristine first launch Cancel produced no database; explicit new workspace initialised and was remembered on restart with no credentials.
+
+`packaging/frozen_acceptance.py` (developer-only separate PyInstaller harness in `build/acceptance-dist`, not shipped; same native Qt and frozen production modules, real dialog buttons, exact release worker): **7 PASS, 2 NOT VERIFIED**. Actual release worker refused unauthorised/fabricated token; authorised malformed JSONL failure returned. Selenium's lazy Chrome driver/service imports now resolve and the actual worker reaches ChromeDriver. Browser session creation failed with `session not created: Chrome failed to start: crashed` / `DevToolsActivePort file doesn't exist`. Chrome 159.0.8154.113 and cached ChromeDriver 159.0.8154.112, local fixture only. Browser success, extraction, duplicate handling and cancellation after persistence could not be verified in the final frozen executable; the precise cause of Chrome's crash is not established. No unsafe browser flags were added.
+
+Remaining native frozen harness checks passed: create from a historical matched vacancy (advisory and stable identity, job description export); Quick plan declined without requests, then five loopback requests and 75 tokens, CV/letter registered; working copies, immutable versions, controlled editor dispatch, P10; Full with omitted optional inputs, P08 refusal, linked two-stage resume, all nine stages with optional evidence; actual submission confirmation and retained match, interviews 1-4/rescheduling/correction, rejection, inactivity/reopen; Dashboard/QPainter and all five Analytics tabs rendered; three verified backup kinds including complete multi-root archive with exclusions, verified restored and relocated copies, immutable document and generation snapshot/working-copy retention, journalled interruption blocks startup and recovers. Total application-generation loopback invocations 23. Restore/relocation/recruitment service calls in this harness are direct native service calls where specifically noted, not all clicked through the release GUI.
+
+## Outstanding and recommendation
+
+Private evaluation may proceed cautiously using BETA_TESTING.md and retaining the original source launcher and backups; successful browser scraping/cancellation on an ordinary Windows desktop is outstanding before declaring complete acceptance. Existing native compiler failure remains; real installed external LaTeX editor invocation, a genuinely clean Windows machine without the development environment, actual provider/LinkedIn compatibility, full settings edits, exhaustive native UI interaction/analytics export and new multi-size screenshots of the final release were not independently completed here. Actual UIA screenshots at three supported logical sizes were obtained in the previous beta.1 round, not repeated on beta.2. Complete licence/source/redistribution review remains open (DEPENDENCY_LICENSING.md). No licence change, packages uploaded, release published or issues closed. No unrelated development phase started.
+
+The functional defects fixed were source ancestor workspace rejection, direct worker authorisation gap, Selenium lazy import missing from the frozen build, and the real form's Qt widget lifetime after accepting. Unused native Qt binary groups removed. Changed code: runtime_paths.py, workspace_lock.py, scrape_child.py, qt_scrape.py, qt_application_views.py; packaging jobtool.spec/release_tools.py/verify_portable.py, acceptance.spec/frozen_acceptance.py/verify_release_startup.py, upstream licences; tests test_packaging.py and test_ui_applications.py. Documentation README, DESKTOP_APP_SPEC, CODEX_HANDOFF, PORTABLE_WINDOWS, BACKUP_AND_RECOVERY, BETA_TESTING, DEPENDENCY_LICENSING, RELEASE_NOTES_beta.2, this report.
+
+Git: local HEAD and origin/main tracking ref remain `433c2744b7c769af9064dff9cde9f21dfc3a914a`. Managed read-only `.git` prohibits commit/push; changes and ignored release artefacts preserved. Issue #10 stays open pending review. Do not tag or publish before the local work is committed, reviewed, and the exact clean commit rebuilt and verified.

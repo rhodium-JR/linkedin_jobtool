@@ -207,7 +207,15 @@ def form_dialog(parent, title, fields, *, hint=None, accept="Save"):
     box.accepted.connect(dlg.accept); box.rejected.connect(dlg.reject)
     layout.addWidget(box)
     dlg.resize(550, min(520, max(220, body.sizeHint().height()+120)))
-    return dlg.exec() == QDialog.DialogCode.Accepted
+    # Callers read the supplied field widgets immediately after this dialogue
+    # returns. Reparent them before Qt destroys the temporary form and scroll
+    # area; otherwise their Python wrappers can reference deleted C++ objects.
+    # Closing or declining is unchanged, and the caller retains ownership.
+    try:
+        return dlg.exec() == QDialog.DialogCode.Accepted
+    finally:
+        for _, widget in fields:
+            widget.setParent(None)
 
 
 def match_label(record, *, submission=False):

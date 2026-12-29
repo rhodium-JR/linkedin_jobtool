@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import os
+import subprocess
 
 import pytest
 from jobtool import runtime_paths as paths
@@ -13,7 +15,7 @@ from jobtool.services.ai_screening_config import AIScreeningConfigService
 from jobtool.services.candidate_evidence import CandidateEvidenceService
 from jobtool.services.application_prompts import inspect_prompts, QUICK_STAGES
 from jobtool.services.settings_config import BY_KEY, load_item
-from jobtool.workspace_lock import WorkspaceLock, WorkspaceBusy
+from jobtool.workspace_lock import WorkspaceLock, WorkspaceBusy, WORKER_AUTH_ENV, worker_authorisation
 
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -27,6 +29,11 @@ def test_frozen_resources_and_local_overrides(tmp_path, monkeypatch):
     monkeypatch.setattr(sys,'executable',str(program/'LinkedInJobTool.exe'))
     assert paths.validate_workspace(workspace)==workspace.resolve()
     with pytest.raises(ValueError): paths.validate_workspace(program)
+    # A portable build in the existing source workspace's dist directory is
+    # allowed: that workspace's private directories are outside the bundle.
+    assert paths.validate_workspace(tmp_path)==tmp_path.resolve()
+    nested=program/'private';nested.mkdir()
+    with pytest.raises(ValueError): paths.validate_workspace(nested)
     assert SearchConfigService(workspace).load()
     assert FilterConfigService(workspace).load()
     assert AIScreeningConfigService(workspace).load()
@@ -66,19 +73,30 @@ def test_relocated_pointer_retained(tmp_path):
 
 @pytest.mark.skipif(sys.platform!='win32',reason='Windows kernel mutex')
 def test_exclusive_gui_and_worker_lock():
+    env=dict(os.environ,PYTHONPATH=str(ROOT/'src'))
+    code='from jobtool.workspace_lock import WorkspaceLock;\nwith WorkspaceLock(worker=True): print("authorised", flush=True)'
+    env.pop(WORKER_AUTH_ENV,None)
+    def worker(token=None):
+        child_env=dict(env)
+        if token is not None:child_env[WORKER_AUTH_ENV]=token
+        return subprocess.run([sys.executable,'-c',code],env=child_env,capture_output=True,text=True,timeout=10)
+    assert worker().returncode!=0
     with WorkspaceLock():
         with pytest.raises(WorkspaceBusy):
             with WorkspaceLock():pass
-        with WorkspaceLock(worker=True):
-            with pytest.raises(WorkspaceBusy):
-                with WorkspaceLock(worker=True):pass
-    with WorkspaceLock(worker=True):
         with pytest.raises(WorkspaceBusy):
-            with WorkspaceLock():pass
+            with WorkspaceLock(worker=True):pass
+        assert worker().returncode!=0
+        assert worker('0'*64).returncode!=0
+        token=worker_authorisation()
+        result=worker(token)
+        assert result.returncode==0 and 'authorised' in result.stdout, result.stderr
+    assert worker_authorisation() is None
+    assert worker(token).returncode!=0
     with WorkspaceLock():pass
 
 
 def test_source_command_and_version():
     assert paths.scrape_command()==(sys.executable,['-m','jobtool.scrape_child'])
-    assert paths.VERSION=='0.1.0-beta.1'
+    assert paths.VERSION=='0.1.0-beta.2'
     assert paths.programme_root()==ROOT

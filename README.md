@@ -330,3 +330,5 @@ is introduced in this round.
 Extract the complete Windows x64 portable release folder and launch `LinkedInJobTool.exe`. Python and administrator rights are not required. Choose your existing source repository as the private workspace to reuse all configuration, active database pointers, recovery journals and application associations without copying; for a genuinely new installation, select the new private workspace. Programme resources are read-only and separate from user data. Existing source launch commands remain supported for development.
 
 See [PORTABLE_WINDOWS.md](PORTABLE_WINDOWS.md) for precise installation, optional Chrome/LaTeX prerequisites, migration and upgrade instructions, private diagnostics, and the reproducible PyInstaller build/release process. This beta is unsigned, and public redistribution requires third-party licensing review. No live external service verification or public publication is implied.
+
+For the private beta.2 acceptance procedure see [BETA_TESTING.md](BETA_TESTING.md), [RELEASE_NOTES_beta.2.md](RELEASE_NOTES_beta.2.md) and [DEPENDENCY_LICENSING.md](DEPENDENCY_LICENSING.md).

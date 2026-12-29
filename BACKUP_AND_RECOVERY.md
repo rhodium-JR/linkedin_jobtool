@@ -226,3 +226,5 @@ live service compatibility verification are outside Round 6B.
 ## Packaged beta compatibility
 
 The archive format remains version 1 and schema 5. New manifests' `build` field records the application version rather than `alpha-6B`; existing archives retain their original metadata and remain supported. The packaged programme uses the selected private configuration root, not the PyInstaller resource directory. Select the original source workspace to discover existing pointers and recovery journals unchanged. Close all old versions and external editors before maintenance; the source and packaged beta GUIs share a Windows machine-wide instance lock, with a separate surviving-worker guard. See PORTABLE_WINDOWS.md.
+
+Beta.2 also requires a transient GUI-issued worker capability. This is cooperative exclusion, not a security boundary against arbitrary external writers. The archive/schema formats are unchanged. Use the private beta first-use procedure in BETA_TESTING.md.

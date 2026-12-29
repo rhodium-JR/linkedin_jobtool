@@ -10,7 +10,7 @@ from uuid import uuid4
 
 APP_NAME = "LinkedIn Job Tool"
 APP_DIRECTORY = "LinkedInJobTool"
-VERSION = "0.1.0-beta.1"
+VERSION = "0.1.0-beta.2"
 
 
 def frozen() -> bool:
@@ -44,7 +44,10 @@ def validate_workspace(path: Path, *, must_exist: bool = True) -> Path:
     path = Path(path).expanduser().resolve()
     if frozen():
         install = Path(sys.executable).resolve().parent
-        if path.is_relative_to(install) or install.is_relative_to(path):
+        # A development repository may contain dist/LinkedInJobTool. Its
+        # private workspace directories are siblings of that programme tree.
+        # Never permit a workspace within the installed programme itself.
+        if path.is_relative_to(install):
             raise ValueError('Choose a private workspace separate from programme files.')
     if must_exist and not path.is_dir():
         raise ValueError('Choose an existing private workspace directory.')
