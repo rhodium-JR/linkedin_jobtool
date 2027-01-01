@@ -7,7 +7,7 @@ import re
 from uuid import uuid4
 
 from .application_artifacts import (StorageError, _child, _path_check, _read, _json, _json_bytes,
-    _write_atomic, _exclusive_write, digest, MAX_METADATA_BYTES)
+    _write_atomic, _exclusive_write, _publish, digest, MAX_METADATA_BYTES)
 from .application_documents import ApplicationDocuments, validate_document, read_regular, document_metadata, Integrity
 from .application_generation import DocumentOrigin, DocumentRole
 from .application_config import ApplicationGenerationOptions, ApplicationOperation
@@ -34,6 +34,13 @@ class ManualRegistration:
     document_id: int
     unchanged: bool
     registered: object | None = None
+
+
+@dataclass(frozen=True)
+class MainOutput:
+    filename: str
+    state: str
+    working: WorkingCopy | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +86,82 @@ class ApplicationWorkingCopies:
             _write_atomic(_child(folder, 'identity.json'), _json_bytes(meta))
             return self.inspect(application_id, identity)
 
+    def _main_candidates(self, application_id, kind):
+        filename = 'CV.tex' if kind == 'cv' else 'Cover_Letter.tex'
+        folder = self.documents.folder(application_id, 'working')
+        if not folder.exists():return ()
+        matches=[]
+        for index, entry in enumerate(folder.iterdir()):
+            if index>=256:raise StorageError('Working-copy inventory exceeds the supported limit')
+            if not re.fullmatch(r'[0-9a-f]{32}',entry.name):continue
+            meta=_json(_read(_child(entry,'identity.json'),MAX_METADATA_BYTES))
+            if meta.get('main_output') is True and meta.get('filename')==filename and not _child(entry,filename).exists():
+                matches.append((entry.name,meta))
+        if len(matches)>1:raise StorageError('Conflicting main output associations')
+        return tuple(matches)
+
+    def main_copy(self, application_id, kind):
+        """Resolve only an identity-linked main file, never adopt an arbitrary file."""
+        filename = 'CV.tex' if kind == 'cv' else 'Cover_Letter.tex'
+        path=_child(self.documents.folder(application_id),filename)
+        matches=self._main_candidates(application_id,kind)
+        if matches and path.exists():return self.inspect(application_id,matches[0][0])
+        return None
+
+    def publish_main(self, application_id, document_id, *, replace_existing=False):
+        """Create an editable named copy, retaining any displaced edits in working history.
+
+        Replacement is explicit and only possible for an identity-linked file.
+        The previous bytes are moved without overwrite before publishing the new copy.
+        """
+        with self.documents.owned():
+            doc,data=self.documents.capture(application_id,document_id,fmt='tex')
+            if doc.document_type not in {'cv','cover_letter'}:
+                raise ApplicationError('Only a CV or cover-letter version can become the main editable file')
+            filename='CV.tex' if doc.document_type=='cv' else 'Cover_Letter.tex'
+            target=_child(self.documents.folder(application_id),filename)
+            active=self.main_copy(application_id,doc.document_type)
+            if not target.exists():
+                # Recover a missing main copy from its verified immutable source;
+                # if publishing a newer version, archive the prior source first.
+                pending=self._main_candidates(application_id,doc.document_type)
+                if pending:
+                    key,meta=pending[0]
+                    prior,prior_bytes=self.documents.capture(application_id,meta['source_document_id'],fmt='tex')
+                    if (meta.get('application_id')!=application_id or meta.get('root_hash')!=self.documents.store.root_hash
+                            or meta.get('source_hash')!=prior.content_hash or prior.document_type!=doc.document_type):
+                        raise StorageError('Missing main output identity conflicts with document history')
+                    if prior.id==doc.id:
+                        _write_atomic(target,data)
+                        return MainOutput(filename,'ready',self.inspect(application_id,key))
+                    _exclusive_write(_child(self._folder(application_id,key),filename),prior_bytes)
+            if target.exists():
+                if active and active.source_document_id==doc.id and not active.changed:
+                    return MainOutput(filename,'ready',active)
+                if not replace_existing or not active:
+                    return MainOutput(filename,'preserved',active)
+                # Preserve the exact existing bytes (even if not valid LaTeX).
+                # An external editor must be closed before this deliberate action.
+                read_regular(target,1024*1024)
+                archived=_child(self._folder(application_id,active.working_id),filename)
+                _publish(target,archived)
+            application=self.documents.applications.get(application_id)
+            identity=uuid4().hex;folder=self._folder(application_id,identity,create=True)
+            meta={'version':1,'application_id':application_id,'storage_key':application.storage_key,
+                  'root_hash':self.documents.store.root_hash,'source_document_id':doc.id,'source_hash':doc.content_hash,
+                  'document_type':doc.document_type,'working_id':identity,'created_at':now(),
+                  'filename':filename,'main_output':True}
+            # Publish the association and file without overwrite. A failed
+            # publication leaves the immutable source available for recovery.
+            _write_atomic(_child(folder,'identity.json'),_json_bytes(meta))
+            try:_write_atomic(target,data)
+            except StorageError:
+                # Retain this copy in its ordinary working folder, not as an
+                # ambiguous alias to any pre-existing main file.
+                _write_atomic(_child(folder,filename),data)
+                raise
+            return MainOutput(filename,'ready',self.inspect(application_id,identity))
+
     def _capture(self, application_id, working_id):
         folder = self._folder(application_id, working_id)
         meta = _json(_read(_child(folder, 'identity.json'), MAX_METADATA_BYTES))
@@ -96,6 +179,9 @@ class ApplicationWorkingCopies:
         if filename not in {'edit.tex', expected}:
             raise StorageError('Working-copy filename conflicts with source type')
         path = _child(folder, filename)
+        if meta.get('main_output') is True and not path.exists():
+            if filename!=expected:raise StorageError('Invalid main output filename')
+            path=_child(self.documents.folder(application_id),filename)
         data = read_regular(path, 1024 * 1024)
         content_hash = digest(data)
         return WorkingCopy(application_id, source.id, source.content_hash, source.document_type, working_id,

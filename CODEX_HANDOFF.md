@@ -1431,3 +1431,86 @@ browser session or paid service used in tests.
 - Full final source suite 1,125 passed, 3 native host skips (compiler, symbolic link, junction). Actual release startup smoke 8/8; real GUI/source interoperability, first-use cancel/create/restart, deterministic/AI filtering and matching with two loopback calls, cross-process exclusion and stale-worker lock recovery verified. Separate native frozen developer harness 7 PASS, 2 NOT VERIFIED: application creation, Quick/Full/P10 generation and linked resume, immutable documents, submission/interviews, native dashboard rendering, backups and restoration/relocation/recovery passed; browser session creation crashed (DevToolsActivePort missing), so successful local-page extraction, duplicate scraping and cancellation after persistence unverified. No browser safety bypass. 23 loopback application requests, no real requests.
 - Local beta.2 ZIP, 71,142,245 bytes, SHA-256 49e0e1b5f410568845ecc28e7f81527a77d138d3cbcb4fc21a6dec23be6bbe7e; beta.1 preserved independently. Release audit/CRC passed; unused Qt Charts/Virtual Keyboard/QML/Quick/PDF/WebEngine removed, actual bundle inventory and Qt licence texts supplied. MIT retained; public distribution clearance remains outstanding. No public release creation.
 - See PACKAGED_ACCEPTANCE_REPORT.md for exact evidence and boundaries, BETA_TESTING.md for practical first use and DEPENDENCY_LICENSING.md for open licensing gate. The managed Git restriction persists; local changes preserved, issue #10 open. Private evaluation candidate only, not complete frozen acceptance or clean-machine verification. No subsequent phase begun.
+
+## Private beta.3 — development handover (31 December 2026)
+
+Baseline main `8f35dc6fbae90a29483eb9a5a91bb84987f6df2e`. This round prioritises
+#13/#18 and #19/#21/#22; the managed Git restriction still applies. Source changes
+are local, no database migrations and no production or paid-provider operations.
+
+- A: the previous global gate explained the reproduced disabled-click behaviour
+  during slow generation; the Qt heartbeat and primary provider were running in
+  the focused mock reproduction. Explicitly safe short workers now allow browsing,
+  notes and unrelated recruitment actions during primary processing. One primary
+  task retains cancellation and progress. Deferred completion protects active
+  short operations and modal confirmations. The in-memory Tasks queue is limited
+  to deduplicated Quick/Full application review requests, with no automatic paid
+  execution; broader task lifecycle/history, generic queuing and exhaustive native
+  concurrent-edit/queue/cancellation acceptance remain review items. Not proof against every freeze.
+- B: generation binds a readable folder before execution, and automatic validated
+  registration publishes identity-linked root editable files. No overwrite of
+  previous edits; explicit publication archives previous working bytes. Run-history
+  recovery needs no provider and is idempotent. Named working copies are included
+  in complete backup/restore. Historical UUID associations are not blindly relocated;
+  safe explicit coherent set relocation remains in Settings, and a per-folder
+  historical rename/relocation assistant is deferred. General Settings uses the
+  preferred application output folder with adjacent Open/Change controls.
+- C: Add new dropdown and recruitment table double-click use existing canonical
+  transitions and explicit dated submission. Cancel is non-mutating.
+- D: individual LinkedIn URL preview via bounded public HTTPS, no redirect/auth
+  bypass. Structured JobPosting metadata or manual fallback. Reviewed confirmation,
+  canonical deduplication and a labelled persisted observation run. Other sites are
+  unsupported by the current strong vacancy identity contract. No live retrieval
+  performed. A single-job import counts as the latest recorded run.
+- E: prominent imported-score labels clarified; canonical matching protection,
+  applicability and numeric values unchanged. Broader interface wording audit and
+  before/after review (#17) deferred.
+- F: Excel export (#20) deferred: neither openpyxl nor XlsxWriter was installed in
+  the project environment. Do not generate a CSV pretending to be XLSX; choose
+  a maintained workbook writer and verify safe text/date output in its own round.
+
+Run `packaging/verify_beta3.py` against the actual distribution for native smoke,
+loopback processing and screenshots. See PACKAGED_ACCEPTANCE_REPORT.md for results
+and remaining acceptance; beta.3 is an unsigned private candidate, not a public
+release. Retain the previous verified beta.2 archive independently. Git issues
+remain open pending review; do not claim clean main or approved release.
+
+### Beta.3 verification results
+
+Full source regression: 1,141 passed, 3 skipped, 0 failed (366.84 s). Skips:
+MiKTeX native synthetic compiler exit 3221226505; Windows sandbox disallows native
+symlink and junction creation. Slow-generation source test measured a maximum Qt
+heartbeat gap of about 31 ms, with independent application notes and queued review
+behaviour verified. Full/Quick and recovery/edit protection/backup are covered by
+source Qt and service tests.
+
+Actual PyInstaller release GUI: 6/6 final native smoke checks succeeded, including
+startup, 3 logical sizes at 300% display scaling, delayed AI screening navigation
+(0.88 s to switch workspaces), actual created/selected canonical application,
+declined preflight (no request), delayed Full generation (8 loopback responses),
+3 published document versions and named editable documents in the readable folder,
+enabled Open CV/cover letter buttons, Settings Change folder and clean shutdown.
+Native Quick generation, every independent edit/queue/cancellation path, and external
+editor dispatch still require further release-GUI acceptance; the source tests do
+not prove all those native interactions. See PACKAGED_ACCEPTANCE_REPORT.md.
+
+Candidate local ZIP: `release/LinkedInJobTool-v0.1.0-beta.3-windows-x64.zip`,
+71,181,934 bytes; distribution 152,942,674 bytes; SHA-256
+`6d70c01261041627677aefad90666fdf59f5ee0fee759ad798f1b173b589100f`.
+Privacy audit and ZIP integrity succeeded. Previous beta.2 checksum verified unchanged.
+Build ID `8f35dc6fbae9-dirty`; HEAD and origin/main tracking ref unchanged, .git
+read-only. No commit, push, tag or public publication attempted. Screenshots and
+logs under ignored `build/beta3-*`; no production files included.
+
+GitHub completion comments were posted successfully on issues #13–#22; no issue
+states were changed. For the private candidate, close older programme instances,
+open a PowerShell at the repository root and run:
+
+```powershell
+# Start using the existing private workspace.
+& .\dist\LinkedInJobTool\LinkedInJobTool.exe --workspace "$PWD"
+```
+
+Keep the original workspace, canonical database and beta.2 archive intact;
+verify the existing backups before using real records. No setup wizard is needed
+when the same valid workspace is selected.

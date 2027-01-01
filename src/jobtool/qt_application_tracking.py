@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListWidget, Q
 
 from .qt_application_views import (button, combo, label, table, fill, selected, doc_label, lineage_label,
     date_cell, human, confirm, form_dialog, text_dialog, plain, meta, match_label, ID)
-from .services.applications import RecruitmentStatus, RECRUITMENT_EVENTS
+from .services.applications import RecruitmentStatus, RECRUITMENT_EVENTS, EventType
 from .services.recruitment_progress import INTERVIEWS, ACTIVITY, event_rounds
 from .services.application_generation import PublicationStatus
 
@@ -67,7 +67,7 @@ class TrackingPane(QWidget):
             if self.drafts.get(identity)==value:
                 self.drafts.pop(identity,None)
         self.panel.perform("Saving application notes",lambda s,c:s.apps.update_notes(identity,value or None),
-                           lambda _:self.panel.refresh_after("Notes saved"),settled=settled)
+                           lambda _:self.panel.refresh_after("Notes saved"),settled=settled,independent=True)
 
     def close_check(self):
         return not self.drafts or confirm(self,"Unsaved application notes",
@@ -81,6 +81,38 @@ class TrackingPane(QWidget):
                 f"Recorded: {event.recorded_at or 'Unknown'}\n{event.previous_status or '—'} → {event.new_status or '—'}\n"
                 f"Note: {event.note or '—'}\nDocument #{event.document_id or '—'}\nRun: {event.generation_run_id or '—'}\n\n"
                 +json.dumps(meta(event.metadata_json),indent=2,ensure_ascii=False))
+
+    def quick_edit(self):
+        """The table shortcut uses the same canonical lifecycle transitions."""
+        if not self.record:return
+        record=self.record;p=self.panel;identity=record.id
+        events=(('Response received / reopen',EventType.RESPONSE),('Interview scheduled',EventType.INTERVIEW_SCHEDULED),
+                ('Interview completed',EventType.INTERVIEW_COMPLETED),('Assessment scheduled',EventType.ASSESSMENT_SCHEDULED),
+                ('Assessment completed',EventType.ASSESSMENT_COMPLETED),('Offer received',EventType.OFFER),
+                ('Employer rejection received',EventType.REJECTION),('Withdrawn',EventType.WITHDRAWAL),
+                ('No response (not employer rejection)',EventType.NO_RESPONSE)) if record.submitted else (
+                ('Preparing',RecruitmentStatus.PREPARING),('Ready to submit',RecruitmentStatus.READY),('Record actual submission',None))
+        choices=combo(tuple(label for label,_ in events)+('Correct previous status…',))
+        day=QLineEdit(date.today().isoformat());note=QLineEdit()
+        number=QSpinBox();number.setRange(0,999);number.setSpecialValueText('Unknown round')
+        def update():
+            i=choices.currentIndex();event=events[i][1] if i<len(events) else None
+            number.setEnabled(isinstance(event,EventType) and event.value in INTERVIEWS)
+        choices.currentIndexChanged.connect(update);update()
+        if not p.dialog(form_dialog,self,'Update application status',[("Action",choices),("Actual date (YYYY-MM-DD)",day),
+                       ("Interview round",number),("Optional note",note)],
+                       hint='Record only events that actually occurred. Submission and historical corrections have separate confirmations.',accept='Save'):return
+        index=choices.currentIndex()
+        if index==len(events):
+            self.action.setCurrentText('Correct status');self.dispatch();return
+        target=events[index][1]
+        if target is None:self.submission();return
+        actual=day.text().strip() or None;text=note.text().strip() or None
+        if isinstance(target,EventType):
+            round_number=(number.value() or None) if target.value in INTERVIEWS else None
+            work=lambda s,c:s.apps.record_recruitment_event(identity,target,occurred_at=actual,note=text,interview_round=round_number)
+        else:work=lambda s,c:s.apps.change_status(identity,target,occurred_at=actual,note=text)
+        p.perform('Updating application status',work,lambda _:p.refresh_after('Recruitment history updated'),independent=True)
 
     def submission(self,*,correction=False):
         if not self.record:return
@@ -119,8 +151,8 @@ class TrackingPane(QWidget):
                        "Record correction" if correction else "Record submission"):
                 work=(lambda s,c:s.apps.correct_submission(identity,actual,reason=note_text,historical_unknown=actual is None,document_ids=ids)) if correction else (
                       lambda s,c:s.apps.record_submission(identity,actual,historical_unknown=actual is None,assessment_id=assessment,document_ids=ids,note=note_text))
-                self.panel.perform("Recording recruitment history",work,lambda _:self.panel.refresh_after("Submission history recorded"))
-        self.panel.perform("Inspecting selected submission references",lambda s,c:tuple(s.documents.inspect(identity,d) for d in ids),inspected)
+                self.panel.perform("Recording recruitment history",work,lambda _:self.panel.refresh_after("Submission history recorded"),independent=True)
+        self.panel.perform("Inspecting selected submission references",lambda s,c:tuple(s.documents.inspect(identity,d) for d in ids),inspected,independent=True)
 
     def dispatch(self):
         if not self.record:return
@@ -144,7 +176,7 @@ class TrackingPane(QWidget):
                 round_number=(number.value() or None) if e.value in INTERVIEWS else None
                 active=ongoing.isChecked() and e.value in ACTIVITY
                 p.perform("Recording recruitment event",lambda s,c:s.apps.record_recruitment_event(identity,e,occurred_at=actual,note=text,
-                    interview_round=round_number,ongoing=active),lambda _:p.refresh_after("Recruitment event recorded"))
+                    interview_round=round_number,ongoing=active),lambda _:p.refresh_after("Recruitment event recorded"),independent=True)
         elif action=="Correct interview round":
             event=next((e for e in self.events if e.id==selected(self.history) and e.event_type in INTERVIEWS),None)
             if event is None:p.message("Select an original scheduled or completed interview event to correct.");return
@@ -155,7 +187,7 @@ class TrackingPane(QWidget):
                     hint="Original interview and earlier corrections remain in recruitment history.",accept="Record correction"):
                 value=number.value() or None; text=reason.text().strip()
                 p.perform("Recording round correction",lambda s,c:s.apps.correct_interview_round(identity,event.id,value,reason=text),
-                          lambda _:p.refresh_after("Interview round correction recorded"))
+                          lambda _:p.refresh_after("Interview round correction recorded"),independent=True)
         elif action in {"Change status","Correct status"}:
             correction=action=="Correct status"
             statuses=tuple(RecruitmentStatus); choices=combo(tuple(x.value for x in statuses))
@@ -163,14 +195,14 @@ class TrackingPane(QWidget):
             if self.panel.dialog(form_dialog,self,action,[("Status",choices),("Actual date",day),("Reason" if correction else "Note",note)],accept="Record"):
                 status=statuses[choices.currentIndex()]; actual=day.text().strip() or None; text=note.text().strip() or None
                 if correction and not self.panel.dialog(confirm,self,"Confirm correction","The original history remains. Append this correction?","Record correction"):return
-                p.perform("Recording status",lambda s,c:s.apps.change_status(identity,status,occurred_at=actual,note=text,correction=correction),lambda _:p.refresh_after("Status recorded"))
+                p.perform("Recording status",lambda s,c:s.apps.change_status(identity,status,occurred_at=actual,note=text,correction=correction),lambda _:p.refresh_after("Status recorded"),independent=True)
         elif action=="Correct submission": self.submission(correction=True)
         elif action=="Reverse false submission":
             note=QLineEdit()
             if self.panel.dialog(form_dialog,self,"Reverse falsely recorded submission",[("Required reason",note)],hint="Preserves original history.",accept="Review reversal") and self.panel.dialog(confirm,self,"Confirm reversal","Clear the current submission while retaining historical events?","Reverse"):
                 reason=note.text().strip()
-                p.perform("Reversing erroneous submission",lambda s,c:s.apps.correct_submission(identity,None,reason=reason,reverse=True),lambda _:p.refresh_after("Submission reversed"))
+                p.perform("Reversing erroneous submission",lambda s,c:s.apps.correct_submission(identity,None,reason=reason,reverse=True),lambda _:p.refresh_after("Submission reversed"),independent=True)
         elif action=="Archive / restore":
             archived=r.archived_at is None
             if self.panel.dialog(confirm,self,"Archive or restore application",("Archive" if archived else "Restore")+f" application #{identity}? All history and documents are retained.","Archive" if archived else "Restore"):
-                p.perform("Updating archive visibility",lambda s,c:s.apps.set_archived(identity,archived),lambda _:p.refresh_after("Application archived" if archived else "Application restored"))
+                p.perform("Updating archive visibility",lambda s,c:s.apps.set_archived(identity,archived),lambda _:p.refresh_after("Application archived" if archived else "Application restored"),independent=True)

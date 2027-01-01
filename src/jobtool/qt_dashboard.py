@@ -112,7 +112,7 @@ class DashboardPanel(QWidget):
 
     def refresh(self):
         w=self.window
-        if not self.dirty or self.loading or w.busy or w.closing_after_task:return
+        if not self.dirty or self.loading or not w.interaction_available or w.closing_after_task:return
         if not w._db_available:
             self.status.setText('Database unavailable'); return
         try:
@@ -131,7 +131,7 @@ class DashboardPanel(QWidget):
                 self.clear_results('Refresh to retry'); self.status.setText('Refresh cancelled' if result.state is TaskState.CANCELLED else 'Dashboard unavailable - refresh to retry')
             self.update_actions()
         w.run_background('Loading dashboard',lambda ctx:read_dashboard(database,root,query,options,ctx),None,
-                         result_callback=loaded,cancellable=True,silent=True)
+                         result_callback=loaded,cancellable=True,silent=True,independent=True)
 
     def render(self):
         data=self.data; self.status.setText('Updated' if not data.warnings else data.warnings[0])

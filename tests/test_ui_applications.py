@@ -62,7 +62,8 @@ def test_generation_confirmation_and_registration(desktop_app, monkeypatch, mode
     assert panel.detail.record.id == record.id
     panel.tabs.setCurrentWidget(panel.preparation)
     panel.preparation.mode.setCurrentIndex(mode)
-    panel.preparation.register.setChecked(True)
+    # Even the obsolete unchecked setting cannot disable registration.
+    panel.preparation.register.setChecked(False)
     panel.prepare()
     wait_idle(window)
     assert panel.review and panel.review.plan, panel.preparation.review_view.toPlainText()
@@ -84,6 +85,14 @@ def test_generation_confirmation_and_registration(desktop_app, monkeypatch, mode
     assert worker and all(identity != threading.get_ident() for identity in worker)
     assert panel.detail and len(panel.detail.runs) == 1, panel.message_label.text()
     assert len(panel.detail.documents) >= 2, panel.message_label.text()
+    from jobtool.services.application_documents import document_metadata
+    folder=panel.service.documents.folder(record.id)
+    assert folder.name=='(Synthetic Employer) Researcher'
+    assert (folder/'Job_Description.txt').is_file()
+    assert (folder/'CV.tex').is_file() and (folder/'Cover_Letter.tex').is_file()
+    main=panel.service.working.main_copy(record.id,'cover_letter')
+    doc=panel.service.documents.repository.get_document(record.id,main.source_document_id)
+    assert document_metadata(doc)['origin_stage']==('P09' if mode==0 else 'P07')
     assert not apps.get(record.id).submitted
     assert panel.runs.table.item(0,3).text() not in ("Unknown","0")
     assert panel.runs.table.item(0,4).text()==str(requests)
@@ -484,10 +493,8 @@ def test_cooperative_cancel_and_global_gate(desktop_app, monkeypatch):
         wait_until(entered.is_set)
         assert window.busy and window.background_cancellable
         assert not window.jobs_panel.application_button.isEnabled()
-        assert not panel.new.isEnabled()
-        previous=panel.current_id
-        panel.table.clearSelection()
-        assert panel.current_id==previous
+        assert panel.new.isEnabled() and window.workspace_tabs.tabBar().isEnabled()
+        assert not panel.tracking.isEnabled()
         window.request_background_cancellation()
     finally:
         release.set()
@@ -495,6 +502,74 @@ def test_cooperative_cancel_and_global_gate(desktop_app, monkeypatch):
     assert len(provider.calls)==1
     assert panel.detail.runs[-1].status.value=='cancelled'
     assert not apps.get(record.id).submitted
+
+
+def test_slow_generation_allows_independent_application_work(desktop_app, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from test_ui_filtering import wait_until
+    import time
+    window,provider,apps,record=desktop_app; panel=window.applications_panel
+    other=apps.create_manual(company='Independent',title='Engineer')
+    panel.refresh(identity=record.id);wait_idle(window)
+    panel.preparation.mode.setCurrentIndex(1);panel.prepare();wait_idle(window)
+    entered,release=threading.Event(),threading.Event()
+    def delayed(_):
+        entered.set();assert release.wait(15)
+    provider.hook=delayed
+    monkeypatch.setattr(panel,'confirm_plan',lambda *_:True)
+    beats=[];timer=QTimer();timer.setInterval(20);timer.timeout.connect(lambda:beats.append(time.monotonic()));timer.start()
+    panel.confirm_execution()
+    try:
+        wait_until(entered.is_set)
+        assert window.workspace_tabs.tabBar().isEnabled() and not window.database_button.isEnabled()
+        window.workspace_tabs.setCurrentWidget(window.jobs_panel)
+        wait_until(lambda:window._interactive_thread is None)
+        window.workspace_tabs.setCurrentWidget(panel)
+        panel.search.setText('Independent')
+        wait_until(lambda:panel.table.rowCount()==1 and window._interactive_thread is None)
+        panel.table.selectRow(0)
+        wait_until(lambda:panel.current_id==other.id and panel.detail is not None and window._interactive_thread is None)
+        assert panel.tracking.isEnabled()
+        assert window.queue_application_review('Full')
+        assert not window.queue_application_review('Quick')
+        assert window.review_queue.next().application_id==other.id
+        panel.tracking.notes.setPlainText('Saved during slow generation')
+        panel.tracking.save.click()
+        wait_until(lambda:apps.get(other.id).notes=='Saved during slow generation')
+        wait_until(lambda:window._interactive_thread is None)
+        assert window.processing_active and len(provider.calls)==1
+        assert len(beats)>=2
+        print('Slow generation GUI heartbeat maximum gap:',max(b-a for a,b in zip(beats,beats[1:])))
+    finally:
+        release.set();timer.stop()
+    wait_idle(window,timeout=30)
+    assert len(provider.calls)==5 and panel.current_id==other.id
+    assert apps.get(other.id).notes=='Saved during slow generation'
+    assert not apps.get(record.id).submitted
+    assert not window.database_button.isEnabled()
+    window.review_next_application();wait_idle(window)
+    assert not window.review_queue.items and panel.current_id==other.id
+    assert panel.tabs.currentWidget() is panel.preparation
+    assert len(provider.calls)==5
+
+
+def test_add_menu_and_inline_recruitment_update(desktop_app,monkeypatch):
+    window,_,apps,record=desktop_app;panel=window.applications_panel
+    assert [a.text() for a in panel.new_menu.actions()]==['Add from existing vacancy','Add job manually']
+    apps.record_submission(record.id,'2026-12-01');panel.refresh(identity=record.id);wait_idle(window)
+    before=len(apps.event_history(record.id))
+    monkeypatch.setattr('jobtool.qt_application_tracking.form_dialog',lambda *a,**k:False)
+    panel.table.cellDoubleClicked.emit(panel.table.currentRow(),5);wait_idle(window)
+    assert len(apps.event_history(record.id))==before
+    def edit(parent,title,fields,**kwargs):
+        assert title=='Update application status'
+        controls=dict(fields);controls['Action'].setCurrentText('Interview scheduled')
+        controls['Interview round'].setValue(2);controls['Actual date (YYYY-MM-DD)'].setText('2026-12-10')
+        return True
+    monkeypatch.setattr('jobtool.qt_application_tracking.form_dialog',edit)
+    panel.table.cellDoubleClicked.emit(panel.table.currentRow(),5);wait_idle(window)
+    assert panel.current_id==record.id and apps.recruitment_progress(record.id).interview_round==2
+    assert apps.get(record.id).submitted and len(apps.event_history(record.id))==before+1
 
 
 def test_full_matched_desktop_workflow(desktop_app, monkeypatch):
@@ -965,3 +1040,30 @@ def test_no_provider_without_credentials_or_archived_application(desktop_app,mon
     select_identity(panel.table,record.id); wait_idle(window)
     panel.prepare(); panel.confirm_execution()
     assert not panel.review and not panel.preparation.preflight.isEnabled() and provider.constructions==0
+
+
+def test_individual_url_import_review_and_decline(desktop_app, monkeypatch):
+    from jobtool.services.vacancy_import import VacancyPreview
+    from jobtool.services.job_domain import SQLiteJobDomainService
+    from jobtool.services.contracts import TaskContext
+    from PySide6.QtWidgets import QInputDialog
+    window, provider, apps, record = desktop_app
+    url = 'https://www.linkedin.com/jobs/view/123456/'
+    seen = []
+    def preview(value, ctx):
+        seen.append((value, threading.get_ident()))
+        return VacancyPreview(url, '123456', 'Researcher', 'Synthetic Company', 'Berlin', 'Synthetic description', 'Review extracted details.')
+    monkeypatch.setattr(QInputDialog, 'getText', lambda *_: (url, True))
+    monkeypatch.setattr('jobtool.services.vacancy_import.retrieve', preview)
+    monkeypatch.setattr('jobtool.qt_application_views.form_dialog', lambda *a, **k: False)
+    window.workspace_tabs.setCurrentWidget(window.find_tabs); window.find_tabs.setCurrentIndex(0)
+    wait_idle(window)
+    window.import_url_button.click(); wait_idle(window)
+    assert seen and seen[-1][1] != threading.get_ident()
+    domain = SQLiteJobDomainService(window.db_path)
+    assert not domain.get_observations()
+    monkeypatch.setattr('jobtool.qt_application_views.form_dialog', lambda *a, **k: True)
+    window.import_url_button.click(); wait_idle(window)
+    assert len(domain.get_observations()) == 1
+    assert window.workspace_tabs.currentWidget() is window.jobs_panel
+    assert not provider.calls

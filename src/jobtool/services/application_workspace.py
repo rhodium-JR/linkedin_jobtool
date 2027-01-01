@@ -8,7 +8,7 @@ import json
 from .applications import ApplicationService, ApplicationError
 from .application_config import ApplicationConfigurationService
 from .application_execution import DurableApplicationGeneration
-from .application_documents import ApplicationDocuments
+from .application_documents import ApplicationDocuments, Integrity, document_metadata
 from .application_working_copies import ApplicationWorkingCopies
 from .application_external import ApplicationExternalOpening, EditorSettings
 from .application_compilation import ApplicationCompilation, CompilerSettings
@@ -48,6 +48,17 @@ class RunMetrics:
     invocations: int | None
     total_tokens: int | None
     uncertain: bool
+
+
+@dataclass(frozen=True)
+class ApplicationPublication:
+    registration: object
+    outputs: tuple
+    issues: tuple[str, ...]
+
+    @property
+    def ready(self):
+        return self.registration.complete and bool(self.outputs) and not self.issues and all(o.state=='ready' for o in self.outputs)
 
 
 class ApplicationWorkspace:
@@ -187,6 +198,51 @@ class ApplicationWorkspace:
             expected_snapshot=review.snapshot, assessment_id=selected.attempt_id if selected else None,
             current_matching_provenance=review.provenance)
         return CreatedApplication(record, self.folders.prepare(record.id))
+
+    def create_manual(self, **values):
+        record=self.apps.create_manual(**values)
+        return CreatedApplication(record,self.folders.prepare(record.id))
+
+    def prepare_generation_folder(self,identity):
+        """Explicit preparation, separate from the read-only AI plan."""
+        outcome=self.prepare_folder(identity)
+        if outcome.path is None:
+            raise ApplicationError('Application output folder unavailable: '+outcome.detail)
+        return outcome
+
+    def publish_generated(self,identity,run_id):
+        """Register durable outputs and expose the intended editable final files.
+
+        Full-run P07 is retained as history but never masquerades as the final
+        letter. Registration and convenience publication are independently reported.
+        """
+        self.bind_application(identity)
+        package=self.documents.register_generated(identity,run_id)
+        run=self.repository.get_run(run_id)
+        target={'quick':'P07','full':'P09','finalise':'P10'}[run.mode.value]
+        wanted=(target,) if target=='P10' else ('P04',target)
+        outputs=[];issues=list(package.issues)
+        for stage in wanted:
+            registration=next((r for r in package.documents if document_metadata(r.document).get('origin_stage')==stage
+                               and r.inspection.integrity is Integrity.VERIFIED),None)
+            if registration is None:
+                issues.append(f'{stage}: final output unavailable');continue
+            try:
+                output=self.working.publish_main(identity,registration.document.id)
+                outputs.append(output)
+                if output.state!='ready':issues.append(f'{output.filename}: existing file preserved; choose a version in Documents to replace explicitly')
+            except (ApplicationError,OSError,ValueError,TypeError,KeyError):
+                issues.append(f'{stage}: registered version retained; could not publish editable file')
+        return ApplicationPublication(package,tuple(outputs),tuple(issues))
+
+    def open_main_output(self,identity,kind):
+        from .application_external import LaunchResult
+        self.bind_application(identity)
+        working=self.working.main_copy(identity,kind)
+        if not working:return LaunchResult(False,'editable_output_unavailable')
+        config=self.tool_settings().get('editor',{})
+        settings=EditorSettings(config.get('executable'),tuple(config.get('arguments',('{file}',))))
+        return self.external.edit(identity,working.working_id,settings)
 
     def vacancy_choices(self):
         return tuple(v.job for v in self.apps.matching.list_job_views())

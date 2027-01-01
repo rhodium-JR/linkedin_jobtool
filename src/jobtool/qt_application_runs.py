@@ -37,7 +37,7 @@ class RunsPane(QWidget):
         super().__init__()
         self.panel=panel; self.rows=()
         layout=QVBoxLayout(self); layout.setContentsMargins(2,2,2,2)
-        row=QHBoxLayout(); self.action=combo(("Inspect stages","Register available documents","Resume review","Recovery inspection","Preview verified artifact","Run provenance"))
+        row=QHBoxLayout(); self.action=combo(("Inspect stages","Recover / publish documents","Resume review","Recovery inspection","Preview verified artifact","Run provenance"))
         row.addWidget(self.action,1); button("Go",self.dispatch,row)
         layout.addLayout(row)
         self.table=table(("Created","Mode","Outcome","Completed","Invocations","Tokens","Parent"))
@@ -80,11 +80,13 @@ class RunsPane(QWidget):
                     +(f" · reused attempt #{s.reused_attempt_id}" if s.reused_attempt_id else "")
                     +(f" · {human(s.error_code)}" if s.error_code else "") for s in stages))
             p.perform("Reading run stage metadata",lambda s,c:s.repository.stage_history(rid),show)
-        elif action=="Register available documents":
-            if p.dialog(confirm,self,"Register verified artifacts","Register independently verified document outputs as immutable versions. Incomplete runs remain incomplete. No approval or submission.","Register"):
-                p.perform("Registering verified generation artifacts",lambda s,c:s.documents.register_generated(identity,rid),
-                          lambda result:p.refresh_after(f"Registered {len(result.documents)} version(s) · {'complete package' if result.complete else 'partial / selected outputs'}"
-                              +(" · "+", ".join(result.issues) if result.issues else ""),run=rid,document=result.review_letter_id))
+        elif action=="Recover / publish documents":
+            if p.dialog(confirm,self,"Recover generated documents","Recover verified outputs from this run without AI requests. Existing edits remain untouched. No approval or submission.","Recover"):
+                def recovered(result):
+                    p.tabs.setCurrentWidget(p.documents)
+                    p.refresh_after(('Application documents ready' if result.ready else 'Recovered available documents; review publication')
+                                    + (': '+'; '.join(result.issues) if result.issues else ''),run=rid,document=result.registration.review_letter_id)
+                p.perform("Recovering and publishing existing generated documents",lambda s,c:s.publish_generated(identity,rid),recovered)
         elif action=="Resume review":
             choices=["Retained frozen inputs","Current preparation selections","Fresh run using retained inputs"]
             if run.mode.value=="finalise": choices.remove("Current preparation selections")

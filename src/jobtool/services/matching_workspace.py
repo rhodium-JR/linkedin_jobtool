@@ -31,7 +31,7 @@ READINESS_LABELS = {
     MatchingReadinessReason.REQUIRED_DATA_MISSING: "Vacancy data missing",
     MatchingReadinessReason.PROVENANCE_UNAVAILABLE: "Matching configuration unavailable",
 }
-ASSESSMENT_LABELS = ("Current native", "Outdated native", "Native freshness unknown", "Imported unverified",
+ASSESSMENT_LABELS = ("Current native", "Outdated native", "Native freshness unknown", "Matched (imported)", "Imported assessment",
                      "Historical native", "Historical imported", "Current version, ineligible", "Superseded",
                      "Failed", "Skipped", "No assessment")
 FRESHNESS_LABELS = ("Current", "Outdated", "Unknown", "Historical", "Not applicable")
@@ -61,7 +61,7 @@ def applicability_label(state: MatchingCurrentState, attempt: MatchingAttempt) -
         MatchingApplicability.EFFECTIVE: "Effective native",
         MatchingApplicability.CURRENT_VERSION: "Current version, ineligible",
         MatchingApplicability.HISTORICAL: "Historical vacancy version",
-        MatchingApplicability.IMPORTED_UNVERIFIED: "Imported, unverified provenance",
+        MatchingApplicability.IMPORTED_UNVERIFIED: "Imported assessment; original inputs unknown",
         MatchingApplicability.UNSUCCESSFUL: "Unsuccessful attempt",
         MatchingApplicability.SUPERSEDED: "Superseded, history only",
     }[applicability]
@@ -109,7 +109,7 @@ def display_assessment(state: MatchingCurrentState) -> MatchingDisplay:
         status = "Historical imported" if imported else "Historical native"
         freshness = "Historical"
     elif applicability is MatchingApplicability.IMPORTED_UNVERIFIED:
-        status, freshness = "Imported unverified", "Unknown"
+        status, freshness = ("Matched (imported)" if attempt.score is not None else "Imported assessment"), "Unknown"
     elif applicability is MatchingApplicability.SUPERSEDED:
         status = "Superseded"
     else:

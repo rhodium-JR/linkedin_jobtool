@@ -716,7 +716,7 @@ class MatchingPanel(QWidget):
         self.operation_label.setText("Matching…")
         factory = self.window.matching_provider_factory
         self.window.run_background("AI matching…", lambda ctx, progress: run_confirmed_matching(approved, ctx, progress, factory, verification=self.window.verification), None,
-            result_callback=self._matching_done, detail_callback=self.show_progress, cancellable=True, matching=True)
+            result_callback=self._matching_done, detail_callback=self.show_progress, cancellable=True, matching=True, processing=True)
 
     @staticmethod
     def _failure_message(result):

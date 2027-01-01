@@ -105,7 +105,8 @@ class PreparationPane(QWidget):
         row = QHBoxLayout()
         self.guidance = plain(editable=True); self.guidance.setPlaceholderText("Optional application-specific guidance (not factual evidence)")
         self.guidance.setMaximumHeight(75); row.addWidget(self.guidance,1)
-        self.register = QCheckBox("Register available\ndocuments after run"); row.addWidget(self.register)
+        # Retain the internal compatibility control without exposing registration.
+        self.register = QCheckBox(); self.register.setChecked(True); self.register.hide()
         outer.addLayout(row)
         self.review_view = plain("Select an application and review its readiness."); outer.addWidget(self.review_view,1)
         for w in (self.mode,self.cv,self.template,self.skills,self.profile,self.prefs,self.feedback,self.match,self.model,

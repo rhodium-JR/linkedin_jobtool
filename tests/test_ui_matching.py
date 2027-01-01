@@ -206,13 +206,13 @@ def test_numeric_sort_filter_history_and_consistent_database_presentation(deskto
     panel = show_matching(window)
     assert [panel.table.item(i, 3).text() for i in range(panel.table.rowCount())] == ["98", "92", "80", "9", "0", "—"]
     assert panel.table.item(rows(panel.table)[old], 4).text() == "Strong"
-    assert panel.table.item(rows(panel.table)[old], 5).text() == "Imported unverified"
+    assert panel.table.item(rows(panel.table)[old], 5).text() == "Matched (imported)"
     assert panel.table.item(rows(panel.table)[historical], 5).text() == "Historical native"
     assert panel.table.item(rows(panel.table)[high], 9).text() == "Failed"
     assert not loaded
     panel.minimum_score.setValue(0); assert set(rows(panel.table)) == {high, low, zero, old, historical}
     panel.minimum_score.setValue(90); assert set(rows(panel.table)) == {high, old}
-    panel.status_filter.setCurrentText("Imported unverified"); assert set(rows(panel.table)) == {old}
+    panel.status_filter.setCurrentText("Matched (imported)"); assert set(rows(panel.table)) == {old}
     panel.clear_filters(); panel.search.setText("LOW SCORE"); assert set(rows(panel.table)) == {low}
     panel.clear_filters(); panel.origin_filter.setCurrentText("Imported"); assert set(rows(panel.table)) == {old}
     panel.clear_filters(); panel.set_selection((high, old))
@@ -230,9 +230,9 @@ def test_numeric_sort_filter_history_and_consistent_database_presentation(deskto
     jobs = window.jobs_panel
     i = rows(jobs.table)[old]
     assert jobs.table.item(i, 9).text() == "92" and jobs.table.item(i, 10).text() == "Strong"
-    assert jobs.table.item(i, 11).text() == "Imported unverified" and "Historical rationale" in jobs.detail_view.toPlainText()
+    assert jobs.table.item(i, 11).text() == "Matched (imported)" and "Historical rationale" in jobs.detail_view.toPlainText()
     jobs.minimum_score.setValue(80); assert set(rows(jobs.table)) == {high, old, historical}
-    jobs.match_status_filter.setCurrentText("Imported unverified"); assert set(rows(jobs.table)) == {old}
+    jobs.match_status_filter.setCurrentText("Matched (imported)"); assert set(rows(jobs.table)) == {old}
     jobs.minimum_score.setValue(-1); jobs.match_status_filter.setCurrentIndex(0)
     jobs.table.clearSelection()
     for job in (high, old):

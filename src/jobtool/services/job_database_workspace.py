@@ -37,7 +37,7 @@ def derive_stage(row, matching, applications):
     if display and display.score is not None:
         if display.status.startswith("Historical"):
             return JobStage.HISTORICAL
-        if display.status == "Imported unverified":
+        if display.status == "Matched (imported)":
             return JobStage.IMPORTED
         if (display.status == "Current native" and state.matching_eligible
                 and not row.outdated_ai and not row.needs_basic

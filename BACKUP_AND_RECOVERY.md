@@ -228,3 +228,13 @@ live service compatibility verification are outside Round 6B.
 The archive format remains version 1 and schema 5. New manifests' `build` field records the application version rather than `alpha-6B`; existing archives retain their original metadata and remain supported. The packaged programme uses the selected private configuration root, not the PyInstaller resource directory. Select the original source workspace to discover existing pointers and recovery journals unchanged. Close all old versions and external editors before maintenance; the source and packaged beta GUIs share a Windows machine-wide instance lock, with a separate surviving-worker guard. See PORTABLE_WINDOWS.md.
 
 Beta.2 also requires a transient GUI-issued worker capability. This is cooperative exclusion, not a security boundary against arbitrary external writers. The archive/schema formats are unchanged. Use the private beta first-use procedure in BETA_TESTING.md.
+
+## Beta.3 editable main documents
+
+Validated generation can publish two named working copies at the associated root:
+`CV.tex` and `Cover_Letter.tex`. Complete backups include these two allowlisted
+files plus their working-copy identity metadata and immutable versions. Restore
+retains manual bytes and logical root identity. Other arbitrary root files do not
+become managed documents. Beta.2 archives remain readable; a beta.3 archive with
+new root entries should be restored using beta.3, not assumed compatible with an
+older application. Close external editors before backup/relocation/publication.

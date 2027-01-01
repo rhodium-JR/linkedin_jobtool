@@ -81,6 +81,64 @@ def test_partial_generated(docs, durable, application):
     assert result.documents[0].document.document_type == 'cv'
 
 
+def test_main_output_preserves_edits_and_explicit_replacement(docs, application, project):
+    first=import_tex(docs,application,project/'first.tex')
+    second=import_tex(docs,application,project/'second.tex',text=letter().replace('laboratory','research'))
+    working=ApplicationWorkingCopies(docs)
+    result=working.publish_main(application.id,first.id)
+    assert result.state=='ready' and result.working.path.name=='Cover_Letter.tex'
+    assert result.working.path.parent==docs.folder(application.id)
+    assert working.publish_main(application.id,first.id).working.working_id==result.working.working_id
+    edited=letter().replace('laboratory','experimental').encode()
+    result.working.path.write_bytes(edited)
+    assert working.publish_main(application.id,second.id).state=='preserved'
+    assert result.working.path.read_bytes()==edited
+    revised=working.publish_main(application.id,second.id,replace_existing=True)
+    assert revised.state=='ready' and revised.working.source_document_id==second.id
+    archived=working.inspect(application.id,result.working.working_id)
+    assert archived.path.read_bytes()==edited and archived.path!=revised.working.path
+    assert working.register(application.id,archived.working_id).registered.created
+    assert docs.inspect(application.id,first.id).integrity is Integrity.VERIFIED
+
+
+def test_main_output_unassociated_file_never_overwritten(docs, application, project):
+    original=import_tex(docs,application,project/'first.tex')
+    target=docs.folder(application.id)/'Cover_Letter.tex';target.write_bytes(b'Historical editable content')
+    working=ApplicationWorkingCopies(docs)
+    assert working.publish_main(application.id,original.id,replace_existing=True).state=='preserved'
+    assert target.read_bytes()==b'Historical editable content'
+
+
+def test_recover_unregistered_full_without_ai(durable, application, project):
+    from jobtool.services.application_workspace import ApplicationWorkspace
+    generation,provider,root=durable
+    run=start(generation,application,ApplicationOperation.FULL)
+    workspace=ApplicationWorkspace(generation.applications.database_path,project,output_root=root)
+    before=len(provider.calls)
+    assert not workspace.repository.document_history(application.id)
+    recovered=workspace.publish_generated(application.id,run.execution_id)
+    assert recovered.ready and len(recovered.registration.documents)==3
+    letter_copy=workspace.working.main_copy(application.id,'cover_letter')
+    assert letter_copy.source_document_id==recovered.registration.review_letter_id
+    again=workspace.publish_generated(application.id,run.execution_id)
+    assert again.ready and not any(r.created for r in again.registration.documents)
+    assert len(provider.calls)==before
+
+
+def test_partial_full_does_not_publish_draft_as_final(durable, application, project):
+    from jobtool.services.application_workspace import ApplicationWorkspace
+    generation,provider,root=durable
+    def fail(prepared):
+        if prepared.stage=='P09':raise AIProviderError(ProviderErrorKind.REFUSAL,response_received=True)
+    provider.hook=fail
+    run=start(generation,application,ApplicationOperation.FULL)
+    workspace=ApplicationWorkspace(generation.applications.database_path,project,output_root=root)
+    recovered=workspace.publish_generated(application.id,run.execution_id)
+    assert not recovered.ready and len(recovered.registration.documents)==2
+    assert (workspace.documents.folder(application.id)/'CV.tex').is_file()
+    assert not (workspace.documents.folder(application.id)/'Cover_Letter.tex').exists()
+
+
 def test_modified_artifact_and_wrong_owner(docs, application):
     result = start(docs.generation, application, ApplicationOperation.QUICK)
     other = docs.applications.create_manual(company='Other', title='Researcher')

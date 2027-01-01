@@ -390,7 +390,7 @@ class FilteringPanel(QWidget):
             return
         self._set_phase(ScreeningPhase.BASIC)
         self.window.run_background("Basic filtering.", lambda context, progress: run_basic(db, root, replace(options, job_ids=resolved.ids), context, progress, rules=rules),
-            None, result_callback=lambda result: self._basic_done(result, db, root), detail_callback=self.show_progress, cancellable=True, screening=True)
+            None, result_callback=lambda result: self._basic_done(result, db, root), detail_callback=self.show_progress, cancellable=True, screening=True, processing=True)
 
     def _basic_done(self, result: TaskResult, db, root):
         self.latest_basic = result.value.summary if isinstance(result.value, BasicPhase) else None
@@ -523,7 +523,7 @@ class FilteringPanel(QWidget):
         self.operation_label.setText("AI screening…")
         factory = self.window.ai_provider_factory
         self.window.run_background("AI screening…", lambda context, progress: run_confirmed_ai(plan, context, progress, factory, verification=self.window.verification),
-            None, result_callback=self._ai_done, detail_callback=self.show_progress, cancellable=True, screening=True)
+            None, result_callback=self._ai_done, detail_callback=self.show_progress, cancellable=True, screening=True, processing=True)
 
     def _ai_done(self, result):
         self.window.mark_readiness_dirty()

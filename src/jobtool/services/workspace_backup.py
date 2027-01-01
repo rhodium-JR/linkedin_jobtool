@@ -139,8 +139,10 @@ def _scan_managed(directory):
             seen.add(name.casefold())
             safe_path(entry)
             rel = f'{relative}/{name}' if relative else name
-            if not relative and name not in ('identity.json','Job_Description.txt','runs','documents','working','compilation'):
+            if not relative and name not in ('identity.json','Job_Description.txt','CV.tex','Cover_Letter.tex','runs','documents','working','compilation'):
                 continue
+            if not relative and name in ('CV.tex','Cover_Letter.tex') and not entry.is_file():
+                raise BackupError('Expected a regular editable application document')
             if name.casefold() in ('.git','.venv','linkedin_profile','cookies','login data','local state') or name.casefold().startswith('.env'):
                 raise BackupError('Unexpected sensitive file or directory in managed storage')
             if entry.is_dir(): walk(entry, rel)
@@ -360,7 +362,8 @@ def _manifest(z):
                 if m['type']=='database' or not _valid_config_path(n[7:]):raise BackupError('Unsupported configuration path')
             elif n.startswith('apps/'):
                 parts=n.split('/')
-                if m['type']!='complete' or len(parts)<3 or parts[1] not in apps or parts[2] not in ('identity.json','Job_Description.txt','runs','documents','working','compilation'):raise BackupError('Unexpected managed path')
+                if m['type']!='complete' or len(parts)<3 or parts[1] not in apps or parts[2] not in ('identity.json','Job_Description.txt','CV.tex','Cover_Letter.tex','runs','documents','working','compilation'):raise BackupError('Unexpected managed path')
+                if parts[2] in ('CV.tex','Cover_Letter.tex') and len(parts)!=3:raise BackupError('Invalid main document archive path')
             else:raise BackupError('Unknown archive entry')
         if (m['type']!='configuration') != ('database.sqlite3' in m['files']):raise BackupError('Required database missing')
         if m['type']!='complete' and apps:raise BackupError('Unexpected storage associations')

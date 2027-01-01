@@ -7,7 +7,7 @@ import json
 from PySide6.QtCore import Qt, QTimer, QUrl, QSignalBlocker
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QSpinBox, QFileDialog, QListWidget, QListWidgetItem,
-    QSplitter, QTabWidget, QVBoxLayout, QWidget)
+    QSplitter, QTabWidget, QVBoxLayout, QWidget, QMenu)
 
 from .qt_application_views import (button, combo, label, table, fill, selected, date_cell, human,
     match_label, doc_label, confirm, form_dialog, text_dialog, plain, meta, STAGES)
@@ -33,6 +33,8 @@ class ApplicationsPanel(QWidget):
         self._stage_progress={}; self.generation_result=None
         self._pending_selection_id=None; self._review_source=None; self._render_pending=False
         self._operation_serial=0
+        self.active_generation_id=None
+        self.queued_review=None
         self._folder_feedback=None
         self.dashboard_ids=None; self.dashboard_label=""; self.dashboard_focus=None
         layout=QVBoxLayout(self); layout.setContentsMargins(4,4,4,4); layout.setSpacing(3)
@@ -43,10 +45,10 @@ class ApplicationsPanel(QWidget):
         self.dashboard_clear=button("Clear Dashboard selection",self.reset_filters,metrics_row)
         self.dashboard_clear.hide(); layout.addLayout(metrics_row)
         row=QHBoxLayout()
-        self.new=button("New manual",self.create_manual,row)
-        self.from_job=button("From vacancy…",self.choose_vacancy,row)
+        self.new=QPushButton("Add new"); row.addWidget(self.new)
+        self.new_menu=QMenu(self.new); self.new_menu.addAction("Add from existing vacancy",self.choose_vacancy); self.new_menu.addAction("Add job manually",self.create_manual); self.new.setMenu(self.new_menu)
         self.refresh_button=button("Refresh",self.refresh,row)
-        self.folder_parent=button("Folder parent…",self.choose_folder_parent,row)
+        self.folder_parent=button("Output folder…",self.choose_folder_parent,row)
         self.search=QLineEdit(); self.search.setPlaceholderText("Search company, position or location"); row.addWidget(self.search,1)
         self.filters_button=QPushButton("Filters"); self.filters_button.setCheckable(True); row.addWidget(self.filters_button)
         self.review_button=QPushButton("Review pane"); self.review_button.setCheckable(True); self.review_button.setChecked(True); row.addWidget(self.review_button)
@@ -74,6 +76,8 @@ class ApplicationsPanel(QWidget):
         overview=QWidget(); over=QVBoxLayout(overview); over.setContentsMargins(2,2,2,2)
         row=QHBoxLayout()
         self.open_folder_button=button("Open application folder",self.open_application_folder,row)
+        self.open_cv_button=button("Open CV",lambda:self.open_main_output("cv"),row)
+        self.open_letter_button=button("Open cover letter",lambda:self.open_main_output("cover_letter"),row)
         self.overview_action=combo(("Begin preparation","Open vacancy URL","Job Database","Matching","Open application folder","Prepare folder / export description","Open job description","Select matching advisory","Inspect historical folder"))
         row.addWidget(self.overview_action,1); button("Go",self.overview_dispatch,row)
         over.addLayout(row)
@@ -95,6 +99,8 @@ class ApplicationsPanel(QWidget):
             w.currentIndexChanged.connect(self.render)
         self.score.valueChanged.connect(self.render)
         self.table.itemSelectionChanged.connect(self.selection_changed)
+        self.table.cellDoubleClicked.connect(self.edit_table_status)
+        self.table.setToolTip("Double-click Recruitment stage, Interview round or Outcome to update recruitment history.")
         self.preparation.changed.connect(self.options_changed)
         self.documents.table.itemSelectionChanged.connect(
             lambda: self.source_selection_changed("document",selected(self.documents.table)))
@@ -106,25 +112,33 @@ class ApplicationsPanel(QWidget):
 
     def message(self,text):
         self.message_label.setText(str(text))
-        self.window.task_status.setText(str(text))
+        if not self.window.processing_active:self.window.task_status.setText(str(text))
 
     def set_actions_enabled(self,enabled):
         self.enabled=enabled and self.phase=="idle"
-        for w in (self.new,self.from_job,self.refresh_button,self.folder_parent,self.search,self.filters,self.table,self.inactive_button,self.dashboard_clear):
+        for w in (self.new,self.refresh_button,self.folder_parent,self.search,self.filters,self.table,self.inactive_button,self.dashboard_clear):
             w.setEnabled(self.enabled)
-        self.tabs.setEnabled(self.enabled and self.detail is not None and self.detail.record.id==self.current_id)
-        self.preparation.preflight.setEnabled(self.enabled and self.detail is not None and not self.detail.record.archived_at)
-        self.preparation.execute.setEnabled(self.enabled and self.review is not None and self.review.plan is not None)
+        has_detail=self.enabled and self.detail is not None and self.detail.record.id==self.current_id
+        self.tabs.setEnabled(has_detail)
+        independent=has_detail and self.current_id!=self.active_generation_id
+        idle=independent and not self.window.processing_active
+        self.tracking.setEnabled(independent)
+        self.preparation.setEnabled(idle)
+        self.runs.setEnabled(idle)
+        self.preparation.preflight.setEnabled(idle and not self.detail.record.archived_at)
+        self.preparation.execute.setEnabled(idle and self.review is not None and self.review.plan is not None)
+        self.folder_parent.setEnabled(self.enabled and not self.window.processing_active)
+        self.inactive_button.setEnabled(self.enabled and not self.window.processing_active)
         self.documents.actions()
         if self.enabled and self._render_pending: QTimer.singleShot(0,self._apply_pending_render)
         if self.detail:
-            self.tracking.submit.setEnabled(self.enabled and not self.detail.record.submitted)
-            self.tracking.save.setEnabled(self.enabled and self.detail.record.id in self.tracking.drafts)
+            self.tracking.submit.setEnabled(independent and not self.detail.record.submitted)
+            self.tracking.save.setEnabled(independent and self.detail.record.id in self.tracking.drafts)
 
     def dialog(self,callback,*args,declined=None,require_visible=True,**kwargs):
         """Keep the global task gate closed across a nested modal event loop."""
         w=self.window
-        if w.busy or w.closing_after_task or (require_visible and w.workspace_tabs.currentWidget() is not self):
+        if not w.interaction_available or (require_visible and w.workspace_tabs.currentWidget() is not self):
             return declined
         token=(w.db_path,w.database_generation,self.current_id,selected(self.documents.table),selected(self.runs.table))
         self.phase="confirming"; w.update_actions()
@@ -132,13 +146,14 @@ class ApplicationsPanel(QWidget):
             answer=callback(*args,**kwargs)
         finally:
             self.phase="idle"; w.update_actions(); w._maybe_close_when_idle()
+            QTimer.singleShot(0,w.finish_deferred_processing)
         if (w.closing_after_task or token!=(w.db_path,w.database_generation,self.current_id,selected(self.documents.table),selected(self.runs.table))
                 or (require_visible and w.workspace_tabs.currentWidget() is not self)):
             return declined
         return answer
 
     def _apply_pending_render(self):
-        if self._render_pending and not self.window.busy and not self.window.closing_after_task:
+        if self._render_pending and self.window.interaction_available:
             self.render()
 
     def invalidate(self,*,database_replaced=False):
@@ -159,19 +174,25 @@ class ApplicationsPanel(QWidget):
             self.message_label.setText("Database replaced. Review the new application records.")
             fill(self.table,[])
 
-    def perform(self,label_text,work,done,*,cancellable=False,guard=True,detail_callback=None,failure=None,settled=None):
+    def perform(self,label_text,work,done,*,cancellable=False,guard=True,detail_callback=None,failure=None,settled=None,
+                independent=False,read_only=False,processing=False):
         """Freeze database, selected ID and service identity; all domain work is on QThread."""
-        if self.window.busy or self.window.closing_after_task or not self.window._db_available:return False
+        concurrent=self.window.processing_active
+        if (not self.window.interaction_available or not self.window._db_available or
+                (concurrent and (not independent or (not read_only and self.current_id is not None and
+                                                       self.current_id==self.active_generation_id)))):return False
         db=self.window.db_path; root=self.window.project_root; current=self.current_id
         epoch=self.window.database_generation
         self._operation_serial+=1; serial=self._operation_serial
         def progress_received(value):
-            if (self.phase=="working" and serial==self._operation_serial and
+            if ((processing or self.phase=="working" and serial==self._operation_serial) and
                     epoch==self.window.database_generation and current==self.current_id):
                 detail_callback(value)
-        service=self.service if self.service_db==db else None
+        # A concurrent workspace must never rebind the generation's mutable service.
+        service=self.service if not concurrent and self.service_db==db else None
         factory=self.window.application_workspace_factory
-        self.phase="working"
+        if processing:self.active_generation_id=current
+        else:self.phase="working"
         def operation(context,progress=None):
             s=service or factory(db,root)
             s.bind_application(current)
@@ -180,13 +201,14 @@ class ApplicationsPanel(QWidget):
                 return TaskOutcome(value.state,(s,value.value),value.error_type,value.error_message)
             return s,value
         def completed(result):
-            self.phase="idle"
+            if processing:self.active_generation_id=None
+            else:self.phase="idle"
             if self.window.db_path!=db or self.window.database_generation!=epoch:
                 self.window.update_actions();return
             value=None
             if result.value is not None:
-                self.service,value=result.value
-                self.service_db=db
+                completed_service,value=result.value
+                if not concurrent:self.service,self.service_db=completed_service,db
             self.window.update_actions()
             if settled and result.state is TaskState.SUCCEEDED: settled(value)
             if self.window.closing_after_task:
@@ -202,13 +224,14 @@ class ApplicationsPanel(QWidget):
                 if failure: failure()
         try:
             self.window.run_background(label_text,operation,None,cancellable=cancellable,result_callback=completed,
-                                       detail_callback=progress_received if detail_callback is not None else None,applications=True,silent=False)
+                                       detail_callback=progress_received if detail_callback is not None else None,applications=True,silent=False,
+                                       independent=independent,processing=processing)
         except RuntimeError:
-            self.phase="idle"; self.window.update_actions(); return False
+            self.phase="idle"; self.active_generation_id=None if processing else self.active_generation_id; self.window.update_actions(); return False
         return True
 
     def refresh(self,*_,identity=None):
-        if self.window.busy:return
+        if not self.window.interaction_available:return
         self.dirty=False
         target=identity if identity is not None else self.dashboard_focus if self.dashboard_focus is not None else self.current_id
         self.dashboard_focus=None
@@ -224,7 +247,7 @@ class ApplicationsPanel(QWidget):
             self.preparation.guidance.blockSignals(False)
             self._pending_selection_id=None; self._pending_document=None; self._pending_run=None
             self.metrics.setText("Application summaries unavailable - use Refresh to retry.")
-        if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False,failure=failed):
+        if not self.perform("Loading application summaries",lambda s,c:s.summaries(),loaded,guard=False,failure=failed,independent=True,read_only=True):
             self.dirty=True
 
     def reset_filters(self, *, render=True, include_archived=False):
@@ -245,7 +268,7 @@ class ApplicationsPanel(QWidget):
         self.render(load=False)
 
     def render(self,*_,identity=None,load=True):
-        if self.window.busy:
+        if not self.window.interaction_available:
             self._render_pending=True
             return
         self._render_pending=False
@@ -291,10 +314,18 @@ class ApplicationsPanel(QWidget):
         fill(self.table,filtered,identity=identity if identity is not None else self.current_id)
         if load:self.selection_changed()
 
+    def edit_table_status(self,row,column):
+        if column not in (3,4,5) or not self.window.interaction_available:return
+        item=self.table.item(row,0)
+        if item is None:return
+        identity=item.data(Qt.ItemDataRole.UserRole)
+        if identity==self.current_id and identity!=self.active_generation_id and self.detail and self.detail.record.id==identity:
+            self.tracking.quick_edit()
+
     def selection_changed(self,*_,force=False):
         identity=selected(self.table)
         if identity==self.current_id and not force:return
-        if self.window.busy:
+        if not self.window.interaction_available:
             # Even programmatic changes cannot change the active operation target.
             self.table.blockSignals(True)
             self.table.clearSelection()
@@ -320,7 +351,7 @@ class ApplicationsPanel(QWidget):
         self.preparation.guidance.blockSignals(False)
         self.clear_detail()
         if identity is not None:
-            self.perform("Loading selected application",lambda s,c:s.detail(identity),self.show_detail)
+            self.perform("Loading selected application",lambda s,c:s.detail(identity),self.show_detail,independent=True,read_only=True)
         else:self.window.update_actions()
 
     def clear_detail(self):
@@ -351,6 +382,14 @@ class ApplicationsPanel(QWidget):
         self.runs.set_rows(detail.runs,self._pending_run if pending else None,metrics=detail.run_metrics)
         self._pending_document=None; self._pending_run=None; self._pending_selection_id=None
         self.tracking.set_detail(detail)
+        if self.queued_review and self.queued_review.application_id==a.id:
+            item,self.queued_review=self.queued_review,None
+            if not a.archived_at:
+                self.preparation.mode.setCurrentIndex(1 if item.mode=='Quick' else 0)
+                self.tabs.setCurrentWidget(self.preparation)
+                self.window.cancel_review(item)
+                self.message("Queued review ready. Review the current inputs; no paid request has been authorised.")
+            else:self.message("Queued review requires attention: application is archived.")
         if self._folder_feedback and self._folder_feedback[0]==a.id:
             self.message(self._folder_feedback[1])
             self._folder_feedback=None
@@ -384,7 +423,7 @@ class ApplicationsPanel(QWidget):
         company,title,loc,country,url=[w.text().strip() for w in fields]
         values=dict(company=company,title=title,location=loc or None,country=country or None,url=url or None,
                     description=desc.toPlainText().strip() or None,notes=notes.toPlainText() or None)
-        self.perform("Creating manual application",lambda s,c:s.apps.create_manual(**values),lambda a:self.refresh_after("Application created",identity=a.id),guard=False)
+        self.perform("Creating manual application",lambda s,c:s.create_manual(**values),self._vacancy_created,guard=False,independent=True,read_only=True)
 
     def choose_vacancy(self):
         def loaded(choices):
@@ -392,11 +431,11 @@ class ApplicationsPanel(QWidget):
             if not labels:self.message("No canonical vacancies available.");return
             name,ok=self.dialog(QInputDialog.getItem,self,"Select canonical vacancy","Vacancy",labels,0,True,declined=("",False))
             if ok and name in labels:self.open_vacancy(choices[labels.index(name)].job_id)
-        self.perform("Loading vacancy choices",lambda s,c:s.vacancy_choices(),loaded,guard=False)
+        self.perform("Loading vacancy choices",lambda s,c:s.vacancy_choices(),loaded,guard=False,independent=True,read_only=True)
 
     def open_vacancy(self,job_id,provenance=None):
         self.perform("Reviewing canonical vacancy",lambda s,c:s.vacancy_review(job_id,provenance),
-                     self.vacancy_reviewed,guard=False)
+                     self.vacancy_reviewed,guard=False,independent=True,read_only=True)
 
     def vacancy_reviewed(self,review):
         v=review.snapshot; d=review.assessment
@@ -415,7 +454,7 @@ class ApplicationsPanel(QWidget):
         if existing is not None:self.refresh_after("Opening existing application",identity=existing);return
         use=advisory.isChecked()
         self.perform("Creating application from reviewed vacancy",lambda s,c:s.create_vacancy(review,use_assessment=use),
-                     self._vacancy_created,guard=False)
+                     self._vacancy_created,guard=False,independent=True,read_only=True)
 
     def _vacancy_created(self,result):
         message="Application record created. "+result.folder.detail
@@ -463,14 +502,20 @@ class ApplicationsPanel(QWidget):
         def opened(result):
             if result.launched:self.documents.launch_result(result)
             else:self.message("Application folder unavailable. Use Prepare folder / export description to retry from this record.")
-        self.perform("Opening managed application folder",lambda s,c:s.external.open_application_folder(identity),opened)
+        self.perform("Opening managed application folder",lambda s,c:s.external.open_application_folder(identity),opened,independent=True,read_only=True)
+
+    def open_main_output(self,kind):
+        if not self.detail:return
+        identity=self.detail.record.id
+        self.perform("Opening editable document",lambda s,c:s.open_main_output(identity,kind),self.documents.launch_result,
+                     independent=True,read_only=True)
 
     def choose_folder_parent(self):
         def choose(current):
-            path=self.dialog(QFileDialog.getExistingDirectory,self,"Choose parent for new application folders",str(current),declined="")
+            path=self.dialog(QFileDialog.getExistingDirectory,self,"Choose application output folder",str(current),declined="")
             if path:
                 self.perform("Saving private folder preference",lambda s,c:s.folders.save_parent(path),
-                             lambda _:self.message("Parent saved for new folders. Existing application locations are unchanged."),guard=False)
+                             lambda _:self.message("Output folder saved for new applications. Existing application locations are unchanged."),guard=False)
         def get_parent(service,context):
             try:return service.folders.preferred_parent()
             except ApplicationError:return service.folders.default
@@ -525,7 +570,10 @@ class ApplicationsPanel(QWidget):
             self.message("Invalid preparation settings.");return
         identity=self.current_id
         self.invalidate_review("Reviewing selected inputs and readiness…"); revision=self.revision
-        self.perform("Read-only generation preflight",lambda s,c:s.preflight(identity,options),
+        def preflight(s,c):
+            s.prepare_generation_folder(identity)
+            return s.preflight(identity,options)
+        self.perform("Preparing output folder and reviewing generation plan",preflight,
                      lambda r:self._review_loaded(r,identity,revision),cancellable=True)
 
     def prepare_resume(self,run_id,*,current=False,force=False):
@@ -550,7 +598,7 @@ class ApplicationsPanel(QWidget):
 
     def confirm_plan(self,review,registration):
         plan=review.plan
-        text=self.title_text()+"\n"+review_text(review)+"\n\n"+("Register verified available documents after execution." if registration else "Document registration remains a separate explicit action.")
+        text=self.title_text()+"\n"+review_text(review)+"\n\n"+("Create editable CV and cover-letter files where available; existing edits are preserved." if registration else "Document registration remains a separate explicit action.")
         text+="\nNo automatic approval or submission."
         paid=plan.logical_requests>0
         return confirm(self,"Authorise paid AI generation" if paid else "Confirm local linked run",text,
@@ -562,7 +610,7 @@ class ApplicationsPanel(QWidget):
         review=self.review; plan=review.plan; identity=self.current_id; revision=self.revision
         if (not self._can_prepare() or plan.snapshot.application_id!=identity
                 or plan.snapshot.storage_key!=self.detail.record.storage_key):return
-        registration=self.preparation.register.isChecked()
+        registration=True
         answer=self.dialog(self.confirm_plan,review,registration,declined=False)
         approved,frozen=answer if isinstance(answer,tuple) else (answer,False)
         if not approved or self.window.closing_after_task:
@@ -580,24 +628,34 @@ class ApplicationsPanel(QWidget):
             s.finish_verification(verification_identity,result)
             package=None;issue=None
             if registration and result.durable and not ctx.cancellation_requested:
-                try:package=s.documents.register_generated(identity,result.execution_id)
+                try:package=s.publish_generated(identity,result.execution_id)
                 except (ValueError,OSError):issue="Document registration unavailable; retained generation history can be reviewed."
             actual=result.state.value
             status=TaskState.CANCELLED if actual=="cancelled" else (TaskState.SUCCEEDED if actual=="succeeded" else TaskState.FAILED)
             return TaskOutcome(status,(result,package,issue))
         def done(data):
             self.window.mark_readiness_dirty()
-            result,package,issue=data;self.generation_result=result
+            result,package,issue=data
+            if self.current_id!=identity:
+                message = f"Generation for application #{identity}: {human(result.state)}; select it to inspect documents."
+                if package and package.issues: message += " " + "; ".join(package.issues)
+                if issue: message += " " + issue
+                self.refresh_after(message)
+                return
+            self.generation_result=result
             text=run_result_text(result)
-            if package:text+=f"\nRegistered {len(package.documents)} document versions; {'complete package' if package.complete else 'partial outputs'}"
+            if package:
+                text+=f"\nRegistered {len(package.registration.documents)} document versions; {'application documents ready' if package.ready else 'review output publication'}"
+                if package.issues:text+='\n'+'\n'.join(package.issues)
             if issue:text+="\n"+issue
-            self.runs.detail.setPlainText(text);self.tabs.setCurrentWidget(self.runs)
-            self.refresh_after(f"Generation {human(result.state)} · {result.provider_invocations} provider invocations",run=result.execution_id,
-                               document=package.review_letter_id if package else None)
-        self.perform("Executing explicitly authorised generation",work,done,cancellable=True,detail_callback=self.show_progress)
+            self.runs.detail.setPlainText(text);self.tabs.setCurrentWidget(self.documents if package and package.registration.documents else self.runs)
+            summary='Application documents ready' if package and package.ready else 'Generation '+human(result.state)+' - '+('review Documents / Run history' if package else 'review Run history to recover outputs')
+            if package and package.issues:summary+=': '+'; '.join(package.issues)
+            self.refresh_after(summary,run=result.execution_id,document=package.registration.review_letter_id if package else None)
+        self.perform("Executing explicitly authorised generation",work,done,cancellable=True,detail_callback=self.show_progress,processing=True,guard=False)
 
     def show_progress(self,p):
-        if self.phase!="working":return
+        if self.active_generation_id!=self.current_id:return
         self._stage_progress[p.stage]=p
         lines=[f"{s.stage} · {STAGES.get(s.stage,s.stage)} · {human(s.state)} · {human(s.action)} · attempt {s.attempt}" for s in self._stage_progress.values()]
         self.preparation.review_view.setPlainText(f"Stages completed {p.completed_stages}/{p.planned_stages}\n"+"\n".join(lines)+"\n\n"+usage_text(p.usage))

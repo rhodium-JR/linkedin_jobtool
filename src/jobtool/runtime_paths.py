@@ -10,7 +10,7 @@ from uuid import uuid4
 
 APP_NAME = "LinkedIn Job Tool"
 APP_DIRECTORY = "LinkedInJobTool"
-VERSION = "0.1.0-beta.2"
+VERSION = "0.1.0-beta.3"
 
 
 def frozen() -> bool:

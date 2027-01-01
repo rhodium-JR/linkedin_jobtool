@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Generic, TypeVar
 from threading import Event
+from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
@@ -10,6 +11,32 @@ from .services.tasks import TaskCoordinator, TaskOperation, TaskResult
 from .services.contracts import TaskContext
 
 T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class QueuedReview:
+    application_id: int
+    title: str
+    mode: str
+    database_generation: int
+
+
+class ReviewQueue:
+    """In-memory follow-up reviews, deliberately not paid authorisations."""
+    def __init__(self):
+        self.items = []
+
+    def add(self, item):
+        if any(row.application_id == item.application_id for row in self.items):
+            return False
+        self.items.append(item)
+        return True
+
+    def cancel(self, item):
+        if item in self.items:self.items.remove(item)
+
+    def next(self):
+        return self.items[0] if self.items else None
 
 
 class TaskWorker(QThread, Generic[T]):

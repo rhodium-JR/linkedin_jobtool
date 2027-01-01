@@ -34,3 +34,57 @@ Private evaluation may proceed cautiously using BETA_TESTING.md and retaining th
 The functional defects fixed were source ancestor workspace rejection, direct worker authorisation gap, Selenium lazy import missing from the frozen build, and the real form's Qt widget lifetime after accepting. Unused native Qt binary groups removed. Changed code: runtime_paths.py, workspace_lock.py, scrape_child.py, qt_scrape.py, qt_application_views.py; packaging jobtool.spec/release_tools.py/verify_portable.py, acceptance.spec/frozen_acceptance.py/verify_release_startup.py, upstream licences; tests test_packaging.py and test_ui_applications.py. Documentation README, DESKTOP_APP_SPEC, CODEX_HANDOFF, PORTABLE_WINDOWS, BACKUP_AND_RECOVERY, BETA_TESTING, DEPENDENCY_LICENSING, RELEASE_NOTES_beta.2, this report.
 
 Git: local HEAD and origin/main tracking ref remain `433c2744b7c769af9064dff9cde9f21dfc3a914a`. Managed read-only `.git` prohibits commit/push; changes and ignored release artefacts preserved. Issue #10 stays open pending review. Do not tag or publish before the local work is committed, reviewed, and the exact clean commit rebuilt and verified.
+
+## Private beta.3 — final native verification, 31 December 2026
+
+Baseline: `8f35dc6fbae90a29483eb9a5a91bb84987f6df2e`; build `8f35dc6fbae9-dirty`.
+Source regression **1,141 passed, 3 skipped, 0 failed** in 366.84 s. Skips are
+existing native MiKTeX compiler failure 3221226505 and sandbox-denied symlink and
+junction creation. Focused source Qt/worker tests verify slow generation with
+maximum heartbeat gap ~31 ms, safe independent notes and queue review, cooperative
+cancellation, Full and Quick registration, no-AI recovery, edit preservation and
+complete backup/restore. URL preview decline, deduplication and unsafe input tests
+use mocks only.
+
+The actual unsigned release executable was driven independently through Windows
+UI Automation with a temporary configuration/database and a local-only mock HTTP
+provider. Final `packaging/verify_beta3.py` run: all six checks passed:
+
+| Check | Result |
+| --- | --- |
+| Existing synthetic workspace startup | Pass |
+| Native Applications 820x600, 1040x700, 1248x704 | Pass, 300% scaling |
+| Basic filtering and delayed mocked AI screening | Pass; decline no request; one accepted mock response; navigated during delay in 0.88 s |
+| Create from canonical vacancy, decline and authorise Full generation | Pass; eight mock responses, navigation during delay, succeeded canonical run, three published versions, named CV/letter in `(Fixture Lab) Synthetic Research Engineer`, direct open buttons enabled; no recorded submission |
+| Settings output folder controls | Pass; Change folder available |
+| Clean shutdown | Pass |
+
+Early UI Automation attempts had selection/confirmation/folder-lookup problems in
+the verifier itself. The final script uses actual menu creation, Decline and the
+canonical folder association; the final run passed. GUI screenshots (synthetic only)
+are in `build/beta3-screenshots`, with JSON results; `build/beta3-native-verified.log`
+contains the final check output. `build/beta3-regression.log` and
+`build/beta3-release-audit.log` retain independent regression and release results.
+
+Actual release Quick, detailed queue interaction, simultaneous notes/recruitment
+updates, manual editor dispatch, status double-click, direct cancellation and recovery
+were not all clicked through in this verifier; relevant source tests passed. It is
+not a claim that every reported freeze is solved or every real-world browser/provider
+path is verified. Broader task queue lifecycle, individual historical UUID folder
+rename/relocation, wider wording audit, Excel export and other-site import remain
+open. At minimum logical size some legacy application table headers still clip; no
+major layout redesign. Existing live LinkedIn, external editor/MiKTeX on the real
+installation, clean-machine acceptance and licensing/public distribution gates remain.
+
+Artifact (private only): `release/LinkedInJobTool-v0.1.0-beta.3-windows-x64.zip`;
+71,181,934 bytes (distribution 152,942,674 bytes), SHA-256
+`6d70c01261041627677aefad90666fdf59f5ee0fee759ad798f1b173b589100f`.
+Release tools verified reviewed public resources, embedded modules and distribution
+privacy, ZIP integrity and checksum. Previous beta.2 ZIP independently rehashed:
+`49e0e1b5f410568845ecc28e7f81527a77d138d3cbcb4fc21a6dec23be6bbe7e` unchanged.
+No production databases or private prompts/evidence modified; no live LinkedIn,
+paid AI or public release. Schema 5 unchanged. Git is managed read-only, so source
+changes and local artefacts retained, no commit/push/tag; HEAD and origin/main
+tracking ref remain baseline. Issues remain open for review.
+
+Completion comments were posted to GitHub #13–#22; all remain open for review.

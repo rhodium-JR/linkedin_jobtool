@@ -633,3 +633,39 @@ Windows one-folder distribution has a windowed GUI executable and a separate con
 ## Round 7.1 - private beta acceptance corrections
 
 An existing source workspace may contain its built portable programme, but the programme directory and descendants cannot be selected as the private workspace. A GUI-issued transient capability authenticates the scraping worker; standalone or stale worker launches are refused, including with another GUI present. This is cooperative same-machine writer exclusion, not a security boundary against arbitrary same-user code. Accepted application form inputs remain alive long enough to read them after dialog closure. No schema or generation contract changes. The beta.2 distribution excludes unused Qt modules, documents exact binary inventory and retains the private-only redistribution gate.
+
+## Private beta.3 — everyday responsiveness and application output
+
+A primary scraping, filtering, matching or generation task retains its global
+progress, cancellation and ownership. Explicitly safe short reads and independent
+recruitment/notes writes use a separate short-lived worker while it runs; settings,
+backup/restore, configuration and conflicting mutations remain gated. Application
+generation is bound to the authorised application ID, not the current selection.
+Changing selection does not redirect outputs or completion data. Scraping completion
+is shown in the status and scraping details rather than a blocking modal. The Tasks
+menu can queue deduplicated Quick/Full generation **reviews** for other applications
+in memory; this is not an automatically executing paid queue. Review the next item,
+preflight current inputs and confirm payment anew. Closing the programme discards
+pending review requests. No concurrent paid operations or automatic authorisation.
+
+New manual and vacancy-linked applications use stable readable `(Company) Job Title`
+folders with collision-safe suffixes. Before generation the associated folder is
+prepared, rather than relying on an unbound artefact fallback. Verified Quick and
+Full outputs are automatically registered; Full uses P04/P09, Quick uses P04/P07.
+Incomplete Full runs do not silently substitute P07 for the final cover letter.
+Immutable document versions remain canonical. Root `CV.tex` and `Cover_Letter.tex`
+are editable identity-linked working copies; they are not silently replaced by later
+generation. Explicit publication of a different version preserves the previous
+working bytes, and never overwrites an unassociated pre-existing file. Recovery from
+Run history reuses validated outputs without paid requests. Existing historical
+UUID folders/associations remain where they are; do not rename them externally.
+Preferred output directory changes apply to new folders only. Complete backups
+include the two specifically allowed named editable root files and their metadata.
+
+Applications has an Add new menu and double-click recruitment editor; submission
+is still explicit with a recorded date and interview events retain their history.
+Individual public LinkedIn URLs can be previewed, corrected or completed manually
+and explicitly imported as a canonical single-vacancy observation/run. Unavailable
+public pages require manual details; no authenticated retrieval, arbitrary hosts
+or external-site identity invention. Imported matching scores display as Matched
+(imported) when numeric, with provenance and protection unchanged. Schema 5 remains.

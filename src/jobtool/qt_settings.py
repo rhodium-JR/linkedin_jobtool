@@ -185,18 +185,19 @@ class SettingsDialog(QDialog):
 
     def general_loaded(self,result):
         parent,version=result;layout=self.body()
-        for title,path in (('Active database',self.window.db_path),('Configuration root',self.root),('New application parent',parent)):
-            layout.addWidget(label(title));row=QHBoxLayout();row.addWidget(label(str(path)),1);button('Open folder',lambda _=False,p=path if title!='Active database' else path.parent:open_path(self,p),row);layout.addLayout(row)
+        for title,path in (('Active database',self.window.db_path),('Configuration root',self.root),('Application output folder',parent)):
+            layout.addWidget(label(title));row=QHBoxLayout();row.addWidget(label(str(path)),1);button('Open folder',lambda _=False,p=path if title!='Active database' else path.parent:open_path(self,p),row)
+            if title=='Application output folder':button('Change folder',lambda:self.choose_parent(parent),row)
+            layout.addLayout(row)
         layout.addWidget(label(f'Schema version: {version if version is not None else "Unavailable"} | LinkedIn Job Tool {VERSION}'))
         layout.addWidget(label('Workspace readiness: '+self.window.readiness_button.text()))
         from .startup import logs_directory
         button('Open logs location',lambda:open_path(self,logs_directory()),layout)
-        button('Change parent for new applications',lambda:self.choose_parent(parent),layout)
-        layout.addWidget(label('Changing this parent affects new application folders only. Use Backup & storage to relocate existing folders or the database.'))
+        layout.addWidget(label('Changing this folder affects new applications only. Use Backup & storage to relocate existing folders or the database.'))
         layout.addStretch();self.status.setText('Read-only workspace information.');self.update_actions()
 
     def choose_parent(self,current):
-        path=QFileDialog.getExistingDirectory(self,'Choose parent for new applications',str(current))
+        path=QFileDialog.getExistingDirectory(self,'Choose application output folder',str(current))
         if path:self.run('Saving application folder preference',lambda:self.window.application_workspace_factory(self.window.db_path,self.root).folders.save_parent(path),lambda _:self.load_page())
 
     def env_loaded(self,result):

@@ -118,7 +118,7 @@ class AnalyticsPanel(QWidget):
 
     def refresh(self):
         w=self.window
-        if not self.dirty or self.loading or w.busy or w.closing_after_task or self._text_delay.isActive():return
+        if not self.dirty or self.loading or not w.interaction_available or w.closing_after_task or self._text_delay.isActive():return
         if not w._db_available:self.status.setText('Database unavailable');return
         view=self.view();app=view in VIEWS[:3];matching=view==VIEWS[2];scraping=view==VIEWS[3];maturity=view in VIEWS[1:3]
         score_range=(self.score_min.value(),self.score_max.value()) if matching and self.score_enabled.isChecked() else None
@@ -144,7 +144,7 @@ class AnalyticsPanel(QWidget):
             else:
                 self.data=None;self.empty_page(view,'Refresh to retry');self.status.setText('Report cancelled' if result.state is TaskState.CANCELLED else 'Report unavailable — refresh to retry')
             self.update_actions()
-        w.run_background('Loading Analytics: '+view,lambda ctx:read_workspace(database,root,query,view,options,ctx,origin,score_range),None,result_callback=loaded,cancellable=True,silent=True)
+        w.run_background('Loading Analytics: '+view,lambda ctx:read_workspace(database,root,query,view,options,ctx,origin,score_range),None,result_callback=loaded,cancellable=True,silent=True,independent=True)
 
     def action(self,button,available):
         button.setProperty('analytics_action',True);button.setProperty('analytics_available',available)

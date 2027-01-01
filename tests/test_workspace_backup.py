@@ -91,6 +91,8 @@ def test_complete_roundtrip_multiple_roots(project,application,durable,isolated)
     registered=docs.register_generated(application.id,run.execution_id);assert registered.complete
     copy=ApplicationWorkingCopies(docs).create(application.id,registered.documents[0].document.id)
     with copy.path.open('ab') as stream:stream.write(b'\n% '+b'x'*100_000)
+    main=ApplicationWorkingCopies(docs).publish_main(application.id,registered.documents[0].document.id).working
+    with main.path.open('ab') as stream:stream.write(b'\n% Edited main file')
     second_root=base/'second';second_root.mkdir();workspace=ApplicationWorkspace(db,project,output_root=default);workspace.folders.save_parent(second_root)
     second=workspace.apps.create_manual(company='Other',title='Position',description='Other synthetic vacancy');assert workspace.prepare_folder(second.id).path
     write(second_root/'unrelated.txt','Do not capture')
@@ -106,6 +108,8 @@ def test_complete_roundtrip_multiple_roots(project,application,durable,isolated)
     assert all(service.documents.inspect(application.id,r.document.id).integrity is Integrity.VERIFIED for r in registered.documents)
     assert service.generation.recovery.inspect_run(run.execution_id).snapshot_available
     assert service.working.inspect(application.id,copy.working_id).changed
+    restored_main=service.working.inspect(application.id,main.working_id)
+    assert restored_main.changed and restored_main.path.read_bytes()==main.path.read_bytes()
     service.bind_application(second.id);assert service.generation.store.application_directory(second).is_dir()
     assert copy.path.is_file() and db.is_file()
     print(f'Round trip: backup {capture:.3f}s; verify {verification:.3f}s; restore {restoration:.3f}s; archive {report.size} bytes')

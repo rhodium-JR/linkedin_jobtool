@@ -27,7 +27,7 @@ class DocumentsPane(QWidget):
         self.action = combo(())
         row.addWidget(self.filter); row.addWidget(self.action,1)
         self.go = button("Go",self.dispatch,row)
-        button("Import…",self.import_document,row); button("Recovery…",self.recovery,row)
+        self.import_button=button("Import…",self.import_document,row); self.recovery_button=button("Recovery…",self.recovery,row)
         layout.addLayout(row)
         self.table = table(("Document","Role","Origin","Created","Registered","Approval","Publication","Integrity","Source","Submitted"))
         for i,width in enumerate((125,90,75,105,105,82,95,115,130,90)): self.table.setColumnWidth(i,width)
@@ -86,12 +86,19 @@ class DocumentsPane(QWidget):
     def actions(self,*_):
         d=self.chosen(); old=self.action.currentText()
         self.action.clear()
+        processing=self.panel.window.processing_active
+        self.import_button.setEnabled(not processing)
+        self.recovery_button.setEnabled(not processing)
         if d:
             actions=["Inspect integrity","Provenance"]
-            if d.publication_status is PublicationStatus.PUBLISHED:
+            if d.publication_status is PublicationStatus.PUBLISHED and processing:
+                actions+=["Open containing folder"]
+                if d.file_format in {"tex","txt"}:actions+=["Preview text"]
+                elif d.file_format=="pdf":actions+=["Open PDF"]
+            elif d.publication_status is PublicationStatus.PUBLISHED:
                 actions+=["Approve version","Open containing folder"]
                 if d.file_format=="tex":
-                    actions+=["Preview text","Create working copy","Compile PDF"]
+                    actions+=["Preview text","Create working copy","Publish as main editable file","Compile PDF"]
                     if d.document_type=="cover_letter" and d.role=="annotated": actions+=["Finalise annotated letter"]
                 elif d.file_format=="pdf": actions+=["Open PDF"]
                 elif d.file_format=="txt": actions+=["Preview text"]
@@ -106,19 +113,26 @@ class DocumentsPane(QWidget):
         if not d: return
         a=self.action.currentText(); p=self.panel; identity=d.application_id; did=d.id
         if a=="Inspect integrity":
-            p.perform("Inspecting document",lambda s,c:s.documents.inspect(identity,did),self.show_inspection)
+            p.perform("Inspecting document",lambda s,c:s.documents.inspect(identity,did),self.show_inspection,independent=True,read_only=True)
         elif a=="Provenance":
             data=document_metadata(d)
             self.panel.dialog(text_dialog,self,"Document provenance",f"{doc_label(d)}\nOrigin: {d.origin}\nParent: {d.parent_id}\nSource: {d.source_document_id}\nRun: {d.generation_run_id}\nStage: {d.stage_attempt_id}\nContent fingerprint: {d.content_hash}\n\n"+json.dumps(data,indent=2,ensure_ascii=False),mono=True)
         elif a=="Preview text":
             p.perform("Reading verified document",lambda s,c:s.documents.capture(identity,did)[1].decode("utf-8-sig"),
-                      lambda text:self.panel.dialog(text_dialog,self,doc_label(d),text,mono=True))
+                      lambda text:self.panel.dialog(text_dialog,self,doc_label(d),text,mono=True),independent=True,read_only=True)
         elif a=="Create working copy":
             p.perform("Creating editable copy",lambda s,c:s.working.create(identity,did),self.copy_created)
+        elif a=="Publish as main editable file":
+            if p.dialog(confirm,self,"Publish selected document version",
+                "Close the external editor first. The selected version becomes the main editable file. Any existing linked file, including edits, is kept in Working copies. An unassociated file will not be replaced.","Publish selected version"):
+                def published(result):
+                    if result.state=='ready':p.refresh_after(result.filename+' is ready',document=did)
+                    else:p.message(result.filename+' was preserved. An unassociated file must be reviewed manually.')
+                p.perform("Publishing selected editable document",lambda s,c:s.working.publish_main(identity,did,replace_existing=True),published)
         elif a=="Open PDF":
-            p.perform("Opening PDF",lambda s,c:s.external.open_pdf(identity,did),self.launch_result)
+            p.perform("Opening PDF",lambda s,c:s.external.open_pdf(identity,did),self.launch_result,independent=True,read_only=True)
         elif a=="Open containing folder":
-            p.perform("Opening containing folder",lambda s,c:s.external.open_document_folder(identity,did),self.launch_result)
+            p.perform("Opening containing folder",lambda s,c:s.external.open_document_folder(identity,did),self.launch_result,independent=True,read_only=True)
         elif a=="Finalise annotated letter": p.prepare_finalisation(did)
         elif a=="Approve version": self.approve(d)
         elif a=="Compile PDF": self.configure_compiler(d)
@@ -158,7 +172,7 @@ class DocumentsPane(QWidget):
         identity=p.current_id
         def loaded(rows):
             self.copies=rows
-            fill(self.copy_table,[(c.working_id,(f"{human(c.document_type)} · #{c.source_document_id}",c.working_id[:10],
+            fill(self.copy_table,[(c.working_id,(f"{human(c.document_type)} · #{c.source_document_id}",("Main file" if c.path.parent.name!=c.working_id else c.working_id[:10]),
                    date_cell(c.created_at),"Changed" if c.changed else "Unchanged")) for c in rows],identity=select)
         p.perform("Inspecting working copies",lambda s,c:s.working.list(identity),loaded)
 

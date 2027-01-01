@@ -398,14 +398,15 @@ class JobDatabasePanel(QWidget):
         if self._actions_enabled and len(ids) == 1:
             self.prepare_application.emit(ids[0])
 
-    def set_actions_enabled(self, enabled):
+    def set_actions_enabled(self, enabled, *, processing=None):
         self._actions_enabled = enabled
+        if processing is not None:self._processing=processing
         ids = self.selected_ids()
         self.application_button.setEnabled(enabled and len(ids) == 1)
         self.open_links_button.setEnabled(enabled and bool(ids))
-        self.filter_button.setEnabled(enabled)
+        self.filter_button.setEnabled(enabled and not getattr(self,'_processing',False))
         self.detail_button.setEnabled(enabled)
-        self.match_button.setEnabled(enabled)
+        self.match_button.setEnabled(enabled and not getattr(self,'_processing',False))
 
     def load_rows(self, rows, matching_rows=(), application_summaries=()):
         self.application_rows = {}

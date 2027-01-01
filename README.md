@@ -332,3 +332,14 @@ Extract the complete Windows x64 portable release folder and launch `LinkedInJob
 See [PORTABLE_WINDOWS.md](PORTABLE_WINDOWS.md) for precise installation, optional Chrome/LaTeX prerequisites, migration and upgrade instructions, private diagnostics, and the reproducible PyInstaller build/release process. This beta is unsigned, and public redistribution requires third-party licensing review. No live external service verification or public publication is implied.
 
 For the private beta.2 acceptance procedure see [BETA_TESTING.md](BETA_TESTING.md), [RELEASE_NOTES_beta.2.md](RELEASE_NOTES_beta.2.md) and [DEPENDENCY_LICENSING.md](DEPENDENCY_LICENSING.md).
+
+### Private beta.3 candidate
+
+The existing source/portable launch and private workspace rules remain unchanged.
+For new or newly prepared applications, generation automatically registers verified
+CV and letter versions and publishes named editable files. Existing edited files
+remain intact; review Run history to recover saved generation outputs without AI.
+Use Tasks to review another queued application after the active processing task,
+then explicitly confirm its own paid plan. Individual LinkedIn vacancy import and
+clearer historical score wording are available. See RELEASE_NOTES_beta.3.md and
+PACKAGED_ACCEPTANCE_REPORT.md for the candidate's actual limitations.
