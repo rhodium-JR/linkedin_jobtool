@@ -186,6 +186,7 @@ def _coverage(database, apps, entries):
     """Recompute required document/run coverage from canonical metadata, not claims."""
     problems = []
     by_id = {a['id']:a for a in apps}
+    aliases={}
     with _read_db(database) as db:
         keys = dict(db.execute('SELECT id,storage_key FROM applications'))
         for row in db.execute('SELECT application_id,metadata_json FROM application_events WHERE event_type=?',(EventType.STORAGE_ASSIGNED.value,)):
@@ -197,6 +198,11 @@ def _coverage(database, apps, entries):
                 expected=meta.get('logical_root_hash') or hashlib.sha256(os.path.normcase(str(Path(meta['root']))).encode()).hexdigest()
                 if expected!=a['root_hash']: problems.append(f"Application {row['application_id']}: logical storage origin mismatch")
                 if not meta.get('legacy_unbound') and f"apps/{a['key']}/Job_Description.txt" not in entries:problems.append(f"Application {row['application_id']}: exported description missing")
+                legacy=meta.get('legacy_directory')
+                if legacy is not None:
+                    if not isinstance(legacy,str) or not (legacy==a['key'] or legacy.startswith(a['key']+'_')) or '/' in legacy:
+                        raise BackupError('Invalid converted document reservation')
+                    aliases[row['application_id']]=safe_name(legacy)
         for a in apps:
             if keys.get(a['id']) != a['key']: raise BackupError('Application identity disagrees with database')
             marker = entries.get(f"apps/{a['key']}/identity.json")
@@ -211,8 +217,11 @@ def _coverage(database, apps, entries):
             name = meta.get('filename')
             entry = entries.get(f"apps/{a['key']}/documents/{name}") if a else None
             if not entry and a and row['publication_status']=='pending':entry=entries.get(f"apps/{a['key']}/documents/{name}.stage")
+            reservations={f"{a['directory']}/documents/{name}"} if a else set()
+            if row['application_id'] in aliases:
+                reservations.add(f"{aliases[row['application_id']]}/documents/{name}")
             if (not entry or entry['sha256'] != row['content_hash'] or meta.get('storage_root_hash') != a['root_hash']
-                    or row['file_path'] != f"{a['directory']}/documents/{name}"):
+                    or row['file_path'] not in reservations):
                 problems.append(f"Document {row['id']}: required registered bytes or association missing/invalid")
         for row in db.execute('SELECT id,application_id,plan_json FROM application_generation_runs'):
             meta = _json(row['plan_json'] or '{}').get('data',{})

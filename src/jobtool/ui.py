@@ -20,7 +20,8 @@ from .data import (SCHEMA_VERSION, activate_staging, backup_database, compare_im
                    default_data_dir, initialize, inspect_sources,
                    restore_database, stage_import)
 from .readiness import readiness, aggregate, VerificationStore, METADATA_NAME, scraping_identity
-from .qt_tasks import TaskWorker, ReviewQueue, QueuedReview
+from .qt_tasks import TaskWorker, ReviewQueue, QueuedReview, QueuedExecution, QueuePlanChanged
+from .qt_help import information_button
 from .qt_scrape import ScrapeProcess
 from .qt_screening import FilteringPanel, ScreeningPhase
 from .qt_job_database import JobDatabasePanel
@@ -106,6 +107,7 @@ class MainWindow(QMainWindow):
         self._interactive_thread = None
         self._deferred_completion = None
         self.review_queue = ReviewQueue()
+        self._queue_exit_confirmation=False
         self._task_success_callbacks = {}
         self._close_when_idle = False
         self._background_cancelled = False
@@ -208,10 +210,9 @@ class MainWindow(QMainWindow):
         search_actions = QHBoxLayout()
         search_actions.addWidget(self.search_settings_button)
         search_actions.addWidget(self.import_url_button)
+        search_actions.addWidget(information_button(self,"Find jobs","Select saved LinkedIn searches, or import a single vacancy. Scraping uses your saved Chrome profile, not AI. New jobs and observations are recorded separately. Scraping can be queued behind other work."))
         scrape_layout.addLayout(search_actions)
-        profile_note = QLabel(
-            "The desktop and terminal workflows share the persistent Chrome profile "
-            "(LINKEDIN_PROFILE_DIR or the project default); run only one at a time.")
+        profile_note = QLabel("Close other Chrome sessions using the saved LinkedIn profile before scraping.")
         profile_note.setWordWrap(True)
         scrape_layout.addWidget(profile_note)
         self.search_list = QListWidget()
@@ -322,7 +323,15 @@ class MainWindow(QMainWindow):
         """Only explicitly safe operations may use the independent short-task lane."""
         return (not self.closing_after_task and not self.maintenance_blocked and
                 (not self.busy or (self.processing_active and self._interactive_thread is None
-                                   and self.applications_panel.phase == 'idle')))
+                                   and self.applications_panel.phase == 'idle'
+                                   and self.filtering_panel.phase not in {ScreeningPhase.PREFLIGHT,ScreeningPhase.CONFIRMING}
+                                   and self.matching_panel.phase not in {MatchingPhase.PREFLIGHT,MatchingPhase.CONFIRMING})))
+
+    @property
+    def confirmation_active(self):
+        return (self.applications_panel.phase=="confirming" or
+                self.filtering_panel.phase is ScreeningPhase.CONFIRMING or
+                self.matching_panel.phase is MatchingPhase.CONFIRMING)
 
     @property
     def closing_after_task(self):
@@ -357,6 +366,10 @@ class MainWindow(QMainWindow):
                     if self.applications_panel.phase != "idle":
                         self.applications_panel.phase = "idle"
                         self.applications_panel.invalidate()
+                    if self.filtering_panel.phase in {ScreeningPhase.PREFLIGHT,ScreeningPhase.CONFIRMING}:
+                        self.filtering_panel.phase=ScreeningPhase.IDLE
+                    if self.matching_panel.phase in {MatchingPhase.PREFLIGHT,MatchingPhase.CONFIRMING}:
+                        self.matching_panel.phase=MatchingPhase.IDLE
                     self.applications_panel.message(f"Could not display operation result ({type(exc).__name__})")
                 finally:
                     self.update_actions()
@@ -400,10 +413,10 @@ class MainWindow(QMainWindow):
         if self.settings_dialog is not None and self.settings_dialog.isVisible():self.settings_dialog.update_actions()
         for action in self.database_menu.actions():
             action.setEnabled(exclusive and not self.maintenance_blocked)
-        scrape_enabled = enabled and self._db_available and bool(getattr(self, "search_definitions", ()))
+        scrape_enabled = self.interaction_available and self.scrape_process is None and self._db_available and bool(getattr(self, "search_definitions", ()))
         for button in (self.select_all_button, self.start_selected_button, self.start_all_button):
             button.setEnabled(scrape_enabled)
-        self.search_list.setEnabled(enabled)
+        self.search_list.setEnabled(scrape_enabled)
         self.cancel_task_button.setEnabled(self.scrape_process is not None and not self._close_when_scrape_done
                                            and not (self.task_coordinator.current and self.task_coordinator.current.state is TaskState.CANCELLATION_REQUESTED))
         self.cancel_task_button.setVisible(self.scrape_process is not None)
@@ -414,15 +427,19 @@ class MainWindow(QMainWindow):
         if hasattr(self, "analytics_panel"):
             self.analytics_panel.update_actions()
         if hasattr(self, "filtering_panel"):
-            self.filtering_panel.set_actions_enabled(enabled and self._db_available)
+            self.filtering_panel.set_actions_enabled(self.interaction_available and self._db_available)
         if hasattr(self, "jobs_panel"):
             self.jobs_panel.set_actions_enabled(self.interaction_available and self._db_available, processing=not enabled)
         if hasattr(self, "matching_panel"):
-            self.matching_panel.set_actions_enabled(enabled and self._db_available)
+            self.matching_panel.set_actions_enabled(self.interaction_available and self._db_available)
         if hasattr(self, "applications_panel"):
             self.applications_panel.set_actions_enabled(self.interaction_available and self._db_available)
             self.workspace_tabs.setEnabled(not self.maintenance_blocked)
             self.workspace_tabs.tabBar().setEnabled(self.applications_panel.phase != "confirming" and not self.maintenance_blocked)
+        if enabled and not self.maintenance_blocked and self.review_queue.items:
+            QTimer.singleShot(0,self.start_queued_execution)
+        if self._deferred_completion and not self._interactive_thread and not self.confirmation_active:
+            QTimer.singleShot(0,self.finish_deferred_processing)
 
     def _set_actions_enabled(self, _enabled):
         self.update_actions()
@@ -439,14 +456,84 @@ class MainWindow(QMainWindow):
     def populate_tasks_menu(self):
         menu=self.tasks_menu;menu.clear()
         menu.addAction(self.task_status.text()).setEnabled(False)
+        menu.addAction("How the queue works",lambda:QMessageBox.information(self,"Tasks",
+            "Only one processing task runs at a time. An approved plan runs automatically if it is still valid. Changed plans require fresh approval. Reorder or cancel waiting tasks here. Pending approvals are discarded on exit; cancelling a running AI request may still incur usage."))
         if self.processing_active:
             menu.addAction("Queue Quick generation review",lambda:self.queue_application_review('Quick'))
             menu.addAction("Queue Full generation review",lambda:self.queue_application_review('Full'))
-        if self.review_queue.items:
+        if self.review_queue.next():
             action=menu.addAction("Review next queued application",self.review_next_application)
             action.setEnabled(not self.busy and not self.closing_after_task)
-            for item in self.review_queue.items:
-                menu.addAction(f"Cancel queued: {item.mode} – {item.title}",lambda _=False,i=item:self.cancel_review(i))
+        if self.review_queue.running:
+            item=self.review_queue.running
+            menu.addAction(f"Running: {item.mode} - {item.title}").setEnabled(False)
+        for item in self.review_queue.items:
+            submenu=menu.addMenu(f"Queued: {item.mode} - {item.title}")
+            submenu.addAction("Move earlier",lambda _=False,i=item:self.move_queued(i,-1))
+            submenu.addAction("Move later",lambda _=False,i=item:self.move_queued(i,1))
+            submenu.addAction("Cancel",lambda _=False,i=item:self.cancel_review(i))
+        if self.review_queue.history:
+            history=menu.addMenu("Recent task outcomes")
+            for item in reversed(self.review_queue.history):
+                action=history.addAction(f"{item.status}: {item.mode} - {item.title}" + (f" ({item.reason})" if item.reason else ""))
+                action.setEnabled(item.status=="Requires attention" and self.interaction_available)
+                if item.status=="Requires attention":
+                    action.triggered.connect(lambda _=False,i=item:self.review_queued_outcome(i))
+
+    def review_queued_outcome(self,item):
+        if not self.interaction_available or item.database_generation!=self.database_generation:return
+        if item.application_id is not None:
+            p=self.applications_panel;p.reset_filters(render=False,include_archived=True)
+            p.dashboard_focus=item.application_id;p.dirty=True
+            self.workspace_tabs.setCurrentWidget(p);self.maybe_refresh_workspace()
+        elif item.kind in {"basic","screening","matching"}:
+            p=self.matching_panel if item.kind=="matching" else self.filtering_panel
+            self.show_find_workspace(p)
+            p.set_selection(tuple(sorted(item.job_ids)))
+        else:
+            self.workspace_tabs.setCurrentWidget(self.find_tabs);self.find_tabs.setCurrentIndex(0)
+
+    def move_queued(self,item,offset):
+        self.review_queue.move(item,offset);self.update_actions()
+
+    def enqueue_execution(self,item):
+        if self.closing_after_task or self.maintenance_blocked or item.database_generation!=self.database_generation:
+            return False
+        added=self.review_queue.add(item)
+        self.update_actions()
+        return added
+
+    def start_queued_execution(self):
+        if self.busy or self.closing_after_task or self._queue_exit_confirmation or self.maintenance_blocked or not self._db_available:return
+        item=self.review_queue.start_next()
+        if item is None:return
+        if item.database_generation!=self.database_generation:
+            self.review_queue.finish("Requires attention","Database changed; review again")
+            self.update_actions();return
+        panel=self.applications_panel
+        if item.application_id is not None:panel.active_generation_id=item.application_id
+        def completed(result):
+            if item.external_start and self.closing_after_task:
+                self.review_queue.finish("Cancelled","Closed before scraping started")
+                self.update_actions();return
+            if item.external_start and result.state is TaskState.SUCCEEDED and not self.closing_after_task:
+                if item.external_start(result.value):return
+                self.review_queue.finish("Failed","Could not start scraping")
+                self.update_actions();return
+            if item.application_id is not None:panel.active_generation_id=None
+            callback=item.done;result_callback=item.result_callback
+            if result.error_type=="QueuePlanChanged":
+                status,reason="Requires attention","Inputs changed; review and authorise again"
+            else:
+                status={TaskState.SUCCEEDED:"Completed",TaskState.CANCELLED:"Cancelled"}.get(result.state,"Failed")
+                reason=""
+            self.review_queue.finish(status,reason)
+            self.task_status.setText(f"{status}: {item.mode} - {item.title}" + (f" ({reason})" if reason else ""))
+            if not self.closing_after_task and result.value is not None and callback:callback(result.value)
+            if not self.closing_after_task and result_callback and status!="Requires attention":result_callback(result)
+            self.update_actions()
+        self.run_background(f"{item.mode}: {item.title}",item.work,None,cancellable=True,
+                            result_callback=completed,detail_callback=item.detail_callback,processing=True)
 
     def cancel_review(self,item):
         if self.applications_panel.queued_review==item:self.applications_panel.queued_review=None
@@ -493,7 +580,7 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(min(event.current or 0, maximum))
 
     def _task_completed(self, thread, result: TaskResult):
-        if thread is self._processing_thread and (self._interactive_thread or self.applications_panel.phase == 'confirming'):
+        if thread is self._processing_thread and (self._interactive_thread or self.confirmation_active):
             self._deferred_completion = lambda: self._task_completed(thread, result)
             self.update_actions(); return
         callback, result_callback, _, silent = self._task_success_callbacks.pop(thread)
@@ -527,15 +614,24 @@ class MainWindow(QMainWindow):
             self.maybe_refresh_workspace()
 
     def finish_deferred_processing(self):
-        if self._deferred_completion and not self._interactive_thread and self.applications_panel.phase != 'confirming':
+        if self._deferred_completion and not self._interactive_thread and not self.confirmation_active:
             callback, self._deferred_completion = self._deferred_completion, None
             callback()
 
     def closeEvent(self, event):
+        if self._queue_exit_confirmation:event.ignore();return
         if self.settings_dialog is not None and self.settings_dialog.isVisible():
             self.settings_dialog.reject()
             if self.settings_dialog is not None:
                 event.ignore();return
+        if self.review_queue.items:
+            self._queue_exit_confirmation=True
+            try:answer=QMessageBox.question(self,"Pending tasks","Discard the pending queue and its approvals? Nothing queued will execute after restart.",
+                                        QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            finally:self._queue_exit_confirmation=False
+            if answer!=QMessageBox.StandardButton.Yes:
+                self.update_actions();event.ignore();return
+            for item in tuple(self.review_queue.items):self.review_queue.cancel(item)
         if (self.scrape_process and self.scrape_process.process
                 and self.scrape_process.process.state() != QProcess.ProcessState.NotRunning):
             answer = QMessageBox.question(
@@ -639,7 +735,25 @@ class MainWindow(QMainWindow):
     def start_all_searches(self):
         self._start_scrape(tuple(self.search_definitions))
 
-    def _start_scrape(self, searches):
+    def _start_scrape(self, searches, *, from_queue=False, frozen_profile=None):
+        if (not from_queue and (self.processing_active or any(isinstance(i,QueuedExecution) for i in self.review_queue.items))
+                and self.interaction_available and self.scrape_process is None and searches and self._db_available):
+            searches=tuple(searches);configured=tuple(self.search_definitions)
+            root=self.project_root;profile=resolve_linkedin_profile_dir(root)
+            def validate(context):
+                context.raise_if_cancelled()
+                try:
+                    if tuple(SearchConfigService(root).load())!=configured or resolve_linkedin_profile_dir(root)!=profile:
+                        raise QueuePlanChanged()
+                except Exception as exc:
+                    raise QueuePlanChanged("Search configuration or browser profile changed; review again") from exc
+                return searches
+            item=QueuedExecution(f"{len(searches)} selected searches","Scraping",self.database_generation,validate,
+                kind="scrape",external_start=lambda selected:self._start_scrape(selected,from_queue=True,frozen_profile=profile))
+            if self.enqueue_execution(item):
+                self.scrape_stage.setText("Scraping queued; starts after the current task")
+            else:self.scrape_stage.setText("Scraping already queued")
+            return
         if self.busy:
             QMessageBox.warning(self, "Another task is active", "Wait for the current database task to finish first.")
             return
@@ -653,7 +767,7 @@ class MainWindow(QMainWindow):
         self._scrape_configuration_failure = False
         self.scrape_current.setText("Current search: —")
         self.scrape_stage.setText("Stage: initialisation")
-        profile = resolve_linkedin_profile_dir(self.project_root)
+        profile = frozen_profile if from_queue else resolve_linkedin_profile_dir(self.project_root)
         worker = ScrapeProcess(self.db_path, self.project_root, profile)
         self._scrape_verification = (scraping_identity(profile, self.search_definitions)
             if type(worker) is _REAL_SCRAPE_PROCESS and worker.command == scrape_command() else None)
@@ -680,6 +794,7 @@ class MainWindow(QMainWindow):
         self.start_selected_button.setEnabled(False)
         self.start_all_button.setEnabled(False)
         self.search_list.setEnabled(False)
+        return True
 
     def request_scrape_cancellation(self):
         if self.scrape_process and self.scrape_process.request_cancel():
@@ -727,7 +842,7 @@ class MainWindow(QMainWindow):
         self.scrape_issues.append(f"DIAGNOSTIC {message}")
 
     def _scrape_completed(self, outcome):
-        if self._interactive_thread or self.applications_panel.phase == 'confirming':
+        if self._interactive_thread or self.confirmation_active:
             self._deferred_completion = lambda: self._scrape_completed(outcome)
             self.update_actions();return
         if self._scrape_task_id:
@@ -749,6 +864,9 @@ class MainWindow(QMainWindow):
                 self.verification.record("scraping", self._scrape_verification, "verified", trusted=True)
         self._scrape_verification = None
         self.scrape_process = None
+        if self.review_queue.running and self.review_queue.running.kind=="scrape":
+            status={"succeeded":"Completed","cancelled":"Cancelled"}.get(outcome.get("status"),"Failed")
+            self.review_queue.finish(status)
         self.mark_readiness_dirty()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if outcome.get("status") == "succeeded" else 0)
@@ -1002,8 +1120,6 @@ class MainWindow(QMainWindow):
                 if epoch == self.database_generation and self._db_available:
                     self.applications_panel.review_inactive(ids=ids)
             return
-        if self.processing_active and self.workspace_tabs.currentWidget() is not self.jobs_panel:
-            return
         find_visible = self.workspace_tabs.currentWidget() is self.find_tabs
         matching_visible = (self.workspace_tabs.currentWidget() is self.jobs_panel
                             or (find_visible and self.find_tabs.currentWidget() is self.matching_panel))
@@ -1028,7 +1144,7 @@ class MainWindow(QMainWindow):
                                 result_callback=lambda result: self._workspace_loaded(database, result, combined=True, epoch=epoch, browsing=self.processing_active), silent=True,independent=True)
         else:
             self.run_background("Inspecting screening workspace…", lambda _ctx: read_workspace(database, root), None,
-                                result_callback=lambda result: self._workspace_loaded(database, result, epoch=epoch), silent=True)
+                                result_callback=lambda result: self._workspace_loaded(database, result, epoch=epoch,browsing=self.processing_active), silent=True,independent=True)
 
     def _workspace_loaded(self, database, result, *, combined=False, epoch=None, browsing=False):
         if database != self.db_path or (epoch is not None and epoch != self.database_generation):

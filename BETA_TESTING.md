@@ -30,3 +30,32 @@ If something fails, record the programme version/build, workspace readiness cate
 5. Keep pending general task scheduling, complete wording audit, Excel export,
    historical folder renaming and any unverified native interactions on the roadmap.
    Do not use paid providers or live LinkedIn without separately authorising them.
+
+## Beta.4 priority acceptance (synthetic first)
+
+1. Retain the Beta.3 ZIP/checksum and a verified workspace backup. Extract the
+   whole Beta.4 distribution separately. Do not select its programme directory
+   as a workspace or run different versions against the same workspace together.
+2. In Applications, choose Export to Excel. Check the default includes only
+   actual submissions, the inclusive date range, filtered records (including
+   explicit Not submitted outcomes), English/German, optional summary and
+   declined replacement. Open the workbook and confirm real dates and no
+   private notes or AI data. Keep agency exports private.
+3. During a deliberately delayed synthetic provider response, select a different
+   application and review/approve a Quick, Full or annotated-letter plan.
+   Inspect Tasks; no queued request may start early. Test unchanged automatic
+   execution, input changes requiring attention, pending cancellation/reordering,
+   and closing with a pending queue. Basic filtering and scraping can also wait
+   in the queue; dependent AI eligibility needs separate review. No paid
+   authorisation is persisted across restart.
+4. In a disposable workspace select an old managed UUID folder, Overview →
+   Convert historical folder name. Preview the intended folder; if occupied,
+   choose an explicitly approved alternate or decline. Review the validated
+   database copy and activate only after closing external editors. Verify the
+   original folder/database still exist, hashes and edits match, and retained
+   output can be recovered with no AI requests. Restart and verify a complete
+   backup; recovery of interrupted activation uses Backup & storage.
+5. Check the information buttons with Tab/Enter, native layouts at 820 × 600,
+   1040 × 700 and 1248 × 704 logical pixels, and all important warnings.
+   Successful live browser/provider verification and clean-machine/licensing
+   gates remain separate; do not initiate them without approval.

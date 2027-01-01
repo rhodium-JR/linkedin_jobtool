@@ -84,6 +84,62 @@ def test_relocation_copy_pointer_conflict(isolated):
     assert validate_application_database(db)['schema_version']==5
 
 
+def test_individual_folder_conversion(project,application,durable,isolated):
+    base,_,dest,_=isolated
+    generation,provider,default=durable;db=generation.applications.database_path
+    run=start(generation,application,ApplicationOperation.QUICK)
+    docs=ApplicationDocuments(generation);registered=docs.register_generated(application.id,run.execution_id)
+    assert registered.complete
+    main=ApplicationWorkingCopies(docs).publish_main(application.id,registered.documents[0].document.id).working
+    with main.path.open('ab') as stream:stream.write(b'\n% Manual edit')
+    source=generation.store.application_directory(application)
+    write(source/'Manual notes.txt','Private synthetic notes')
+    initial=maintenance.preview_folder_conversion(project,db,default,application.id)
+    initial.destination.mkdir();write(initial.destination/'Unrelated.txt','Do not overwrite')
+    review=maintenance.preview_folder_conversion(project,db,default,application.id)
+    assert review.conflict and review.alternative!=review.destination and review.documents>=2 and review.runs==1
+    with pytest.raises(backup.BackupError,match='destination exists'):
+        maintenance.prepare_folder_conversion(project,db,default,review)
+    prepared=maintenance.prepare_folder_conversion(project,db,default,review,use_alternative=True)
+    assert maintenance.active_database(project,db)==db and source.is_dir()
+    assert (review.destination/'Unrelated.txt').read_text()=='Do not overwrite'
+    assert (review.alternative/'Manual notes.txt').read_text()=='Private synthetic notes'
+    # A new source file after preview invalidates activation, even if other hashes match.
+    added=write(source/'Later.txt','External change')
+    with pytest.raises(backup.BackupError,match='population changed'):
+        maintenance.activate(project,prepared,confirmed=True)
+    added.unlink()
+    def interrupt(phase):
+        if phase=='journal':raise RuntimeError('interrupted')
+    with pytest.raises(RuntimeError,match='interrupted'):
+        maintenance.activate(project,prepared,confirmed=True,fault=interrupt)
+    assert maintenance.pending(project).exists()
+    new=maintenance.recover(project)
+    assert maintenance.active_database(project,db)==new and not maintenance.pending(project).exists()
+    workspace=ApplicationWorkspace(new,project,output_root=default);workspace.bind_application(application.id)
+    assert workspace.apps.get(application.id).storage_key==application.storage_key
+    assert workspace.documents.folder(application.id)==review.alternative
+    assert all(workspace.documents.inspect(application.id,r.document.id).integrity is Integrity.VERIFIED for r in registered.documents)
+    assert workspace.generation.recovery.inspect_run(run.execution_id).snapshot_available
+    copy=workspace.working.inspect(application.id,main.working_id)
+    assert copy.changed and copy.path.read_bytes()==main.path.read_bytes()
+    before=len(provider.calls);recovered=workspace.publish_generated(application.id,run.execution_id)
+    assert len(provider.calls)==before and copy.path.read_bytes()==main.path.read_bytes()
+    assert len(workspace.repository.document_history(application.id))==len(registered.documents)
+    archive=backup.create_archive(project,new,default,dest,'complete')
+    assert archive.complete,archive.problems
+    assert backup.verify_archive(archive.path).complete
+    restored_root=base/'restored';restored_root.mkdir()
+    restored_parent=base/'restored-apps';restored_parent.mkdir()
+    restored_db=base/'converted-restored.sqlite3'
+    restoration=maintenance.prepare_restore(restored_root,new,archive.path,database=restored_db,
+                                             application_parent=restored_parent,restore_config=False)
+    maintenance.activate(restored_root,restoration,confirmed=True)
+    restored=ApplicationWorkspace(restored_db,restored_root);restored.bind_application(application.id)
+    assert all(restored.documents.inspect(application.id,r.document.id).integrity is Integrity.VERIFIED for r in registered.documents)
+    assert db.is_file() and source.is_dir()
+
+
 def test_complete_roundtrip_multiple_roots(project,application,durable,isolated):
     base,_,dest,unused=isolated;generation,provider,default=durable;db=generation.apps.database_path if hasattr(generation,'apps') else generation.applications.database_path
     # The actual production generation and document readers use fake provider fixtures.

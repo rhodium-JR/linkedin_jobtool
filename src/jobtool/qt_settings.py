@@ -1,5 +1,6 @@
 """Idle-only native Settings, sharing the global background task gate."""
 from __future__ import annotations
+from .qt_help import information_button,set_help
 from .runtime_paths import resource_path, VERSION
 import json
 from pathlib import Path
@@ -30,7 +31,10 @@ class SettingsDialog(QDialog):
         outer=QVBoxLayout(self);outer.setContentsMargins(9,9,9,9);outer.setSpacing(5)
         heading=label('Settings');heading.setObjectName('heading');outer.addWidget(heading)
         main=QHBoxLayout();outer.addLayout(main,1);self.sidebar=QListWidget();self.sidebar.setFixedWidth(164);self.sidebar.addItems(tuple("Appearance & prefs" if c=='Appearance and preferences' else c for c in CATEGORIES));self.sidebar.item(CATEGORIES.index('Appearance and preferences')).setToolTip('Appearance and preferences');self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);main.addWidget(self.sidebar)
-        right=QVBoxLayout();main.addLayout(right,1);self.section=label();self.section.setObjectName('section');right.addWidget(self.section)
+        right=QVBoxLayout();main.addLayout(right,1);self.section=label();self.section.setObjectName('section')
+        section_row=QHBoxLayout();section_row.addWidget(self.section,1)
+        self.help_button=information_button(self,"Settings","Changes are local to this workspace. Review and save your draft to apply it.")
+        section_row.addWidget(self.help_button);right.addLayout(section_row)
         self.choice=QComboBox();right.addWidget(self.choice);self.choice.currentIndexChanged.connect(self.switch_choice)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setFrameShape(QScrollArea.Shape.NoFrame);right.addWidget(self.scroll,1)
         self.status=label();outer.addWidget(self.status)
@@ -55,6 +59,7 @@ class SettingsDialog(QDialog):
 
     def load_category(self,category,key=None):
         self.category=category;self.section.setText(category);self.item=None;choices=[]
+        set_help(self.help_button,category,("Edit one active prompt at a time. Examples are not personal evidence. Saving changes affects future plans; existing assessment and document history remains intact." if category=="Prompt Manager" else "Changes apply to this local workspace after saving. Existing application records and documents are retained. Backup and storage operations need explicit confirmation."))
         if category=='Scraping':choices=[('Search list','searches'),('LinkedIn browser profile','browser')]
         elif category in ('Filtering','Matching'):
             choices=[(i.title,i.key) for i in ITEMS if i.category==category]

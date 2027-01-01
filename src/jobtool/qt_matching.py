@@ -21,6 +21,8 @@ from .services.matching_config import DEFAULT_APPLICANT_COMMENTS, MatchingOption
 from .services.matching_workspace import (ASSESSMENT_LABELS, FRESHNESS_LABELS, READINESS_LABELS,
     applicability_label, attempt_status, prepare_matching_plan, run_confirmed_matching)
 from .services.tasks import TaskState
+from .qt_tasks import QueuedExecution, QueuePlanChanged, job_snapshot_guard
+from .qt_help import information_button
 
 
 class MatchingPhase(str, Enum):
@@ -151,10 +153,12 @@ class MatchingPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(3)
-        self.overview_label = _label("Matching overview — load canonical vacancies.")
+        self.overview_label = _label("Matching overview - load saved vacancies.")
         self.overview_label.setObjectName("section")
         self.overview_label.setToolTip("Active vacancies; categories overlap. Readiness is local and credentials must also be present before execution.")
-        layout.addWidget(self.overview_label)
+        heading=QHBoxLayout();heading.addWidget(self.overview_label,1)
+        heading.addWidget(information_button(self,"Matching","Matching compares eligible jobs against your selected candidate evidence. Scores measure suitability, not probability. Previously successful and imported assessments are preserved unless you deliberately approve reassessment. A queued plan needs fresh approval if its inputs change."))
+        layout.addLayout(heading)
         controls = QHBoxLayout()
         self.mode_combo = _choice(())
         for mode, name in MODE_LABELS.items():
@@ -444,7 +448,8 @@ class MatchingPanel(QWidget):
             control.setEnabled(idle)
         self.preflight_button.setEnabled(idle and valid)
         self.run_button.setEnabled(idle and valid and data.readiness.credentials_available)
-        self.cancel_button.setEnabled(self.phase in {MatchingPhase.PREFLIGHT, MatchingPhase.RUNNING} and self.window.background_cancellable)
+        self.cancel_button.setEnabled(self.phase in {MatchingPhase.PREFLIGHT, MatchingPhase.RUNNING} and self.window.background_cancellable
+                                      and not (self.phase is MatchingPhase.PREFLIGHT and self.window.processing_active))
         self.history_button.setEnabled(idle and self.detail_job_id is not None)
         self.job_button.setEnabled(idle and self.detail_job_id is not None)
         self.application_button.setEnabled(idle and len(self.selected_ids()) == 1)
@@ -607,7 +612,8 @@ class MatchingPanel(QWidget):
         self.window.update_actions()
 
     def _finish(self, message, *, refresh=False):
-        self.operation_label.setText(message); self.window.task_status.setText(message)
+        self.operation_label.setText(message)
+        if not self.window.processing_active:self.window.task_status.setText(message)
         self._set_phase(MatchingPhase.IDLE)
         if refresh:
             self.window.refresh_jobs()
@@ -615,7 +621,7 @@ class MatchingPanel(QWidget):
             self.window.maybe_refresh_workspace()
 
     def start_preflight(self, auto_confirm=False):
-        if self.window.busy:
+        if not self.window.interaction_available or self.phase is not MatchingPhase.IDLE:
             return
         self.invalidate_preflight("Preparing a new plan")
         revision = self._revision
@@ -627,15 +633,18 @@ class MatchingPanel(QWidget):
         self.preflight_view.setPlainText("Reviewing canonical eligibility and configuration without API requests…")
         self.review_button.setChecked(True)
         self.detail_tabs.setCurrentWidget(self.preflight_view)
-        self.window.run_background("Matching preflight…", lambda ctx: prepare_matching_plan(db, root, config, options, scope, ctx), None,
-            result_callback=lambda result: self._preflight_done(result, revision, auto_confirm), cancellable=True, matching=True)
+        def prepare(ctx):
+            approved=prepare_matching_plan(db,root,config,options,scope,ctx)
+            return approved,job_snapshot_guard(db,approved.plan.job_ids,matching=True)
+        self.window.run_background("Matching preflight…", prepare, None,
+            result_callback=lambda result: self._preflight_done(result, revision, auto_confirm), cancellable=True, matching=True,independent=True)
 
     def _preflight_done(self, result, revision, auto_confirm):
         if result.state is not TaskState.SUCCEEDED:
             text = self._failure_message(result)
             self.preflight_view.setPlainText(text); self._finish(f"Matching preflight {result.state.value}: {text}")
             return
-        approved = result.value
+        approved,self._plan_guard = result.value
         if revision != self._revision or self._generation != self.window.database_generation or approved.plan.database_path != self.window.db_path.resolve():
             self._finish("Preflight expired — scope or configuration changed")
             return
@@ -653,7 +662,7 @@ class MatchingPanel(QWidget):
             self._finish("Preflight complete — ready for confirmation")
 
     def start_matching(self):
-        if self.window.busy:
+        if not self.window.interaction_available or self.phase is not MatchingPhase.IDLE:
             return
         if self.plan is None:
             self.start_preflight(True)
@@ -669,6 +678,8 @@ class MatchingPanel(QWidget):
                         if approved.plan.options.mode is MatchingMode.FORCE else
                         "Review this frozen plan before starting API requests. Monetary expenditure is unknown.")
         layout.addWidget(prompt)
+        if self.window.processing_active or any(isinstance(i,QueuedExecution) for i in self.window.review_queue.items):
+            layout.addWidget(_label("This exact plan will run automatically in the task queue. Changed inputs require fresh approval."))
         layout.addWidget(_plain(plan_text(approved)), 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.No)
         yes = buttons.button(QDialogButtonBox.StandardButton.Yes)
@@ -710,6 +721,25 @@ class MatchingPanel(QWidget):
             self._finish("Preflight no longer applies — run preflight again")
             return
         self.plan = None
+        if self.window.processing_active or any(isinstance(i,QueuedExecution) for i in self.window.review_queue.items):
+            guard=self._plan_guard
+            factory=self.window.matching_provider_factory
+            def work(ctx,progress):
+                try:
+                    fresh=prepare_matching_plan(approved.plan.database_path,approved.root,approved.config_options,approved.plan.options,approved.scope_label,ctx)
+                    if (fresh.plan!=approved.plan or not fresh.readiness.credentials_available or
+                            job_snapshot_guard(approved.plan.database_path,approved.plan.job_ids,matching=True)!=guard):
+                        raise QueuePlanChanged()
+                except Exception as exc:
+                    ctx.raise_if_cancelled()
+                    raise QueuePlanChanged("Matching inputs changed; review again") from exc
+                return run_confirmed_matching(approved,ctx,progress,factory,verification=self.window.verification)
+            ids=frozenset(s.job_id for s in approved.plan.selections if s.kind.value=="request")
+            item=QueuedExecution(approved.scope_label,"Matching",self._generation,work,detail_callback=self.show_progress,
+                                 job_ids=ids,kind="matching",result_callback=self._matching_done)
+            added=self.window.enqueue_execution(item)
+            self._finish("Exact matching plan authorised and queued" if added else "Overlapping matching plan already queued")
+            return
         self._set_phase(MatchingPhase.RUNNING)
         self.review_button.setChecked(True)
         self.detail_tabs.setCurrentWidget(self.summary_view)

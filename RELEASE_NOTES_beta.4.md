@@ -1,0 +1,8 @@
+# LinkedIn Job Tool 0.1.0-beta.4 — private candidate
+
+- Export actual submitted application history, an inclusive submission-date range, or the currently filtered Applications list as an Excel workbook. English and German headings and an optional summary are available. The export excludes notes, contact details, AI rationale and private materials. A filtered export distinguishes applications not submitted.
+- Authorise an exact screening, matching or application-generation plan while another processing task runs. The Tasks menu shows the session queue and recent outcomes; approved unchanged plans start serially, changed plans require fresh review, and pending approvals are discarded at shutdown. Basic filtering and scraping can also be queued. A dependent AI stage that cannot yet be reviewed remains a separate explicit review.
+- Convert one managed historical UUID-prefixed application folder through preview, copy, validation and explicit maintenance activation. The original folder and database remain intact, registered document paths retain their immutable provenance, and an existing destination is never merged or replaced. Saved generation outputs can be recovered without new AI calls.
+- Contextual information is available from keyboard-accessible information buttons across the workspaces and Settings. Important confirmations and warnings remain visible.
+
+Schema 5 is unchanged. This unsigned candidate is for private evaluation only. Keep the Beta.3 archive independently. Public redistribution licensing, clean-machine acceptance and live LinkedIn/provider verification remain separate outstanding gates. No live LinkedIn or paid AI requests were used during this round.

@@ -238,3 +238,32 @@ retains manual bytes and logical root identity. Other arbitrary root files do no
 become managed documents. Beta.2 archives remain readable; a beta.3 archive with
 new root entries should be restored using beta.3, not assumed compatible with an
 older application. Close external editors before backup/relocation/publication.
+
+## Individual historical application folder conversion (Beta.4)
+
+This does not rename a live referenced folder or import manually maintained
+folders. With no pending/running task, close external editors and select an
+application whose managed directory has its stable UUID prefix. From
+Applications → Overview, choose **Convert historical folder name** and Go.
+Review the original, proposed readable name, actual document/run counts and
+any conflict. An unused numbered sibling can be explicitly approved; an
+existing folder is never overwritten, merged or adopted.
+
+The first confirmation stages an exclusive verified folder copy and an unused
+database in the workspace's private user_data directory. It does not activate
+either. The next confirmation changes the active database pointer through the
+same maintenance journal; the original database and folder are retained.
+The new binding resolves immutable legacy document reservations to the
+validated current folder, with original hashes and IDs intact. Only the
+selected association changes; the default parent for future applications
+does not. Unmanaged files within the identified folder are copied as files,
+not registered as application evidence; existing complete-backup scope
+remains unchanged (keep separate backups of unmanaged material).
+
+Conflicts, unsafe paths/links, modified registered originals, changed source
+files or any verification failure prevent activation. Staged partial copies
+may remain for manual inspection; do not delete the original. If activation
+was interrupted and maintenance recovery is pending, use Settings → Backup &
+storage → Recover interrupted maintenance. Do not alter the private journal
+or active pointer manually. Verify a new complete backup after conversion.
+No AI generation or submission is triggered.

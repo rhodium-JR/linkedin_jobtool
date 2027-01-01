@@ -343,3 +343,17 @@ Use Tasks to review another queued application after the active processing task,
 then explicitly confirm its own paid plan. Individual LinkedIn vacancy import and
 clearer historical score wording are available. See RELEASE_NOTES_beta.3.md and
 PACKAGED_ACCEPTANCE_REPORT.md for the candidate's actual limitations.
+
+### Private Beta.4 candidate
+
+Use **Applications → Export to Excel** for agency-ready application history
+(English/German, submission-date range or current filters; actual submissions
+by default). During a long task, prepare another application's generation or
+another workflow, confirm its exact plan and manage the serial queue in
+**Tasks**. Changed inputs require a new review. Pending approvals are never
+restored after exit. For a managed UUID-prefixed folder, choose **Convert
+historical folder name** in Application Overview; review the target and
+validated database copy before activation. Original files remain intact.
+See [RELEASE_NOTES_beta.4.md](RELEASE_NOTES_beta.4.md) and
+[BETA_TESTING.md](BETA_TESTING.md). Schema 5 and the existing private workspace
+remain supported; retain the independently versioned Beta.3 ZIP.

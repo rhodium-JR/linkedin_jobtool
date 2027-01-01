@@ -20,6 +20,8 @@ from .services.ai_usage import AIUsageTotals
 from .services.filtering import FilteringMode, FilteringOptions, FilteringProgress, FilteringSummary
 from .services.screening_workspace import BasicPhase, PreflightPlan, ScreeningWorkspaceData, prepare_preflight, run_basic, run_confirmed_ai
 from .services.tasks import TaskState, TaskResult
+from .qt_tasks import QueuedExecution, QueuePlanChanged, job_snapshot_guard
+from .qt_help import information_button
 
 
 class ScreeningPhase(str, Enum):
@@ -116,7 +118,9 @@ class FilteringPanel(QWidget):
         self.overview_label = QLabel("Screening overview — load active database to view counts.")
         self.overview_label.setWordWrap(True)
         self.overview_label.setObjectName("section")
-        layout.addWidget(self.overview_label)
+        heading=QHBoxLayout();heading.addWidget(self.overview_label,1)
+        heading.addWidget(information_button(self,"Filtering","Basic filtering uses local filter terms and is free. AI screening checks your search preferences and needs paid approval. Scope selects vacancies; reassessment is exceptional. When queuing Run both, review AI screening separately after basic filtering finishes."))
+        layout.addLayout(heading)
         self.config_label = QLabel("Configuration has not been inspected.")
         self.config_label.setWordWrap(True)
         layout.addWidget(self.config_label)
@@ -331,6 +335,9 @@ class FilteringPanel(QWidget):
         for control in (self.scope_combo, self.scope_date, self.advanced_button, self.basic_mode, self.ai_mode, self.limit_combo,
                         self.reload_button, self.rules_folder, self.filter_prompt, self.search_preferences):
             control.setEnabled(idle)
+        if self.window.processing_active:
+            for control in (self.reload_button,self.rules_folder,self.filter_prompt,self.search_preferences):
+                control.setEnabled(False)
         self.limit_spin.setEnabled(idle and self.limit_combo.currentData() == "custom")
         self.basic_button.setEnabled(idle and basic_ok)
         self.full_button.setEnabled(idle and basic_ok)
@@ -338,7 +345,8 @@ class FilteringPanel(QWidget):
         credential_ok = self.plan.credentials_available if self.plan is not None else bool(data and data.readiness.credentials_available)
         self.ai_button.setEnabled(idle and ai_ok and credential_ok)
         self.cancel_button.setEnabled(self.phase in {ScreeningPhase.BASIC, ScreeningPhase.PREFLIGHT, ScreeningPhase.AI}
-                                      and self.window.background_cancellable)
+                                      and self.window.background_cancellable
+                                      and not (self.phase is ScreeningPhase.PREFLIGHT and self.window.processing_active))
 
     def _set_phase(self, phase):
         self.phase = phase
@@ -346,7 +354,7 @@ class FilteringPanel(QWidget):
 
     def _finish(self, message, *, refresh=False):
         self.operation_label.setText(message)
-        self.window.task_status.setText(message)
+        if not self.window.processing_active:self.window.task_status.setText(message)
         self._set_phase(ScreeningPhase.IDLE)
         if refresh:
             self.window.refresh_jobs()
@@ -354,7 +362,7 @@ class FilteringPanel(QWidget):
             self.window.maybe_refresh_workspace()
 
     def start_basic(self, full):
-        if self.window.busy or self.phase is not ScreeningPhase.IDLE:
+        if not self.window.interaction_available or self.phase is not ScreeningPhase.IDLE:
             return
         db, root = self.window.db_path, self.window.project_root
         self._full = full
@@ -367,16 +375,19 @@ class FilteringPanel(QWidget):
         self._basic_revision = self._options_revision
         self._set_phase(ScreeningPhase.PREFLIGHT)
         self.operation_label.setText("Resolving processing scope.")
-        self.window.run_background("Resolving processing scope.", lambda context: (resolve_scope(db, scope), FilterConfigService(root).load()),
+        def resolve(context):
+            population=resolve_scope(db,scope)
+            return population,FilterConfigService(root).load(),job_snapshot_guard(db,population.ids)
+        self.window.run_background("Resolving processing scope.", resolve,
             None, result_callback=lambda result: self._scope_ready(result, db, root, basic_options),
-            cancellable=True, screening=True)
+            cancellable=True, screening=True,independent=True)
 
     def _scope_ready(self, result, db, root, options):
         if (result.state is not TaskState.SUCCEEDED or self._generation != self.window.database_generation or db != self.window.db_path
                 or self._basic_revision != self._options_revision or self.window.closing_after_task):
             self._finish("Basic filtering stopped - scope unavailable or changed")
             return
-        resolved, rules = result.value
+        resolved, rules, guard = result.value
         self._scope_label = resolved.label
         self.operation_label.setText(resolved.label)
         if options.mode is not FilteringMode.PENDING:
@@ -387,6 +398,27 @@ class FilteringPanel(QWidget):
         if (self._generation != self.window.database_generation or self._basic_revision != self._options_revision
                 or self.window.closing_after_task):
             self._finish("Basic filtering stopped - scope changed")
+            return
+        if self.window.processing_active or any(isinstance(i,QueuedExecution) for i in self.window.review_queue.items):
+            full=self._full; frozen=replace(options,job_ids=resolved.ids)
+            def work(context,progress):
+                try:
+                    if (job_snapshot_guard(db,resolved.ids)!=guard or
+                            FilterConfigService(root).load().fingerprint!=rules.fingerprint):
+                        raise QueuePlanChanged()
+                except Exception as exc:
+                    context.raise_if_cancelled()
+                    raise QueuePlanChanged("Vacancies or basic rules changed; review again") from exc
+                return run_basic(db,root,frozen,context,progress,rules=rules)
+            def completed(result):
+                self._full=False;self._scope_label=resolved.label
+                self._basic_done(result,db,root)
+                if full:self.operation_label.setText("Basic filtering finished. Review and authorise AI screening separately.")
+            label=resolved.label + ("; AI screening requires separate review" if full else "")
+            item=QueuedExecution(label,"Basic filtering",self._generation,work,detail_callback=self.show_progress,
+                                 job_ids=frozenset(resolved.ids),kind="basic",result_callback=completed)
+            added=self.window.enqueue_execution(item)
+            self._finish(("Basic filtering queued; AI screening requires separate review after basic filtering" if full else "Basic filtering queued") if added else "Overlapping filtering task already queued")
             return
         self._set_phase(ScreeningPhase.BASIC)
         self.window.run_background("Basic filtering.", lambda context, progress: run_basic(db, root, replace(options, job_ids=resolved.ids), context, progress, rules=rules),
@@ -416,7 +448,7 @@ class FilteringPanel(QWidget):
             self._finish(f"Basic filtering {'completed' if result.state is TaskState.SUCCEEDED else result.state.value} - {self._scope_label}", refresh=True)
 
     def start_preflight(self, auto_confirm):
-        if self.window.busy or self.phase is not ScreeningPhase.IDLE:
+        if not self.window.interaction_available or self.phase is not ScreeningPhase.IDLE:
             return
         self._full = False
         self.invalidate_preflight("Preparing a new preflight")
@@ -431,8 +463,11 @@ class FilteringPanel(QWidget):
         if not self._full:
             self.results_tabs.setCurrentWidget(self.preflight_view)
             self.scroll.ensureWidgetVisible(self.results_tabs)
-        self.window.run_background("AI preflight…", lambda context: prepare_preflight(db, root, options, scope, context, rules),
-            None, result_callback=lambda result: self._preflight_done(result, auto_confirm, revision), cancellable=True, screening=True)
+        def prepare(context):
+            plan=prepare_preflight(db,root,options,scope,context,rules)
+            return plan,job_snapshot_guard(db,plan.options.job_ids)
+        self.window.run_background("AI preflight…", prepare,
+            None, result_callback=lambda result: self._preflight_done(result, auto_confirm, revision), cancellable=True, screening=True,independent=True)
 
     def _preflight_done(self, result, auto_confirm, revision):
         if result.state is not TaskState.SUCCEEDED:
@@ -447,7 +482,7 @@ class FilteringPanel(QWidget):
             self.preflight_view.setPlainText("Preflight expired: choices or database changed. Run a new preflight.")
             self._finish("AI preflight expired — options changed")
             return
-        self.plan = result.value
+        self.plan,self._plan_guard = result.value
         if self.plan.database != self.window.db_path:
             self.invalidate_preflight("Active database changed")
             self._finish("AI preflight expired — active database changed")
@@ -484,7 +519,7 @@ class FilteringPanel(QWidget):
                 "Already assessed and outdated overlap eligible. Retries may incur additional expenditure; monetary cost is unavailable.")
 
     def start_ai(self):
-        if self.window.busy or self.phase is not ScreeningPhase.IDLE:
+        if not self.window.interaction_available or self.phase is not ScreeningPhase.IDLE:
             return
         if self.plan is None:
             self.start_preflight(True)
@@ -510,7 +545,8 @@ class FilteringPanel(QWidget):
         if self.plan is not plan or self._generation != self.window.database_generation or self.window.closing_after_task:
             self._finish("Preflight no longer applies - run preflight again")
             return
-        answer = QMessageBox.question(self, "Confirm paid AI screening", self.plan_text(plan) + repeated + "\n\nStart AI screening using this immutable preflight snapshot?",
+        queued=self.window.processing_active or any(isinstance(i,QueuedExecution) for i in self.window.review_queue.items)
+        answer = QMessageBox.question(self, "Confirm paid AI screening", self.plan_text(plan) + repeated + ("\n\nAuthorise this exact plan for automatic serial execution? Changed inputs require fresh approval." if queued else "\n\nStart AI screening using this immutable preflight snapshot?"),
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes or self.window.closing_after_task:
             self._finish("AI screening declined; completed basic results retained; AI screening not run")
@@ -519,6 +555,25 @@ class FilteringPanel(QWidget):
             self._finish("Preflight no longer applies — run preflight again")
             return
         self.plan = None
+        if queued:
+            guard=self._plan_guard
+            factory=self.window.ai_provider_factory
+            def work(context,progress):
+                try:
+                    fresh=prepare_preflight(plan.database,plan.project_root,replace(plan.options,planned_job_ids=None),plan.scope_label,context)
+                    if (fresh.config!=plan.config or fresh.rules.fingerprint!=plan.rules.fingerprint
+                            or fresh.preflight!=plan.preflight or not fresh.credentials_available
+                            or job_snapshot_guard(plan.database,plan.options.job_ids)!=guard):
+                        raise QueuePlanChanged()
+                except Exception as exc:
+                    context.raise_if_cancelled()
+                    raise QueuePlanChanged("Screening inputs changed; review again") from exc
+                return run_confirmed_ai(plan,context,progress,factory,verification=self.window.verification)
+            item=QueuedExecution(plan.scope_label,"AI screening",self._generation,work,detail_callback=self.show_progress,
+                                 job_ids=frozenset(plan.preflight.request_ids),kind="screening",result_callback=self._ai_done)
+            added=self.window.enqueue_execution(item)
+            self._finish("Exact AI screening plan authorised and queued" if added else "Overlapping screening plan already queued")
+            return
         self._set_phase(ScreeningPhase.AI)
         self.operation_label.setText("AI screening…")
         factory = self.window.ai_provider_factory

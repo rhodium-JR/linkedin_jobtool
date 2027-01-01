@@ -7,6 +7,7 @@ from .qt_dashboard_components import MetricCard, SubmissionChart
 from .services.analytics_dashboard import PERIODS, reporting_query, read_dashboard
 from .services.tasks import TaskState
 from .services.processing_scope import discovery_date
+from .qt_help import information_button
 
 
 CARDS = (('new','New vacancies'),('good','Good matches (70+)'),('submitted','Applications submitted'),('active','Active applications'))
@@ -45,6 +46,7 @@ class DashboardPanel(QWidget):
             toolbar.addWidget(picker); picker.hide(); picker.dateChanged.connect(self.changed)
         self.status = QLabel('Loading dashboard'); self.status.setWordWrap(True); toolbar.addWidget(self.status,1)
         self.refresh_button = QPushButton('Refresh'); self.refresh_button.clicked.connect(self.changed); toolbar.addWidget(self.refresh_button)
+        toolbar.addWidget(information_button(self,"Dashboard","Click a count to view its vacancies or applications. Reporting periods use first discovery for vacancies and actual submission for applications. A good match is 70 or higher, not a probability."))
         layout.addLayout(toolbar)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

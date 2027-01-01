@@ -95,6 +95,9 @@ class DocumentsPane(QWidget):
                 actions+=["Open containing folder"]
                 if d.file_format in {"tex","txt"}:actions+=["Preview text"]
                 elif d.file_format=="pdf":actions+=["Open PDF"]
+                if (d.document_type=="cover_letter" and d.file_format=="tex" and d.role=="annotated"
+                        and self.panel.current_id!=self.panel.active_generation_id):
+                    actions+=["Finalise annotated letter"]
             elif d.publication_status is PublicationStatus.PUBLISHED:
                 actions+=["Approve version","Open containing folder"]
                 if d.file_format=="tex":

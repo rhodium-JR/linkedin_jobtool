@@ -83,6 +83,7 @@ class RecruitmentProgress:
     interview_state: str | None = None
     inferred_no_response: bool = False
     inactive: InactivityCandidate | None = None
+    interview_date: date | None = None
 
     @property
     def interview_label(self):
@@ -145,7 +146,8 @@ def progression(application, events, *, today=None):
     inferred = bool(application.status is RecruitmentStatus.NO_RESPONSE and outcome_event is not None
                     and outcome_event["new_status"] == RecruitmentStatus.NO_RESPONSE.value
                     and event_metadata(outcome_event).get("inferred") is True)
-    result = RecruitmentProgress(number, state, inferred)
+    interview_date = calendar_day(last_interview["actual_occurred_at"], last_interview["date_precision"]) if last_interview else None
+    result = RecruitmentProgress(number, state, inferred, interview_date=interview_date)
     if application.archived_at or not application.submitted or application.status not in UNRESOLVED:
         return result
     submitted = calendar_day(application.applied_at, application.submission_date_precision)
@@ -184,4 +186,4 @@ def progression(application, events, *, today=None):
         return result
     return RecruitmentProgress(number, state, inferred, InactivityCandidate(application.id, application.storage_key,
         application.vacancy.company, application.vacancy.title, latest, due,
-        max((e["id"] for e in events), default=0), application.raw_status, application.applied_at))
+        max((e["id"] for e in events), default=0), application.raw_status, application.applied_at), interview_date)

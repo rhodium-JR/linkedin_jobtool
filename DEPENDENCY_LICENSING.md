@@ -1,8 +1,10 @@
 # Dependency licensing and redistribution review
 
-The project's MIT licence remains unchanged. This inventory is not a legal clearance for distribution. Beta.2 is for local private evaluation; no GitHub release or public redistribution has been authorised.
+The project's MIT licence remains unchanged. This inventory is not a legal clearance for distribution. Beta.4 is for local private evaluation; no GitHub release or public redistribution has been authorised.
 
 ## Build and packaged inventory
+
+Beta.4 adds openpyxl 3.1.5 and its et-xmlfile 2.0.0 dependency for native XLSX export. Both distributions provide MIT-licensed code; the build collects their available original wheel notices alongside the other third-party notices.
 
 The Windows x64 build uses Python 3.12.1, PyInstaller 6.22.3, PySide6/Shiboken 6.12.1, Selenium 4.52.0 and OpenAI 3.49.0 with the pinned build environment in `packaging/build-constraints.txt`. The actual embedded Python modules and native binaries (not merely the installed wheels) are enumerated in `_internal/third-party/bundled-inventory.json`. Available package notices and Python's PSF licence are included in `_internal/third-party` under the original distribution names. OpenAI and Selenium use Apache-2.0; langdetect uses MIT; certifi uses MPL-2.0. Other transitive terms are listed in the build metadata and individual notices. PyInstaller uses a GPL exception for its bootloader: https://pyinstaller.org/en/stable/license.html.
 

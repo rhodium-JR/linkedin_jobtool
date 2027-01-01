@@ -165,6 +165,29 @@ def approve(panel, monkeypatch):
     return approved
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_authorised_matching_queue(desktop,monkeypatch,changed):
+    window,provider,root=desktop
+    identity=ready_job(window)
+    panel=show_matching(window);approvals=approve(panel,monkeypatch)
+    entered,release=threading.Event(),threading.Event()
+    def hold(ctx):
+        entered.set();assert release.wait(20)
+    window.run_background("Synthetic primary",hold,None,processing=True)
+    try:
+        wait_until(entered.is_set)
+        panel.start_matching()
+        wait_until(lambda:len(window.review_queue.items)==1 and window._interactive_thread is None)
+        assert provider.started==0 and len(approvals)==1
+        if changed:change_version(window,identity)
+    finally:release.set()
+    wait_until(lambda:bool(window.review_queue.history),timeout=20)
+    wait_idle(window)
+    assert window.review_queue.history[-1].status==("Requires attention" if changed else "Completed")
+    assert len(provider.requests)==(0 if changed else 1)
+    assert len(approvals)==1
+
+
 def test_empty_and_configuration_review_independent_of_credentials(desktop, monkeypatch):
     window, provider, root = desktop
     monkeypatch.setenv("OPENAI_API_KEY", "")
@@ -607,7 +630,7 @@ def test_cancellation_and_global_gate_during_inflight_request(desktop, monkeypat
     panel.run_button.click()
     try:
         wait_until(started.is_set)
-        assert window.busy and not window.database_button.isEnabled() and not window.filtering_panel.basic_button.isEnabled()
+        assert window.busy and not window.database_button.isEnabled() and window.filtering_panel.basic_button.isEnabled()
         assert all(not action.isEnabled() for action in window.database_menu.actions())
         assert panel.cancel_button.isVisible() and panel.cancel_button.isEnabled()
         assert window.width() == 820 and window.height() == 600

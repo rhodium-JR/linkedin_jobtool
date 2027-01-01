@@ -20,6 +20,7 @@ class StorageBinding:
     directory: str = field(repr=False)
     requires_existing: bool = False
     logical_root_hash: str | None = None
+    legacy_directory: str | None = field(default=None,repr=False)
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ def _binding(row, application):
         root = Path(value["root"])
         name = value["directory"]
         logical = value.get("logical_root_hash")
+        legacy = value.get("legacy_directory")
         if logical is not None and (not isinstance(logical, str) or len(logical) != 64 or any(c not in '0123456789abcdef' for c in logical)):
             raise ValueError
         if (value["version"] != 1 or value["storage_key"] != application.storage_key
@@ -49,7 +51,11 @@ def _binding(row, application):
                 or _RESERVED.match(name) or name in {".", ".."}
                 or _units(root / name / "runs" / ("0"*36) / "P10_final_cover_letter.tex") > MAX_WINDOWS_PATH_UNITS):
             raise ValueError
-        return StorageBinding(application.id, application.storage_key, root, name, logical_root_hash=logical)
+        if legacy is not None and (not isinstance(legacy,str) or
+                not (legacy==application.storage_key or legacy.startswith(application.storage_key+"_")) or
+                len(legacy)>255 or legacy!=legacy.strip(" .") or _INVALID.search(legacy) or _RESERVED.match(legacy)):
+            raise ValueError
+        return StorageBinding(application.id, application.storage_key, root, name, logical_root_hash=logical,legacy_directory=legacy)
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise StorageError("Invalid stored application folder association") from None
 

@@ -88,3 +88,56 @@ changes and local artefacts retained, no commit/push/tag; HEAD and origin/main
 tracking ref remain baseline. Issues remain open for review.
 
 Completion comments were posted to GitHub #13–#22; all remain open for review.
+
+## Private beta.4 - application usability and safe task queue, 1 January 2027
+
+Baseline: `50a38464a0b675d8e783c735fcde4d0f8668194a`; build
+`50a38464a0b6-dirty`, schema 5 unchanged. Synthetic, temporary workspaces and
+loopback provider only. No live LinkedIn, paid AI, or production data access.
+
+Final full source regression: **1,156 passed, 3 skipped, 0 failed** in 384.93 s.
+The three skips were existing MiKTeX native compiler failure 3221226505 and
+Windows sandbox-denied symlink and junction creation.
+
+The actual unsigned Windows distribution built successfully. Native UI Automation
+verified startup, Applications at 820x600, 1040x700 and 1248x704 logical pixels
+(300% scaling), and Excel export: actual recorded submission date, literal
+formula-like text, frozen header, summary sheet and excluded private notes.
+The screenshots are readable; some existing application table headings truncate.
+Two independent native queue scenarios verified navigation and approval while
+AI screening was blocked on a local mock response. An unchanged approved Full
+plan ran automatically after screening: one screening plus eight generation
+invocations, a durable successful generation and three registered document
+versions. A separate native run waited for publication and the actual Ready /
+Application documents ready status before closing; shutdown passed. Archiving
+the queued target after approval blocked all generation calls and left no
+generation run; that scenario also shut down cleanly.
+
+The focused source tests also verify queue order/cancellation/history, changed
+inputs, frozen screening/matching scope, safe retry, discarded approvals on
+shutdown, and individual historical-folder conversion including generated and
+edited documents, conflict, interrupted activation/recovery, complete backup and
+restore. Actual executable conversion and complete backup have not yet been fully
+verified: the earlier native UIA sequences timed out or required termination
+when attempting subsequent operations. Startup and independent restart were
+observed; a complete native backup was not verified. These are not claims of
+a demonstrated application defect or of full native acceptance. The original source tests cover the storage-maintenance transaction.
+
+Native reports: `build/beta4-native-queue-settled.log`, `build/beta4-native-changed.log`,
+`build/beta4-native-backup-diagnostic.log`, `build/beta4-native-conversion-final.log`; screenshots and actual exported example workbook
+are under `build/beta4-screenshots`. Regression output and release audit are under
+`build/beta4-regression-final.log` and `build/beta4-release-audit.log`.
+The first regression run detected a calendar-year-dependent analytics fixture
+and two tests requiring adaptation to the isolated preflight contract; all four
+passed after the test-only corrections. No production code change was made to
+resolve those test failures.
+
+Private candidate: `release/LinkedInJobTool-v0.1.0-beta.4-windows-x64.zip`,
+71,810,085 bytes (distribution 153,666,240 bytes), SHA-256
+`323cea3a6957e98d79ae56993d6d09e3c969683d114575b2b888ad952bdaa9fa`.
+The built-in release audit and ZIP integrity check passed. The separate beta.3
+archive remains unchanged. This is not a public release or a clean-commit build.
+The managed read-only Git directory prevents committing and pushing; local work
+is preserved. Issue #10 stays open, as do #17, #18, #20 and #22 pending review.
+Do not publish the archive; retain beta.3 and confirm outstanding native
+acceptance before approving Beta.4 for broader use.

@@ -110,6 +110,79 @@ def test_search_selection_and_start_all(tmp_path, monkeypatch):
     app.processEvents()
 
 
+def test_contextual_help_keyboard_and_accessible_name(tmp_path,monkeypatch):
+    from PySide6.QtWidgets import QToolButton
+    app,window=make_window(tmp_path,monkeypatch,database_path=tmp_path/'help.sqlite3')
+    topics={button.accessibleName():button for button in window.findChildren(QToolButton)
+            if button.accessibleName().startswith("Information:")}
+    expected={"Information: "+x for x in ("Dashboard","Find jobs","Filtering","Matching","Job Database","Applications","Analytics")}
+    assert expected<=topics.keys()
+    assert all(topics[name].focusPolicy()==Qt.FocusPolicy.StrongFocus and topics[name].accessibleDescription() for name in expected)
+    messages=[];monkeypatch.setattr(QMessageBox,"information",lambda parent,title,text:messages.append((title,text)))
+    topics["Information: Find jobs"].click()
+    assert messages and messages[0][0]=="Find jobs"
+    window.close();app.processEvents()
+
+
+def test_approved_tasks_order_scrape_and_failure(tmp_path,monkeypatch):
+    import threading
+    from PySide6.QtCore import QObject,Signal,QTimer
+    from jobtool.qt_tasks import QueuedExecution
+    from test_ui_filtering import wait_until,wait_idle
+    app,window=make_window(tmp_path,monkeypatch,database_path=tmp_path/'canonical.sqlite3')
+    entered,release=threading.Event(),threading.Event();calls=[]
+    class FakeScrape(QObject):
+        message=Signal(object);diagnostic=Signal(object);completed=Signal(object)
+        def __init__(self,*args):super().__init__()
+        def start(self,searches):
+            calls.append(tuple(s.name for s in searches))
+            QTimer.singleShot(0,lambda:self.completed.emit({'status':'succeeded'}))
+            return 'synthetic-id'
+    monkeypatch.setattr('jobtool.ui.ScrapeProcess',FakeScrape)
+    def hold(ctx):
+        entered.set();assert release.wait(20)
+    def fail(ctx):
+        calls.append('failed');raise ValueError('Synthetic failure')
+    window.run_background("Synthetic primary",hold,None,processing=True)
+    try:
+        wait_until(entered.is_set)
+        window.start_all_searches();assert len(window.review_queue.items)==1
+        window.start_all_searches();assert len(window.review_queue.items)==1
+        failed=QueuedExecution("Synthetic","Fail",window.database_generation,fail,kind="failure")
+        cancelled=QueuedExecution("Synthetic","Cancel",window.database_generation,lambda ctx:calls.append('cancelled'),kind="cancel")
+        assert window.enqueue_execution(failed) and window.enqueue_execution(cancelled)
+        window.move_queued(failed,-1);window.cancel_review(cancelled)
+        assert not calls and not window.database_button.isEnabled()
+    finally:release.set()
+    wait_until(lambda:len(window.review_queue.history)==3,timeout=20);wait_idle(window)
+    assert calls==['failed',('Data','Design')]
+    assert [item.status for item in window.review_queue.history]==['Cancelled','Failed','Completed']
+    assert all(item.work is None for item in window.review_queue.history)
+    assert window.database_button.isEnabled()
+    window.close();app.processEvents()
+
+
+def test_close_discards_pending_approval(tmp_path,monkeypatch):
+    import threading
+    from jobtool.qt_tasks import QueuedExecution,ReviewQueue
+    from test_ui_filtering import wait_until,wait_idle
+    app,window=make_window(tmp_path,monkeypatch,database_path=tmp_path/'exit.sqlite3')
+    entered,release=threading.Event(),threading.Event();calls=[]
+    def hold(ctx):
+        entered.set();assert release.wait(20)
+    window.run_background("Synthetic primary",hold,None,processing=True)
+    try:
+        wait_until(entered.is_set)
+        item=QueuedExecution("Synthetic","Approved",window.database_generation,lambda ctx:calls.append(1),kind="screening")
+        assert window.enqueue_execution(item)
+        monkeypatch.setattr(QMessageBox,"question",lambda *a,**k:QMessageBox.StandardButton.Yes)
+        window.close()
+        assert not window.review_queue.items and item.status=="Cancelled"
+    finally:release.set()
+    wait_idle(window);app.processEvents()
+    assert not calls and not ReviewQueue().items and item.work is None
+
+
 def test_empty_selection_and_config_error_are_visible(tmp_path, monkeypatch):
     app, window = make_window(tmp_path, monkeypatch)
     calls = []

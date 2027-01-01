@@ -553,6 +553,71 @@ def test_slow_generation_allows_independent_application_work(desktop_app, monkey
     assert len(provider.calls)==5
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_authorised_generation_queue(desktop_app, monkeypatch, changed):
+    from test_ui_filtering import wait_until
+    window,provider,apps,record=desktop_app;panel=window.applications_panel
+    other=apps.create_manual(company='Queued Employer',title='Engineer',description='Laboratory research.')
+    panel.refresh(identity=record.id);wait_idle(window)
+    panel.preparation.mode.setCurrentIndex(1);panel.prepare();wait_idle(window)
+    entered,release=threading.Event(),threading.Event()
+    def delayed(_):
+        entered.set();assert release.wait(20)
+    provider.hook=delayed
+    approvals=[]
+    monkeypatch.setattr(panel,'confirm_plan',lambda *_:approvals.append(panel.current_id) or True)
+    panel.confirm_execution()
+    try:
+        wait_until(entered.is_set)
+        panel.search.setText('Queued Employer')
+        wait_until(lambda:panel.table.rowCount()==1 and window._interactive_thread is None)
+        panel.table.selectRow(0)
+        wait_until(lambda:panel.current_id==other.id and panel.detail is not None and window._interactive_thread is None)
+        assert panel.preparation.preflight.isEnabled()
+        panel.prepare()
+        wait_until(lambda:window._interactive_thread is None)
+        assert panel.review is not None, (panel.message_label.text(),panel.preparation.review_view.toPlainText())
+        assert panel.review.plan.logical_requests==5
+        panel.confirm_execution()
+        assert len(window.review_queue.items)==1 and len(provider.calls)==1
+        assert approvals==[record.id,other.id]
+        if changed:
+            # Change the exact approved prompt, irrespective of its fixture filename.
+            prompt=next(p for p in panel.window.project_root.rglob('*.txt') if p.name.startswith('P01'))
+            prompt.write_text(prompt.read_text(encoding='utf-8')+'\nChanged after approval.',encoding='utf-8')
+    finally:
+        release.set()
+    wait_until(lambda:bool(window.review_queue.history), timeout=30)
+    wait_idle(window,timeout=30)
+    assert window.review_queue.history[-1].status==('Requires attention' if changed else 'Completed')
+    assert len(provider.calls)==(5 if changed else 10)
+    assert approvals==[record.id,other.id]
+    assert not apps.get(other.id).submitted
+
+
+def test_convert_historical_folder_from_overview(desktop_app,monkeypatch):
+    from jobtool.services.application_artifacts import ApplicationArtifactStore
+    from jobtool.services.application_workspace import ApplicationWorkspace
+    from test_ui_filtering import wait_until
+    window,provider,apps,record=desktop_app;panel=window.applications_panel
+    old_db=window.db_path
+    original=ApplicationArtifactStore(window.application_output_root).application_directory(record,create=True)
+    (original/'Notes.txt').write_text('Synthetic edits',encoding='utf-8')
+    panel.refresh(identity=record.id);wait_idle(window)
+    confirmations=[]
+    monkeypatch.setattr(panel.tracking,'close_check',lambda:True)
+    monkeypatch.setattr('jobtool.qt_applications.confirm',lambda parent,title,*args,**kwargs:confirmations.append(title) or True)
+    panel.overview_action.setCurrentText('Convert historical folder name')
+    panel.overview_dispatch()
+    wait_until(lambda:window.db_path!=old_db,timeout=20);wait_idle(window)
+    service=ApplicationWorkspace(window.db_path,window.project_root,output_root=window.application_output_root)
+    service.bind_application(record.id)
+    new=service.documents.folder(record.id)
+    assert new.name=='(Synthetic Employer) Researcher' and (new/'Notes.txt').read_text()=='Synthetic edits'
+    assert original.is_dir() and old_db.is_file() and not provider.calls
+    assert confirmations==['Review historical folder conversion','Activate converted folder']
+
+
 def test_add_menu_and_inline_recruitment_update(desktop_app,monkeypatch):
     window,_,apps,record=desktop_app;panel=window.applications_panel
     assert [a.text() for a in panel.new_menu.actions()]==['Add from existing vacancy','Add job manually']
@@ -700,7 +765,7 @@ def test_same_path_restore_clears_application_context(desktop_app,monkeypatch):
     select_identity(panel.table,new.id); wait_idle(window)
     assert panel.detail.record.storage_key==new.storage_key
     assert not panel.tracking.notes.toPlainText()
-    panel._review_loaded(review,new.id,revision)
+    panel._review_loaded((None,review),new.id,revision,lambda service:review)
     assert panel.review is None
     panel.documents.approve(old)
     assert not window.busy and not replacement.repository.get_document(new.id,new_doc.id).approved
@@ -1029,7 +1094,8 @@ def test_historical_submission_corrections_and_repeated_events(desktop_app,monke
 def test_no_provider_without_credentials_or_archived_application(desktop_app,monkeypatch):
     window,provider,apps,record=desktop_app
     panel=window.applications_panel; select_identity(panel.table,record.id); wait_idle(window)
-    monkeypatch.setattr(panel.service.config.provider,'_environ',{})
+    # Fresh preflight services must see missing credentials as well.
+    monkeypatch.setenv('OPENAI_API_KEY','')
     panel.prepare(); wait_idle(window)
     assert panel.review and panel.review.plan is None
     panel.confirm_execution()
@@ -1067,3 +1133,27 @@ def test_individual_url_import_review_and_decline(desktop_app, monkeypatch):
     assert len(domain.get_observations()) == 1
     assert window.workspace_tabs.currentWidget() is window.jobs_panel
     assert not provider.calls
+
+
+def test_excel_export_filtered_confirmation(desktop_app,monkeypatch,tmp_path):
+    from openpyxl import load_workbook
+    from jobtool.services.application_export import export_workbook
+    window, provider, apps, record = desktop_app
+    apps.record_submission(record.id,'2026-10-01')
+    panel=window.applications_panel; panel.refresh();wait_idle(window)
+    out=tmp_path/'report.xlsx'
+    def form(parent,title,fields,**kwargs):
+        controls=dict(fields);controls['Applications'].setCurrentIndex(2);controls['Language'].setCurrentText('German')
+        controls['Workbook'].findChild(__import__('PySide6.QtWidgets',fromlist=['QLineEdit']).QLineEdit).setText(str(out))
+        return True
+    monkeypatch.setattr('jobtool.qt_applications.form_dialog',form)
+    calls=[]
+    def export(*args):
+        calls.append(threading.get_ident());return export_workbook(*args)
+    monkeypatch.setattr('jobtool.services.application_export.export_workbook',export)
+    panel.export_button.click();wait_idle(window)
+    assert calls and calls[0]!=threading.get_ident()
+    wb=load_workbook(out);assert wb.active.title=='Bewerbungen' and wb.active.max_row==2;wb.close()
+    original=out.read_bytes();monkeypatch.setattr('jobtool.qt_applications.confirm',lambda *_:False)
+    panel.export_button.click();wait_idle(window)
+    assert len(calls)==1 and out.read_bytes()==original and not provider.calls

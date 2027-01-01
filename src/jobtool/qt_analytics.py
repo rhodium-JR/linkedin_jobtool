@@ -11,6 +11,7 @@ from .qt_analytics_charts import AggregateChart
 from .services.analytics_workspace import PERIODS,VIEWS,workspace_query,read_workspace
 from .services.applications import RecruitmentStatus
 from .services.tasks import TaskState
+from .qt_help import information_button
 
 
 def display(value):
@@ -40,12 +41,12 @@ class AnalyticsPanel(QWidget):
         for picker in (self.start,self.end):picker.setCalendarPopup(True);picker.setDisplayFormat('dd MMM yy');picker.setMaximumDate(today);controls.addWidget(picker);picker.hide()
         self.aggregation=QComboBox();self.aggregation.addItems(('Automatic','Daily','Weekly','Monthly'));self.aggregation.setToolTip('Chart aggregation');controls.addWidget(self.aggregation)
         self.reset=QPushButton('Reset filters');self.reset.clicked.connect(self.reset_filters);controls.addWidget(self.reset)
-        self.refresh_button=QPushButton('Refresh');self.refresh_button.clicked.connect(self.changed);controls.addWidget(self.refresh_button);controls.addStretch();layout.addLayout(controls)
+        self.refresh_button=QPushButton('Refresh');self.refresh_button.clicked.connect(self.changed);controls.addWidget(self.refresh_button);controls.addWidget(information_button(self,"Analytics","Reports use recorded dates and outcomes. Submission scores are the assessments associated with actual submissions; unknown values are not zero. The time-since-submission filter does not change application status."));controls.addStretch();layout.addLayout(controls)
         filters=QHBoxLayout();filters.setSpacing(5);self.company=QLineEdit();self.company.setPlaceholderText('Company (exact)');self.company.setToolTip('Case-insensitive exact recorded company name');self.location=QLineEdit();self.location.setPlaceholderText('Location (exact)');self.location.setToolTip('Case-insensitive exact stored location');filters.addWidget(self.company,1);filters.addWidget(self.location,1)
         self.outcome=QComboBox();self.outcome.addItem('All outcomes',None)
         for status in RecruitmentStatus:self.outcome.addItem(status.value,status.value)
         filters.addWidget(self.outcome);self.maturity=QComboBox();self.maturity.addItem('Any cohort age',0);self.maturity.addItem('≥30 days old',30);self.maturity.addItem('≥60 days old',60);self.maturity.setToolTip('Minimum calendar days since actual submission; not inactivity policy');filters.addWidget(self.maturity)
-        self.origin=QComboBox();self.origin.addItem('All assessment origins',None)
+        self.origin=QComboBox();self.origin.addItem('All match sources',None)
         for name,key in (('Native','native'),('Imported','legacy_import'),('Unverified','unverified'),('No score','unknown')):self.origin.addItem(name,key)
         filters.addWidget(self.origin);layout.addLayout(filters)
         extra=QHBoxLayout();self.score_enabled=QCheckBox('Submission score');self.score_min=QSpinBox();self.score_max=QSpinBox()

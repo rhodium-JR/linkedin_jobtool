@@ -669,3 +669,43 @@ and explicitly imported as a canonical single-vacancy observation/run. Unavailab
 public pages require manual details; no authenticated retrieval, arbitrary hosts
 or external-site identity invention. Imported matching scores display as Matched
 (imported) when numeric, with provenance and protection unchanged. Schema 5 remains.
+
+## Private Beta.4 — practical workflow completion
+
+- **Applications → Export to Excel** writes a genuine XLSX from the canonical
+  recruitment projection. All actual submissions (including archived records)
+  is the default; an inclusive submission-date range excludes unknown dates,
+  and the currently filtered population preserves distinct application IDs
+  and clearly marks unsubmitted records. English/German, optional summary,
+  real Excel dates, literal untrusted strings, readable widths, frozen header
+  and table filters are supported. No private notes, match scores, internal IDs,
+  AI assessments, evidence or prompts are exported. Saving is on a worker and
+  requires explicit confirmation before replacing an existing file.
+- The **Tasks** menu retains one primary processing slot. The safe short-task
+  lane can prepare exact screening, matching and Quick/Full/P10 work for a
+  different application or workflow during processing. Approved unchanged
+  plans execute in order; canonical population/version/assessment and
+  configuration/evidence/annotation guards are compared before any queued
+  provider invocation. Changed inputs require fresh approval; no requests are
+  added automatically. Queued work can be reordered/cancelled, with session-only
+  terminal summaries. Pending approvals are discarded on exit. A currently
+  active screening/matching workspace retains its own controls until completion;
+  use another workspace to prepare the next task. Run both queued behind other
+  work executes basic filtering and makes the dependent AI review explicit.
+  Storage preparation waits for the primary owner's lock. Maintenance and
+  database replacement remain unavailable with pending work.
+- The Overview action **Convert historical folder name** previews a managed
+  UUID-prefixed folder and its proposed readable sibling. Conflicts require an
+  explicitly approved unused alternative; no merge or adoption of unrelated
+  folders occurs. Copy and validation stage a new coherent database and folder
+  before separate activation via the existing durable maintenance journal.
+  Original folder/database remain available, the default parent is unchanged,
+  and the canonical binding retains the verified old directory alias for
+  immutable document reservations. Document and run provenance/hashes remain
+  authoritative; the alias is carried through complete backup and restoration.
+  New file additions or changed bytes invalidate activation. Registered
+  versions and working copies are preserved without AI regeneration.
+- Contextual keyboard-accessible information buttons supplement tooltips in
+  Dashboard, Scraping, Filtering, Matching, Job Database, Applications,
+  Analytics, Settings and Prompt Manager. Important cost, destructive-action
+  and integrity warnings remain visible. No schema migration (schema 5).

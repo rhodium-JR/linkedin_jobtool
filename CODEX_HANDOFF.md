@@ -1514,3 +1514,49 @@ open a PowerShell at the repository root and run:
 Keep the original workspace, canonical database and beta.2 archive intact;
 verify the existing backups before using real records. No setup wizard is needed
 when the same valid workspace is selected.
+
+## Private Beta.4 — development handover (1 January 2027)
+
+Baseline: clean main / origin/main tracking ref
+`50a38464a0b675d8e783c735fcde4d0f8668194a` (Beta.3).
+Schema 5 unchanged; no production database, personal configuration, prompt,
+evidence or real application files modified. No live LinkedIn or paid requests.
+
+- A (#20): worker-backed genuine .xlsx export via openpyxl 3.1.5 +
+  et-xmlfile 2.0.0, canonical application/recruitment projection and recorded
+  dates, German/English, optional summary, file replacement confirmation
+  and atomic publication. Formula-like text forced to literal cells; excluded
+  private fields. Selected table population is frozen on dialogue entry.
+- B (#18): extended the existing ReviewQueue with session-only QueuedExecution
+  records, ordering, cancellation, terminal history and review actions. The
+  primary coordinator stays serial; the independent lane is limited to safe
+  short operations. Generation preflight retains an isolated issuing service,
+  reserves the identity while storage is locked and compares a newly inspected
+  fingerprint (same original plan identity) before using the exact authorised
+  plan. Screening/matching use bulk current-state fingerprints and frozen
+  eligibility/configuration; queue-scope changes or blocked eligibility do
+  not silently expand the original plan. Scraping validates the selected
+  search configuration/profile before starting QProcess. Dependent AI after
+  queued basic filtering is explicitly reviewed later. A running screening/
+  matching panel itself cannot start another same-panel preflight; cross-
+  workspace preparation and independent application work remain available.
+  Existing Beta.2 perceived freeze was consistent with then-global gating;
+  no independent proof of a separate freeze root cause exists.
+- C (#17): focused wording pass and contextual, keyboard-accessible help
+  buttons across the workspaces and Settings/Prompt Manager; no redesign.
+- D (#22): individual UUID-folder preview and copy/verify activation with
+  the existing maintenance journal, new private database copy and original
+  storage retained. The immutable document-reservation directory alias is
+  validated and preserved in complete backup/restoration. No schema change
+  or automatic merge/import; recovery of saved outputs needs no new AI.
+- E: new private Beta.4 build and release metadata. See
+  PACKAGED_ACCEPTANCE_REPORT.md for actual native release checks and limits,
+  and RELEASE_NOTES_beta.4.md for practical changes.
+
+Final Beta.4 regression: 1,156 passed, 3 skipped (existing native compiler,
+symlink and junction restrictions), zero failed. Native actual executable
+Excel and both queue scenarios, document publication and clean queue-case
+shutdown passed at 300% scaling. Native full conversion/complete-backup
+interaction remains unverified; source conversion/recovery/backup/restore
+regressions passed. The private release archive and SHA-256 are in the
+acceptance report; the managed Git restriction keeps changes local.

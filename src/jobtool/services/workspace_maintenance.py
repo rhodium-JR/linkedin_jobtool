@@ -20,6 +20,7 @@ from uuid import uuid4
 from ..data import backup_database, validate_application_database
 from .applications import EventType, append_event, now
 from .application_folders import ApplicationFolders
+from .application_paths import readable_application_directory
 from .application_workspace import ApplicationWorkspace
 from .contracts import TaskContext
 from .settings_config import _atomic, decode, encode, replace_env, validate_item, credential_in_text, read_bytes
@@ -104,11 +105,17 @@ def _db_binding_copy(database, apps, parent, root):
             if len(old)>1:raise BackupError('Conflicting application associations')
             meta={'version':1,'storage_key':app['key'],'root':str(location),'directory':app['directory'],'logical_root_hash':app['root_hash']}
             if not old or _json(old[0][1]).get('legacy_unbound'):meta['legacy_unbound']=True
+            if old and _json(old[0][1]).get('legacy_directory'):
+                meta['legacy_directory']=_json(old[0][1])['legacy_directory']
             if old:db.execute('UPDATE application_events SET metadata_json=? WHERE id=?',(json_bytes(meta).decode(),old[0][0]))
             else:append_event(db,app['id'],EventType.STORAGE_ASSIGNED,occurred_at=now(),metadata=meta)
         db.commit()
     validate_application_database(database)
-    # Validate the actual existing document and run readers at the new paths.
+    _verify_relocated(database,root,apps)
+
+
+def _verify_relocated(database,root,apps):
+    """Validate existing document and run readers at the staged locations."""
     workspace=ApplicationWorkspace(database,root)
     for app in apps:
         workspace.bind_application(app['id']);record=workspace.apps.get(app['id'])
@@ -270,6 +277,121 @@ def prepare_application_relocation(root, active, default_root, database, applica
     _atomic(prepared.directory/'plan.json',json_bytes(prepared.record));return prepared
 
 
+@dataclass(frozen=True)
+class FolderConversionPreview:
+    application_id: int
+    storage_key: str
+    source: Path
+    destination: Path
+    alternative: Path
+    conflict: bool
+    root_hash: str
+    documents: int
+    runs: int
+
+
+def _conversion_files(directory):
+    """Inventory the whole identified folder, never its siblings or links."""
+    result={}
+    def walk(folder,relative=""):
+        safe_path(folder,directory=True);seen=set()
+        for path in sorted(folder.iterdir()):
+            name=safe_name(path.name);folded=name.casefold()
+            if folded in seen:raise BackupError("Case-colliding application files")
+            seen.add(folded)
+            if folded in {'.git','.venv','linkedin_profile','cookies','login data','local state'} or folded.startswith('.env'):
+                raise BackupError("Unexpected sensitive file in application folder; conversion refused")
+            safe_path(path)
+            rel=f"{relative}/{name}" if relative else name
+            if path.is_dir():walk(path,rel)
+            elif path.is_file():
+                if len(result)>=MAX_FILES:raise BackupError("Too many application files")
+                result[rel]=path
+            else:raise BackupError("Unsupported application file type")
+    walk(directory)
+    return result
+
+
+def preview_folder_conversion(root,active,default_root,application_id):
+    workspace=ApplicationWorkspace(active,root,output_root=default_root)
+    workspace.bind_application(application_id);app=workspace.apps.get(application_id)
+    store=workspace.generation.store
+    source=safe_path(store.application_directory(app),directory=True)
+    if not (source.name==app.storage_key or source.name.startswith(app.storage_key+"_")):
+        raise BackupError("This application does not have a managed UUID-prefixed folder")
+    occupied={p.name.casefold() for p in source.parent.iterdir()}
+    # Include reserved names that may not yet exist on disk.
+    with _read_db(active) as db:
+        for row in db.execute("SELECT metadata_json FROM application_events WHERE event_type=?",(EventType.STORAGE_ASSIGNED.value,)):
+            meta=_json(row[0])
+            if Path(meta["root"])==source.parent:occupied.add(meta["directory"].casefold())
+    desired=source.parent/readable_application_directory(source.parent,app,set())
+    alternative=source.parent/readable_application_directory(source.parent,app,occupied)
+    return FolderConversionPreview(application_id,app.storage_key,source,desired,alternative,
+        desired.name.casefold() in occupied,store.root_hash,
+        len(workspace.repository.document_history(application_id)),len(workspace.repository.run_history(application_id)))
+
+
+def prepare_folder_conversion(root,active,default_root,review,*,use_alternative=False,context=TaskContext()):
+    """Stage an individual copy and a coherent new DB; original is untouched."""
+    root=Path(root).absolute();active=Path(active).absolute()
+    if pending(root).exists():raise BackupError("A maintenance recovery is pending")
+    if preview_folder_conversion(root,active,default_root,review.application_id)!=review:
+        raise BackupError("Application or destination changed; preview again")
+    if review.conflict and not use_alternative:
+        raise BackupError("Readable destination exists; choose an unused alternative")
+    target=review.alternative if use_alternative else review.destination
+    if target.exists():raise BackupError("Destination exists; conversion will not merge folders")
+    workspace=ApplicationWorkspace(active,root,output_root=default_root)
+    workspace.bind_application(review.application_id)
+    with workspace.generation.store.ownership() as acquired:
+        if not acquired:raise BackupError("Managed application storage is busy")
+        files=_conversion_files(review.source)
+        total=sum(path.stat().st_size for path in files.values())
+        if total>MAX_TOTAL:raise BackupError("Application exceeds allowed conversion size")
+        _space(target.parent,total)
+        private=metadata_root(root);safe_path(private,missing=True);private.mkdir(parents=True,exist_ok=True)
+        db_target=private/f"converted-{uuid4().hex[:12]}.sqlite3"
+        prepared=prepare_database_relocation(root,active,db_target,context)
+        record=prepared.record;source_db_hash=record['database_hash']
+        safe_path(target,missing=True);target.mkdir()
+        sources={};storage={}
+        for index,(rel,path) in enumerate(files.items(),1):
+            context.raise_if_cancelled();out=target/rel
+            safe_path(out,missing=True);out.parent.mkdir(parents=True,exist_ok=True)
+            safe_path(out.parent,directory=True)
+            with path.open('rb') as reader,out.open('xb') as writer:
+                size,sha=_stream(reader,writer,context)
+            if hash_file(path,context)!=(size,sha) or hash_file(out,context)!=(size,sha):
+                raise BackupError("Application file changed during copy; original retained")
+            row={'size':size,'sha256':sha};sources[str(path)]=row;storage[f"{target.name}/{rel}"]=row
+            context.report_progress("Copying application folder",index,len(files))
+        with closing(sqlite3.connect(str(db_target))) as db:
+            db.execute("PRAGMA foreign_keys=ON");db.execute("BEGIN IMMEDIATE")
+            rows=db.execute("SELECT id,metadata_json FROM application_events WHERE application_id=? AND event_type=?",
+                (review.application_id,EventType.STORAGE_ASSIGNED.value)).fetchall()
+            if len(rows)>1:raise BackupError("Conflicting storage associations")
+            meta={'version':1,'storage_key':review.storage_key,'root':str(target.parent),
+                  'directory':target.name,'logical_root_hash':review.root_hash,'legacy_directory':review.source.name}
+            if not rows or _json(rows[0][1]).get('legacy_unbound'):meta['legacy_unbound']=True
+            if rows:db.execute("UPDATE application_events SET metadata_json=? WHERE id=?",(json_bytes(meta).decode(),rows[0][0]))
+            else:append_event(db,review.application_id,EventType.STORAGE_ASSIGNED,occurred_at=now(),metadata=meta)
+            db.commit()
+        validate_application_database(db_target)
+        _verify_relocated(db_target,root,[{'id':review.application_id}])
+        _atomic(prepared.directory/'sources.json',json_bytes(sources))
+        _atomic(prepared.directory/'storage.json',json_bytes(storage))
+        record.pop('relocation',None)
+        record.update(database_hash=hash_file(db_target,context)[1],source_db_hash=source_db_hash,
+            source_hash=hash_file(prepared.directory/'sources.json',context)[1],
+            storage_hash=hash_file(prepared.directory/'storage.json',context)[1],application_parent=str(target.parent),
+            folder_conversion={'source':str(review.source),'destination':str(target),'files':sorted(files)},
+            notes=["One managed application folder converted; original database and folder retained. Default output folder unchanged."])
+        _atomic(prepared.directory/'plan.json',json_bytes(record))
+        _validate_plan(root,prepared)
+        return prepared
+
+
 def _target(root,name,record):
     if name=='user_data/application_storage.json':return safe_path(root/name,missing=True)
     if name=='columns.ini':return safe_path(Path(record['old_database']+'.columns.ini'),missing=True)
@@ -306,6 +428,12 @@ def _validate_plan(root, prepared):
         for name,row in _json(read_bytes(catalogue,32*1024**2)).items():
             safe_name(name);path=safe_path(parent/name,directory=False)
             if hash_file(path)!=(row['size'],row['sha256']):raise BackupError('Staged application files changed; recovery refused')
+    if r.get('folder_conversion'):
+        conversion=r['folder_conversion'];expected=conversion['files']
+        if sorted(_conversion_files(Path(conversion['destination'])))!=expected:
+            raise BackupError("Staged application file population changed; recovery refused")
+        if not pending(root).exists() and sorted(_conversion_files(Path(conversion['source'])))!=expected:
+            raise BackupError("Source application file population changed; review again")
     for change in r['changes']:
         if type(change['index']) is not int or change['index']<0:raise BackupError('Invalid maintenance record')
         target=_target(root,change['name'],r);current=_hash(_raw(target))

@@ -98,5 +98,5 @@ def test_exclusive_gui_and_worker_lock():
 
 def test_source_command_and_version():
     assert paths.scrape_command()==(sys.executable,['-m','jobtool.scrape_child'])
-    assert paths.VERSION=='0.1.0-beta.3'
+    assert paths.VERSION=='0.1.0-beta.4'
     assert paths.programme_root()==ROOT

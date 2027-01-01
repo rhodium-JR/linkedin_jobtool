@@ -1,5 +1,6 @@
 """Canonical vacancy table and screening detail/history presentation."""
 from __future__ import annotations
+from .qt_help import information_button
 
 import json
 from contextlib import ExitStack
@@ -194,6 +195,7 @@ class JobDatabasePanel(QWidget):
         job_actions.addWidget(self.application_button)
         job_actions.addWidget(self.open_links_button)
         job_actions.addWidget(self.columns_button)
+        job_actions.addWidget(information_button(self,"Job Database","Scraped date is the first day a vacancy was discovered, not its posting or matching date. Stage reflects saved screening, matching and actual submission. Imported scores remain available. Reset filters clears every filter without changing records."))
         job_actions.addStretch()
         layout.addLayout(job_actions)
         self.count_label = QLabel("Job database has not been loaded.")

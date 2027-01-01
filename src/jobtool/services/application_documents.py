@@ -211,7 +211,12 @@ class ApplicationDocuments:
         if not isinstance(name, str) or not re.fullmatch(r'(?:cv|cover_letter)-[0-9a-f]{32}\.(?:tex|pdf|txt)', name):
             raise StorageError('Unsafe document filename')
         path = _child(folder, name)
-        if str(path.relative_to(self.store.root).as_posix()) != doc.file_path or path.suffix != '.' + doc.file_format:
+        reservations={path.relative_to(self.store.root).as_posix()}
+        # A verified folder conversion preserves the original immutable reservation.
+        binding=self.store.binding
+        if binding and binding.legacy_directory:
+            reservations.add(f"{binding.legacy_directory}/documents/{name}")
+        if doc.file_path not in reservations or path.suffix != '.' + doc.file_format:
             raise StorageError('Managed document location conflicts with its reservation')
         return path, _child(folder, name + '.stage')
 

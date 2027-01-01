@@ -1,6 +1,6 @@
 """Hand-calculated canonical analytics fixtures; no real data or provider."""
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 import sqlite3
 
@@ -18,7 +18,7 @@ from jobtool.services.screening import DeterministicScreeningResult, ScreeningMe
 from test_screening_service import add_scraped_job, update_scraped_job, make_ai_result
 from test_matching_service import RULES, PROVENANCE, accept, guard, result
 
-Q=AnalyticsQuery(date(2026,12,31),rule_fingerprint=RULES,matching_provenance=PROVENANCE,
+Q=AnalyticsQuery(max(date(2026,12,31), date.today(), datetime.now(timezone.utc).date()),rule_fingerprint=RULES,matching_provenance=PROVENANCE,
                  ai_identity=("fake","model","prompt"))
 JAN=date(2025,1,1)
 MAR=date(2025,3,31)

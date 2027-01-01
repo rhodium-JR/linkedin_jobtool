@@ -155,6 +155,36 @@ def confirm(monkeypatch, answer=QMessageBox.StandardButton.Yes):
     return questions
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_queue_screening_and_basic_with_frozen_scope(desktop,monkeypatch,changed):
+    window,provider,root=desktop
+    ready=add_job(window);mark_basic(window,ready)
+    unfiltered=add_job(window,"Other Engineer")
+    panel=show_filtering(window)
+    entered,release=threading.Event(),threading.Event()
+    def hold(ctx):
+        entered.set();assert release.wait(20)
+    window.run_background("Synthetic primary",hold,None,processing=True)
+    questions=confirm(monkeypatch)
+    try:
+        wait_until(entered.is_set)
+        panel.set_selection((unfiltered,))
+        panel.start_basic(False)
+        wait_until(lambda:len(window.review_queue.items)==1 and window._interactive_thread is None)
+        panel.set_selection((ready,))
+        panel.start_ai()
+        wait_until(lambda:len(window.review_queue.items)==2 and window._interactive_thread is None)
+        assert provider.started==0 and len(questions)==1
+        if changed:
+            (root/"prompts/01_Filter_prompt.txt").write_text("Changed {preferences} {title} {description}",encoding="utf-8")
+    finally:release.set()
+    wait_until(lambda:len(window.review_queue.history)==2,timeout=20)
+    wait_idle(window)
+    assert [i.status for i in window.review_queue.history]==["Completed","Requires attention" if changed else "Completed"]
+    assert len(provider.calls)==(0 if changed else 1)
+    assert len(questions)==1
+
+
 def test_readiness_and_basic_without_ai_credentials(desktop, monkeypatch):
     window, provider, root = desktop
     monkeypatch.setenv("OPENAI_API_KEY", "")
